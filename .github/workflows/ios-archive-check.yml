@@ -1,6 +1,6 @@
 # Proof that the iPhone app's RELEASE archive can be made without any Apple account, certificate, profile or registered device,
 # and what is inside it (app + widgets extension + share extension, bundle IDs, version, build, phone interface, entitlements).
-# It is the same archive step testflight.yml uses (apps/ios/Tools/archive-release.sh); only the export and upload are left out.
+# It uses the same script as testflight.yml (apps/ios/Tools/archive-release.sh, mode unsigned instead of manual) and the same checks\n# (Tools/verify-archive.sh: bundles, versions, phone interface, privacy manifest, encryption key); signing, export and upload are left out.
 # macOS minutes count tenfold: a push to a ci/ios-* branch runs it only when the head commit message says [archive];
 # by hand (workflow_dispatch) it always runs. One job, one archive, nothing is tested here (ios.yml does that).
 name: iOS release archive (no account)
