@@ -16,8 +16,8 @@
 // no socket to hear the holder go, so a waiting company tries again every 2 s – one open(2) that fails at once.
 // Where the file system has no locks (EOPNOTSUPP, e.g. some network homes), onUnsupported keeps the old rule: the
 // first company alone shows the bubble. Any other platform gets no address (null) and keeps that rule too.
-// A 0.3.20 or older first company opens its bubble without this lock: while such a process still runs beside a newer
-// one (only until the update has restarted it), two bubbles can show.
+// Mixed versions: up to 0.3.23 macOS keeps the first-company-alone rule. Older versions do not know this lock, so beside a
+// company on an older version only the first company shows the bubble; the lock takes over once every company runs 0.3.24+.
 // Owns: the lock's address and the wait for it. Never: opens the bubble itself, reads a company's data, removes files.
 
 import { createHash } from 'node:crypto';

@@ -250,4 +250,3 @@ test('macOS: the path is made private in a fresh home, and a file left by a cras
   const second = lock(leftover);
   try { await until(() => second.owned, 5000, 'the stale file\'s lock'); } finally { second.dispose(); }
 });
-
