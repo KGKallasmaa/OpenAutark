@@ -8,7 +8,8 @@
 // (TodoButton). STIMME 21.11.2026: a piece is first heard by the person's ChatGPT plan from the phone itself (PlanHearing,
 // the plan login from the PC); only a piece that gave nothing there goes to the PC as above. 24.11.2026: a piece is
 // heard from just before its first to just after its last voice, and one without voice by nobody (SpokenAudio.voicedSpan).
-// Never: keeps audio beyond its request, sends a piece twice, or answers twice.
+// 28.11.2026 (task_ce8270pp): a take may record from MixedMic instead – the microphone with the phone's sound – the
+// rest is the same. Never: keeps audio beyond its request, sends a piece twice, or answers twice.
 package com.teydralab.autark.android.phoneuse;
 
 import android.content.Context;
@@ -28,7 +29,7 @@ final class Dictation {
     /** The longest take: it finishes by itself (the person forgot it running). */
     static final int TAKE_MAX_MS = 15 * 60_000;
 
-    private final Mic mic;
+    private final MicSource mic;
     private final UseLink link;
     private final String language;
     private final Done done;
@@ -54,7 +55,12 @@ final class Dictation {
 
     /** `full` runs on the main thread when the take reached TAKE_MAX_MS or the microphone went; the owner then finishes it. */
     Dictation(Context context, UseLink link, String language, Done done, Runnable full) {
-        this.mic = new Mic(context);
+        this(context, link, language, done, full, new Mic(context));
+    }
+
+    /** The same take recording from `source` (28.11.2026: MixedMic – the microphone with the phone's sound). */
+    Dictation(Context context, UseLink link, String language, Done done, Runnable full, MicSource source) {
+        this.mic = source;
         this.german = UiLang.german(context);
         this.link = link;
         this.language = language;

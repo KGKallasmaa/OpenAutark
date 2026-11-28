@@ -26,7 +26,7 @@ const SETTINGS_FILE = { path: 'settings.json', label: 'Open settings.json' };
 export const SECTIONS: readonly SectionInfo[] = [
   { id: 'general', title: 'General', icon: 'gear-six', file: SETTINGS_FILE, requires: ['settings.update'], keywords: [
     'profile', 'name', 'company', 'photo', 'appearance', 'theme', 'dark', 'light',
-    'enter sends', 'send', 'tray', 'close', 'login', 'startup', 'start with windows', 'notifications', 'sound',
+    'enter sends', 'send', 'tray', 'close', 'login', 'startup', 'start with windows', 'notifications', 'sound', 'phone audio',
     'behavior', 'keep running', 'screen', 'keep awake', 'sleep',
     'companies', 'delete company', 'leave company', 'export company', 'import company', 'recycle bin', // 16.11.2026: CompaniesGroup.tsx
   ] },

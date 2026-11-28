@@ -19,6 +19,9 @@
 // or {t:'heard', id, error} (lib/dictation-direct.ts).
 // USAGE 25.11.2026: page → app {t:'usage', on?} sets this phone's anonymous usage count switch (when `on` is given) and asks
 // for its state; app → page {t:'usage', on, text} (replayed; settings/phone-usage.ts).
+// PHONE AUDIO 28.11.2026: page → app {t:'phoneAudio', on?}, app → page {t:'phoneAudio', on, available, title, text}
+// (replayed); a dictation take's mixed source: page → app mix.start {id}, mix.stop {id}; app → page mix.started, mix.pcm,
+// mix.failed, mix.alone, mix.lost, each with the take's id (lib/phone-audio.ts).
 // Owns: the port, parsing and dispatch, and SHELL. Never: what a message means (phone-companies.ts, share.ts, … decide).
 
 /** The lowest bridge number of the phone app this interface needs (owner 27.11.2026: an app takes a fetched interface
@@ -33,7 +36,7 @@ let port: MessagePort | null = null;
 let started = false;
 const handlers = new Map<string, Set<Handler>>();
 const last = new Map<string, NativeMessage>();
-const REPLAYED = new Set(['companies', 'status', 'crash', 'usage', 'bubble.state']);
+const REPLAYED = new Set(['companies', 'status', 'crash', 'usage', 'bubble.state', 'phoneAudio']);
 
 /** True once the app handed the page its port. */
 export function hasNativePort(): boolean {
