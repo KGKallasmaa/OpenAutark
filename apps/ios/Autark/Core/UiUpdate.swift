@@ -11,6 +11,9 @@
 // hash change nothing; lists other than the running and the newest one go, and so do the blobs neither names. At most one
 // look a minute; with no key none at all (the app's own interface runs). The same rules as Android's relay/UiUpdate.java:
 // docs/ARCHITECTURE.md §8, "The interface updates file by file".
+// The App Store build (compile flag APP_STORE, set for the Release configuration in project.yml; Konrad 28.11.2026, App Review
+// Guideline 2.5.2) does not update at all: `updatesEnabled` is false, `publicKeys` is empty, no list or file is ever asked for, and
+// what an older build fetched into <dir> is never read (it is removed) – the app serves only the interface it carries.
 // Never: serves a file of a list it did not verify, writes outside its folder, or depends on UIKit.
 import Foundation
 #if canImport(CryptoKit)
@@ -35,13 +38,21 @@ public final class UiUpdate: UiSource {
     public static let shell = 1
     /// The interface keys' public halves, base64url of their raw 32 bytes (the active one and the spare): a list counts when
     /// one of them verifies it. An empty list: no look, the app runs its own interface.
+    #if APP_STORE
+    public static let publicKeys: [String] = []
+    /// False in the App Store build: the interface is never fetched, a fetched one is never used.
+    public static let updatesEnabled = false
+    #else
     public static let publicKeys: [String] = [
         "LdtLJGLSC54dj8bVrHxKxe4KCkYKofJMu5FvHjPfbnw", // active
         "Haes-56_0BQE7NuBsZqlQVqkRObOjRWv34weAzbuGuc", // spare
     ]
+    public static let updatesEnabled = true
     /// Where ui.json, ui.json.sig and the files by sha256 are published: assets of the repository's latest versioned release, beside the
-    /// app (the same address as Android's UiUpdate.BASE; Konrad 27.11.2026). The one place the app reads the address from.
+    /// app (the same address as Android's UiUpdate.BASE; Konrad 27.11.2026). The one place the app reads the address from; the App Store
+    /// build has neither the address nor a key (Tools/verify-archive.sh looks for both in the archive).
     public static let base = "https://github.com/teydra/OpenAutark/releases/latest/download/"
+    #endif
     public static let listName = "ui.json", signatureName = "ui.json.sig"
     static let intervalMs: Int64 = 60_000
     static let maxList = 1 << 20
@@ -60,6 +71,7 @@ public final class UiUpdate: UiSource {
     private let blobs: URL, lists: URL
     private let shipped: UiSource
     private let keys: [Bytes]
+    private let updates: Bool
     private let shellNumber: Int
     /// The app's list (nil in a build without ui.json: then its files answer by path and nothing is fetched).
     private let packaged: Listing?
@@ -70,10 +82,12 @@ public final class UiUpdate: UiSource {
     private var checkedAt: Int64 = 0
     private var checked = false
 
-    /// The store in `dir` over the app's interface `shipped`; `keys` are the raw public keys (see `decodedKeys`).
-    public init(dir: URL, shipped: UiSource, keys: [Bytes], shell: Int = UiUpdate.shell) {
+    /// The store in `dir` over the app's interface `shipped`; `keys` are the raw public keys (see `decodedKeys`). With `updates` false
+    /// (the App Store build's default) it has no key, looks for nothing, reads nothing of `dir` and removes what is there.
+    public init(dir: URL, shipped: UiSource, keys: [Bytes], shell: Int = UiUpdate.shell, updates: Bool = UiUpdate.updatesEnabled) {
         self.shipped = shipped
-        self.keys = keys
+        self.updates = updates
+        self.keys = updates ? keys : []
         self.shellNumber = shell
         blobs = dir.appendingPathComponent("blobs", isDirectory: true)
         lists = dir.appendingPathComponent("lists", isDirectory: true)
@@ -82,7 +96,7 @@ public final class UiUpdate: UiSource {
         packaged = own
         if let own = own { for (path, entry) in own.files { packagedBySha[entry.sha] = path } }
         newest = own
-        if let own = own, let saved = try? FileManager.default.contentsOfDirectory(atPath: lists.path) {
+        if updates, let own = own, let saved = try? FileManager.default.contentsOfDirectory(atPath: lists.path) {
             for name in saved.sorted() {
                 guard name.hasSuffix(".json") else { continue } // a <n>.json.part the app was killed on is not ready; it goes
                 guard let data = FileManager.default.contents(atPath: lists.appendingPathComponent(name).path),
@@ -125,7 +139,7 @@ public final class UiUpdate: UiSource {
     /// True when a look is due: a key, a list in the app, and a minute since the last look (or the clock went back).
     public func due(now: Int64) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return !keys.isEmpty && packaged != nil && (!checked || now < checkedAt || now - checkedAt >= UiUpdate.intervalMs)
+        return updates && !keys.isEmpty && packaged != nil && (!checked || now < checkedAt || now - checkedAt >= UiUpdate.intervalMs)
     }
 
     /// Looks for a newer list and fetches what it lacks (call it off the main thread); true when a new list is ready.
@@ -196,7 +210,7 @@ public final class UiUpdate: UiSource {
     private func complete(_ list: Listing) -> Bool { list.files.values.allSatisfy { has($0.sha) } }
 
     private func bytes(of entry: Entry) -> Bytes? {
-        if let data = FileManager.default.contents(atPath: blobs.appendingPathComponent(entry.sha).path) { return Bytes(data) }
+        if updates, let data = FileManager.default.contents(atPath: blobs.appendingPathComponent(entry.sha).path) { return Bytes(data) }
         return packagedBySha[entry.sha].flatMap { shipped.read($0) }
     }
 
