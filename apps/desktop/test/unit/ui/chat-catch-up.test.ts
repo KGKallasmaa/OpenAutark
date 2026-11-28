@@ -2,8 +2,10 @@
 // it takes very long". The page hears message events only for the open chat (chat:<id>), the list's preview comes with
 // the chat's summary – so a chat of the list whose summary says it has a line this page does not hold asks for its
 // newest lines at once (lib/store.ts catchUp), and the chat opens with that line; the open's load then fills in behind
-// what is shown without blanking it (takeNewest). Only chats of the main list, never the open chat (it hears its own
-// lines), one ask per chat at a time, again when the summary moved on meanwhile.
+// what is shown without blanking it (takeNewest). Owner 28.11.2026: the same for the open chat – "the list shows the start
+// of my message from the phone, the open chat does not": its line event was lost (a reconnect), the summary came. Chats
+// of the main list and the open chat, one ask per chat at a time, again when the summary moved on meanwhile, not again
+// for a lastSeq an ask already covered.
 // Owns: these assertions only (rpc is a fake). Never: a real socket or runtime.
 
 import { test } from 'node:test';
@@ -23,7 +25,7 @@ let hold: Promise<void> = Promise.resolve();
   return page;
 };
 rpc.status.value = 'open';
-const { catchUp, conversations, messagesFor, takeNewest } = await import('../../../src/ui/lib/store.ts');
+const { catchUp, conversations, messagesFor, route, takeNewest } = await import('../../../src/ui/lib/store.ts');
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 const line = (chat: string, seq: number, body = `#${seq}`) => ({
@@ -92,4 +94,26 @@ test('the open load fills in behind: shown lines never blank, older loaded pages
   list.value = [21, 22, 23].map((seq) => line('cv_d', seq)); // 23 came by its event while the load was on its way
   takeNewest('cv_d', [20, 21, 22].map((seq) => line('cv_d', seq)), 3);
   assert.deepEqual(list.value.map((message) => message.seq), [20, 21, 22, 23], 'a line newer than the page stays');
+});
+
+test('the open chat whose line event was lost: the summary that came anyway brings the line in, once', async () => {
+  asked.length = 0;
+  route.value = { view: 'chat', id: 'cv_open' };
+  messagesFor('cv_open').value = [1, 2].map((seq) => line('cv_open', seq));
+  answer = ({ conversationId }) => [1, 2, 3].map((seq) => line(conversationId, seq, seq === 3 ? 'sent from the phone' : `#${seq}`));
+  const chat = summary('cv_open', 3, { members: [] }); // the open chat counts even outside the main list
+  conversations.value = [chat];
+  catchUp(chat);
+  await flush();
+  assert.deepEqual(asked, [{ conversationId: 'cv_open', limit: 10 }]);
+  assert.deepEqual(messagesFor('cv_open').value.map((message) => message.body), ['#1', '#2', 'sent from the phone']);
+
+  answer = ({ conversationId }) => [line(conversationId, 1)]; // line 2 and 3 deleted meanwhile, lastSeq stays 4 …
+  messagesFor('cv_open').value = [line('cv_open', 1)];
+  catchUp(summary('cv_open', 4));
+  await flush();
+  catchUp(summary('cv_open', 4)); // … so the next summaries (an agent working) ask no more
+  catchUp(summary('cv_open', 4));
+  assert.equal(asked.length, 2, 'one ask for lastSeq 4, not one per summary');
+  route.value = { view: 'home' };
 });
