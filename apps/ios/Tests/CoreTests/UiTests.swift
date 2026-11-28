@@ -267,13 +267,14 @@ final class UiUpdateTests: XCTestCase {
     }
 
     func store(_ dir: URL, shipped: MemoryUi? = nil, keys: [Bytes]? = nil) -> UiUpdate {
-        UiUpdate(dir: dir, shipped: shipped ?? self.shipped(), keys: keys ?? self.keys)
+        UiUpdate(dir: dir, shipped: shipped ?? self.shipped(), keys: keys ?? self.keys, updates: true) // explicit: the suite also runs with -DAPP_STORE
     }
 
     var newer: [String: Bytes] { ["index.html": Crypto.utf8("<html>v2</html>"), "chunks/a-AAAAAAAA.js": Crypto.utf8("a1"), "chunks/c-CCCCCCCC.js": Crypto.utf8("c2")] }
 
     // MARK: the two public keys
 
+    #if !APP_STORE
     func testBothPublicKeysAreValid32ByteEd25519Keys() throws {
         XCTAssertEqual(UiUpdate.publicKeys.count, 2, "the active key and the spare")
         XCTAssertEqual(UiUpdate.decodedKeys().count, 2, "both decode to 32 bytes")
@@ -287,6 +288,55 @@ final class UiUpdateTests: XCTestCase {
         XCTAssertEqual(UiUpdate.decodedKeys(["short", "", "!!!!"]).count, 0, "a key that does not decode to 32 bytes counts for nothing")
         XCTAssertEqual(UiUpdate.base, "https://github.com/teydra/OpenAutark/releases/latest/download/", "the latest versioned release's assets, as Android's UiUpdate.BASE")
         XCTAssertEqual(UiUpdate.shell, 1)
+        XCTAssertTrue(UiUpdate.updatesEnabled)
+    }
+    #endif
+
+    // MARK: the App Store build does not update (Konrad 28.11.2026, App Review Guideline 2.5.2)
+
+    /// The flag itself: `swift test -Xswiftc -DAPP_STORE` (ios-linux runs both) – no key, a default store never asks for anything.
+    func testTheBuildFlagDecidesWhetherTheAppUpdatesAtAll() {
+        let net = FakeUiNet()
+        net.publish(n: 200, files: newer, seed: seed)
+        let ui = UiUpdate(dir: tempDir("flag"), shipped: shipped(), keys: keys) // the default of `updates`, as the app builds it
+        #if APP_STORE
+        XCTAssertFalse(UiUpdate.updatesEnabled)
+        XCTAssertEqual(UiUpdate.publicKeys, [], "no key is in the App Store build")
+        XCTAssertEqual(UiUpdate.decodedKeys().count, 0)
+        XCTAssertFalse(ui.due(now: 5_000))
+        XCTAssertFalse(ui.check(net: net, now: 5_000))
+        XCTAssertEqual(net.opens, [], "not even ui.json is asked for")
+        XCTAssertEqual(ui.read("index.html"), own["index.html"])
+        #else
+        XCTAssertTrue(UiUpdate.updatesEnabled)
+        XCTAssertTrue(ui.due(now: 5_000))
+        #endif
+    }
+
+    /// With updates off the store asks for nothing, serves only the bundle even over a download an older build left, and removes it.
+    func testWithUpdatesOffNothingIsAskedAndOnlyTheBundleIsServed() throws {
+        let dir = tempDir("store-mode")
+        // an older build fetched list 200 into this folder, and a file of the bundle was replaced there
+        let net = FakeUiNet()
+        net.publish(n: 200, files: newer, seed: seed)
+        XCTAssertTrue(store(dir).check(net: net, now: 5_000))
+        try Data("POISON".utf8).write(to: dir.appendingPathComponent("blobs/\(sha(own["index.html"]!))"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("lists/200.json").path))
+
+        let off = UiUpdate(dir: dir, shipped: shipped(), keys: keys, updates: false)
+        let again = FakeUiNet()
+        again.publish(n: 400, files: newer, seed: seed)
+        XCTAssertFalse(off.due(now: 99_000_000))
+        XCTAssertFalse(off.check(net: again, now: 99_000_000))
+        XCTAssertEqual(again.opens, [], "no request for ui.json, ui.json.sig or any file")
+        XCTAssertEqual(off.ns().current, 100)
+        XCTAssertEqual(off.ns().newest, 100, "the app is on its own list")
+        for (path, bytes) in own { XCTAssertEqual(off.read(path), bytes, path) }
+        XCTAssertNil(off.read("chunks/c-CCCCCCCC.js"), "a file only the old download had is not served")
+        off.pageStarts()
+        XCTAssertFalse(off.reloadDue)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("lists").path), [], "the old download is removed")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("blobs").path), [])
     }
 
     // MARK: the list
@@ -330,7 +380,7 @@ final class UiUpdateTests: XCTestCase {
     }
 
     func testABuildWithoutItsListFetchesNothingAndAnswersByPath() {
-        let ui = UiUpdate(dir: tempDir("nolist"), shipped: MemoryUi(own), keys: keys)
+        let ui = UiUpdate(dir: tempDir("nolist"), shipped: MemoryUi(own), keys: keys, updates: true)
         XCTAssertFalse(ui.due(now: 1_000))
         XCTAssertEqual(ui.read("index.html"), own["index.html"])
     }

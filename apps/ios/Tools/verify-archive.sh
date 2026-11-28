@@ -49,6 +49,9 @@ if [ -f "$APP/PrivacyInfo.xcprivacy" ]; then
   [ -n "${types:-}" ] || bad "PrivacyInfo.xcprivacy declares no collected data type (privacy-labels.md says three)"
   out "- privacy manifest: valid; collected (not linked, no tracking): ${types:-none}; tracking $(plutil -extract NSPrivacyTracking raw -o - "$APP/PrivacyInfo.xcprivacy")"
 else bad "PrivacyInfo.xcprivacy is not in the app"; fi
+# App Store build: the interface is never fetched (APP_STORE, Guideline 2.5.2) - neither the update address nor a key of the interface is in any binary
+hits=$(for b in "$APP/Autark" "$APP/Frameworks/AutarkCore.framework/AutarkCore"; do [ -f "$b" ] && strings -a "$b" | grep -E 'releases/latest/download|LdtLJGLSC54dj8bV|Haes-56_0BQE7NuB' ; done)
+[ -z "$hits" ] && out "- interface updates: none in this build (no update address, no interface key in the binaries)" || bad "the binaries still carry the interface update (APP_STORE not set for Release?): $(echo "$hits" | head -3 | tr '\n' ' ')"
 [ -d "$APP/Frameworks/AutarkCore.framework" ] && out "- embedded framework: AutarkCore.framework" || bad "AutarkCore.framework is not embedded"
 [ "$(pl "$APP/Info.plist" UIDeviceFamily:0)" = 1 ] && out "- device family: iPhone only" || out "- device family: $(pl "$APP/Info.plist" UIDeviceFamily:0) (expected iPhone = 1)"
 [ "$(pl "$APP/Info.plist" DTPlatformName)" = iphoneos ] && out "- platform: iphoneos (device build, not Simulator)" || bad "the archive is not an iphoneos build (DTPlatformName=$(pl "$APP/Info.plist" DTPlatformName))"
