@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   archive:
-    name: Archive Release for a generic iPhone, ad hoc signed, and show what is inside
+    name: Archive Release for a generic iPhone, unsigned, and show what is inside
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[archive]')
     runs-on: macos-15
     timeout-minutes: 20
@@ -65,12 +65,12 @@ jobs:
           echo "version $VERSION (build 1 in this proof)"
 
       - name: Archive (Release, generic iOS device, no account)
-        run: bash Tools/archive-release.sh "$RUNNER_TEMP/Autark.xcarchive" "$RUNNER_TEMP/dd" 1 "$MARKETING_VERSION"
+        run: bash Tools/archive-release.sh unsigned "$RUNNER_TEMP/Autark.xcarchive" "$RUNNER_TEMP/dd" 1 "$MARKETING_VERSION"
 
       - name: What is inside the archive
         run: |
           {
-            echo "Archive mode: **$ARCHIVE_MODE** (adhoc = signed ad hoc with entitlements, unsigned = fallback without entitlements)"
+            echo "Archive mode: **$ARCHIVE_MODE** (unsigned: no account, so no signature and no entitlements; testflight.yml signs manually)"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           echo "== PlugIns"; ls -la "$RUNNER_TEMP/Autark.xcarchive/Products/Applications/Autark.app/PlugIns"

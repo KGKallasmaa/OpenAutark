@@ -15,8 +15,8 @@ pl() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null || echo "?"; }
 
 out "### Release archive (Release, generic iOS device)"
 out ""
-out "| bundle | bundle ID | version (build) | min iOS | App Group | Push |"
-out "|---|---|---|---|---|---|"
+out "| bundle | bundle ID | version (build) | min iOS | App Group | Push | non-exempt encryption |"
+out "|---|---|---|---|---|---|---|"
 check() { # dir, expected id, expects push (yes/no)
   local dir=$1 want=$2 push=$3 id ver build minos ents grp aps
   id=$(pl "$dir/Info.plist" CFBundleIdentifier); ver=$(pl "$dir/Info.plist" CFBundleShortVersionString)
@@ -28,7 +28,9 @@ check() { # dir, expected id, expects push (yes/no)
   grp=no; aps=no
   printf '%s' "$ents" | grep -q "$GROUP" && grp=yes
   printf '%s' "$ents" | grep -q 'aps-environment' && aps=yes
-  out "| $(basename "$dir") | $id | $ver ($build) | $minos | $grp | $aps |"
+  enc=$(pl "$dir/Info.plist" ITSAppUsesNonExemptEncryption)
+  [ "$enc" = false ] || bad "$(basename "$dir"): ITSAppUsesNonExemptEncryption is '$enc', expected false (else App Store Connect holds every build for the export question)"
+  out "| $(basename "$dir") | $id | $ver ($build) | $minos | $grp | $aps | $enc |"
   if [ "$REQUIRE" = "--require-entitlements" ]; then
     [ "$grp" = yes ] || bad "$(basename "$dir"): the App Group entitlement is missing in the archive"
     if [ "$push" = yes ] && [ "$aps" != yes ]; then bad "$(basename "$dir"): aps-environment is missing in the archive"; fi
@@ -41,7 +43,12 @@ out ""
 n=$(find "$APP/PlugIns" -maxdepth 1 -name '*.appex' | wc -l | tr -d ' ')
 [ "$n" = 2 ] || bad "expected exactly 2 extensions in PlugIns, found $n"
 [ -f "$APP/ui/index.html" ] && [ -f "$APP/ui/ui.json" ] && out "- phone interface inside the app: ui/index.html, ui/ui.json ($(find "$APP/ui" -type f | wc -l | tr -d ' ') files)" || bad "the app's phone interface (ui/index.html, ui/ui.json) is not in the app"
-[ -f "$APP/PrivacyInfo.xcprivacy" ] && out "- privacy manifest: present" || bad "PrivacyInfo.xcprivacy is not in the app"
+if [ -f "$APP/PrivacyInfo.xcprivacy" ]; then
+  plutil -lint "$APP/PrivacyInfo.xcprivacy" >/dev/null || bad "PrivacyInfo.xcprivacy is not a valid plist"
+  types=$(plutil -extract NSPrivacyCollectedDataTypes json -o - "$APP/PrivacyInfo.xcprivacy" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert all(t["NSPrivacyCollectedDataTypeLinked"] is False and t["NSPrivacyCollectedDataTypeTracking"] is False for t in d); print(", ".join(t["NSPrivacyCollectedDataType"].replace("NSPrivacyCollectedDataType","") for t in d))' 2>/dev/null) || bad "PrivacyInfo.xcprivacy: collected data types missing or linked/tracking is not false"
+  [ -n "${types:-}" ] || bad "PrivacyInfo.xcprivacy declares no collected data type (privacy-labels.md says three)"
+  out "- privacy manifest: valid; collected (not linked, no tracking): ${types:-none}; tracking $(plutil -extract NSPrivacyTracking raw -o - "$APP/PrivacyInfo.xcprivacy")"
+else bad "PrivacyInfo.xcprivacy is not in the app"; fi
 [ -d "$APP/Frameworks/AutarkCore.framework" ] && out "- embedded framework: AutarkCore.framework" || bad "AutarkCore.framework is not embedded"
 [ "$(pl "$APP/Info.plist" UIDeviceFamily:0)" = 1 ] && out "- device family: iPhone only" || out "- device family: $(pl "$APP/Info.plist" UIDeviceFamily:0) (expected iPhone = 1)"
 [ "$(pl "$APP/Info.plist" DTPlatformName)" = iphoneos ] && out "- platform: iphoneos (device build, not Simulator)" || bad "the archive is not an iphoneos build (DTPlatformName=$(pl "$APP/Info.plist" DTPlatformName))"
