@@ -5,6 +5,27 @@ PC, how it shows, how I check for it and how I fix it. With every new version th
 since the version its PC ran before, looks through its company and puts right what it finds. A release adds its section
 here before it ships (the release check looks for it).
 
+## 0.3.23
+
+Agents get the CPU they wait on: the supervisor no longer starts engine CLIs, probes, MCP servers and the computer helper
+below the commands agents run, so an emulator an agent starts next to them cannot starve every turn any more. Both
+standard prompts and the chats skill now say that an agent's closing words reach nobody once it wrote a block; an open
+chat catches up a line its event missed, like the chats of the list. Mask: runtime owner tokens and wake keys are masked
+in every tool output. Deleting: files.delete (literal paths, dry run, kept company, profile and app data) and a check
+before shell.exec stop a recursive delete that would hit the data folders; the engines of Claude Code and Codex run
+without a shell of their own, so that check covers them. On Windows a slim native wake helper (AutarkWakeHelper.exe,
+under 20 MB idle) replaces the Node helper that keeps "wake while closed" alive; Mac and Linux keep theirs.
+
+Phones: the connection text names the real way (directly, through the meeting server, or partly) instead of always
+"directly device to device"; the feedback video no longer starts by itself on a phone, the "How feedback works" link
+stays. The phone's status line sits in the page flow and wraps instead of covering the day strip; the calendar note sits
+at the left and the task detail uses the full height. The Android app checks its stored interface files at start and
+falls back to the bundled interface when one differs. The iPhone app takes the first open channel in the phone's order
+like Android; its TestFlight way needs no registered device, and the App Store build ships its interface. A phone's start
+notice reads "Reinstalled X" after an app.install of the same version that ended cleanly, not "did not install".
+
+Nothing needs repair on an older install. Check that a phone app on 0.3.23 reaches a PC on 0.3.21 or newer.
+
 ## 0.3.22
 
 The Android and iPhone apps now carry their own interface. The page opens from the app's own files, starts without a PC
