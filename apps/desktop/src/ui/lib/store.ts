@@ -1,9 +1,9 @@
 // Client state as signals: snapshots loaded once per connection (loadAll – the model catalog with them), then kept fresh
 // by event deltas (store-events.ts). Every view reads from here; nothing keeps a second copy. A view that loads data of
 // its own reloads it on the same reconnect (lib/use-load.ts). Each chat's lines live in one list (messagesFor): the open
-// chat's from its events, every other chat of the list catches up its newest lines when its summary says there are
-// new ones (catchUp), and a load fills in behind what is shown (takeNewest) – so a chat opens with the line its preview
-// already shows (owner 27.11.2026).
+// chat's from its events, and every chat of the list, the open one too, catches up its newest lines when its summary says
+// there are new ones (catchUp), and a load fills in behind what is shown (takeNewest) – so a chat opens with the line its
+// preview already shows, and the open chat shows it as well when its event was lost (owner 27./28.11.2026).
 // Owns: the data signals, loaders and small upsert helpers.
 // Never: renders, or polls – freshness comes from events and reconnect reloads only.
 
@@ -214,23 +214,27 @@ export async function loadMessages(conversationId: string): Promise<void> {
 /** How many of a chat's newest lines a catch-up asks for. */
 const NEWEST = 10;
 const catching = new Set<string>();
+/** The lastSeq a finished ask covered: a newest line that was deleted is not asked for again on every summary. */
+const caught = new Map<string, number>();
 
 /**
- * A chat of the list that has a line this page does not hold yet (its summary's lastSeq above the held newest – the
- * list's preview already shows it): its newest lines are asked for now, so the chat opens with that line at once
- * instead of after the open's load (owner 27.11.2026). Only chats of the main list (where the person reads and the
- * preview shows), one ask per chat at a time, never for the open chat (it hears its own lines on chat:<id>). Asked again
- * when the summary moved on meanwhile; a failed ask waits for the next open socket (loadAll).
+ * A chat that has a line this page does not hold yet (its summary's lastSeq above the held newest – the list's preview
+ * already shows it): its newest lines are asked for now, so a chat of the list opens with that line at once instead of
+ * after the open's load (owner 27.11.2026), and the open chat gets a line whose event on chat:<id> was lost – a phone
+ * that reconnects, a subscribe that failed; the summary comes on `chats` either way (owner 28.11.2026: "the list shows
+ * the start of my message from the phone, the open chat does not"). The chats of the main list and the open chat, one
+ * ask per chat at a time; asked again when the summary moved on meanwhile; a failed ask waits for the next open socket
+ * (loadAll).
  */
 export function catchUp(chat: ConversationSummary): void {
   const id = chat.id;
-  if (id === activeConversationId.peek() || chatSection(chat) !== 'main' || catching.has(id) || rpc.status.peek() !== 'open') return;
+  if ((id !== activeConversationId.peek() && chatSection(chat) !== 'main') || catching.has(id) || rpc.status.peek() !== 'open') return;
   const held = messages.get(id)?.peek() ?? [];
-  if (!chat.lastSeq || chat.lastSeq <= (held[held.length - 1]?.seq ?? 0)) return;
+  if (!chat.lastSeq || chat.lastSeq <= Math.max(held[held.length - 1]?.seq ?? 0, caught.get(id) ?? 0)) return;
   const asked = chat.lastSeq;
   catching.add(id);
   rpc.call('messages.list', { conversationId: id, limit: NEWEST })
-    .then((page) => { if (id !== activeConversationId.peek()) takeNewest(id, page, NEWEST); }, () => undefined)
+    .then((page) => { caught.set(id, asked); takeNewest(id, page, NEWEST); }, () => undefined)
     .finally(() => {
       catching.delete(id);
       const now = conversationMap.peek().get(id);
