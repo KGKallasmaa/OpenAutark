@@ -771,6 +771,12 @@ final class TodoButton {
         Toast.makeText(service, german ? "Blase aus – zieh sie in der Autark-App aus dem runden Symbol oben wieder heraus." : "Bubble hidden – pull it out again from the round icon at the top of the Autark app.", Toast.LENGTH_LONG).show();
     }
 
+    /** Pushed back onto the app's icon: the bubble goes where it was before the pull (no toast – the icon is right there). */
+    void park() {
+        place.edit().putBoolean(HIDDEN, true).apply();
+        sync();
+    }
+
     // ------------------------------------------------------------------ the app's pull (BubblePull)
 
     /** Whether the button is on the screen now (the app's header icon shows it quietly then). */

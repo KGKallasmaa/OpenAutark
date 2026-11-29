@@ -65,6 +65,15 @@ public final class BubblePull {
         if (drop) pulling = false;
     }
 
+    /** The finger lifted on the icon's own place (owner 26.11.2026: pushed back exactly it clicks in): the bubble goes, like with the ✕. Main thread. */
+    public static void park() {
+        if (!pulling) return;
+        pulling = false;
+        UseService service = UseService.current();
+        TodoButton todo = service == null ? null : service.todo();
+        if (todo != null) todo.park();
+    }
+
     private static void enable(Activity activity) {
         if (!UseConsent.available(activity)) { PhoneUseUpgrade.prompt(activity); return; }
         try { activity.startActivity(new Intent(activity, UseDisclosure.class)); } catch (RuntimeException error) { EnablePrompt.show(activity); }
