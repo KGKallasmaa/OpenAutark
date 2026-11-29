@@ -29,6 +29,7 @@ public final class RtcWayTest {
         whole();
         noes();
         silentAndUnoffered();
+        slowPc();
         badOffers();
         timeout();
         pcEnds();
@@ -95,6 +96,20 @@ public final class RtcWayTest {
             Over over = rig.owner.over();
             check(over.outcome.equals(why.equals("whatever") ? "no" : why) && !over.wasReady && rig.engine.calls == 0, "no " + why + ": over, libwebrtc never asked");
         }
+    }
+
+    /** 29.11.2026: a PC that hangs for seconds under load still gets its offer through (production deadline, real time). */
+    private static void slowPc() throws Exception {
+        check(RtcWay.HELLO_MS >= 10_000, "hello waits at least 10 s (" + RtcWay.HELLO_MS + " ms)");
+        Rig.Wired wired = Rig.wire(false);
+        Rig rig = new Rig(false);
+        wired.way = RtcWay.start(wired.channel, rig.engine, PHONE_SEED, "dev_phone", PC_PUB, rig.owner);
+        wired.pc.next("hello");
+        Thread.sleep(7_000);
+        wired.pc.send(Json.map("t", "rtc", "v", 1, "op", "offer", "id", "slow1", "sdp", OFFER_SDP, "ice", Collections.emptyList()));
+        Answer answer = rig.engine.next();
+        check(answer != null && !wired.way.over(), "an offer after 7 s of silence is taken (not 'old')");
+        wired.way.close("closed");
     }
 
     private static void silentAndUnoffered() throws Exception {

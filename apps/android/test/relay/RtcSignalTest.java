@@ -236,7 +236,20 @@ public final class RtcSignalTest {
         check(!plan.due(a2, 1_499_999) && plan.due(a2, 1_500_000), "and stays at 10 min");
         plan.check();
         check(plan.due(a2, 900_001), "check() starts the pause over: due now");
-        for (String no : new String[] { "off", "version", "old", "nooffer" }) {
+        RtcPlan hang = new RtcPlan();
+        Object h = new Object(), h2 = new Object();
+        hang.started(h);
+        hang.ended(h, "old", false, 1_000);
+        check(!hang.due(h, 2_999) && hang.due(h, 3_000) && hang.nextAgain(1_000) == RtcPlan.OLD_AGAIN_MS, "no answer to hello (a PC that hangs): one more try after 2 s");
+        hang.started(h);
+        check(!hang.due(h, 3_000), "that second try is one try");
+        hang.ended(h, "old", false, 20_000);
+        hang.check();
+        check(!hang.due(h, 3_600_000) && hang.nextAgain(20_000) == Long.MAX_VALUE && hang.due(h2, 20_000), "…and when that is silent too: no more on that channel, a new channel may");
+        hang.started(h2);
+        hang.ended(h2, "old", false, 30_000);
+        check(hang.due(h2, 32_000), "a new channel gets its own second try");
+        for (String no : new String[] { "off", "version", "nooffer" }) {
             RtcPlan p = new RtcPlan();
             Object ch = new Object();
             p.started(ch);
