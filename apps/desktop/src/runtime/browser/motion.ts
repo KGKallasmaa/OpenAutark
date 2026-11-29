@@ -9,6 +9,7 @@
 // (page.ts perform does), or anything tuned to pass bot checks.
 
 import { DEFAULT_MOTION, dwellMs, planMotion, pressMs, type MotionStep, type MotionStyle, type Point } from '../../shared/model/pointer-motion.ts';
+import { resolvePace } from '../../shared/model/pointer-pace.ts';
 import type { BrowserAction, LocatorLike, PageLike } from './page.ts';
 
 /** Actions whose pointer travels to the element first. */
@@ -39,7 +40,7 @@ function startOf(page: PageLike): Point {
  * Moves `page`'s mouse to the centre of `element` in `style`; undefined when the element has no box
  * (not rendered yet: Playwright's own action then waits for it and moves straight there).
  */
-export async function moveTo(page: PageLike, element: LocatorLike, style: MotionStyle = DEFAULT_MOTION, timeoutMs = 3000): Promise<PointerMove | undefined> {
+export async function moveTo(page: PageLike, element: LocatorLike, style: MotionStyle = DEFAULT_MOTION, timeoutMs = 3000, pace?: number): Promise<PointerMove | undefined> {
   if (!element.boundingBox) return undefined;
   if (style !== 'instant') await element.scrollIntoViewIfNeeded({ timeout: timeoutMs }).catch(() => undefined);
   const box = await element.boundingBox({ timeout: timeoutMs }).catch(() => null);
@@ -47,7 +48,7 @@ export async function moveTo(page: PageLike, element: LocatorLike, style: Motion
   const to = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
   const from = startOf(page);
   const seed = Math.round(from.x * 31 + from.y * 17 + to.x * 7 + to.y);
-  const path = planMotion(from, to, { style, targetSize: Math.min(box.width, box.height), seed });
+  const path = planMotion(from, to, { style, targetSize: Math.min(box.width, box.height), seed, ...(style === 'human' ? { pace: resolvePace('agent-browser', pace) } : {}) });
   const move = page.mouse.move?.bind(page.mouse);
   if (style !== 'instant' && move) {
     const start = Date.now();

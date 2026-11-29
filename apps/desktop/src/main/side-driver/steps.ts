@@ -9,6 +9,7 @@
 
 import type { SideActStep } from '../../shared/model/side-browser.ts';
 import { dwellMs, planMotion, pressMs, type MotionStep, type MotionStyle, type Point } from '../../shared/model/pointer-motion.ts';
+import { resolvePace } from '../../shared/model/pointer-pace.ts';
 import type { PointerAction } from '../../shared/model/pointers.ts';
 import { SideError } from './cdp.ts';
 import { dialogAnswer, keyEvents, parseKey } from './keys.ts';
@@ -18,6 +19,8 @@ export interface StepContext {
   tab: SideTab;
   agentId: string;
   style: MotionStyle;
+  /** The person's pace setting for the human style (undefined: the side browser's default, 1 = the recorded hand's speed). */
+  pace?: number;
   /** The object group this act resolves its nodes into (its own, so a parallel act's release frees only its own). */
   group: string;
   now(): number;
@@ -85,7 +88,7 @@ async function mouse(ctx: StepContext, params: Record<string, unknown>): Promise
 async function moveTo(ctx: StepContext, to: Point, size: number, action: PointerAction, ref?: string): Promise<void> {
   let from: Point | undefined = ctx.tab.cursors.get(ctx.agentId);
   if (!from) { const view = await viewport(ctx); from = { x: view.width * 0.62, y: view.height * 0.58 }; } // a first move comes from inside the page
-  const path = planMotion(from, to, { style: ctx.style, targetSize: Math.max(4, size) });
+  const path = planMotion(from, to, { style: ctx.style, targetSize: Math.max(4, size), ...(ctx.style === 'human' ? { pace: resolvePace('side-browser', ctx.pace) } : {}) });
   ctx.moved(path, action, ref);
   const start = ctx.now();
   // The moves go out without waiting for each answer: Chromium answers a mouseMoved only after the page handles it on

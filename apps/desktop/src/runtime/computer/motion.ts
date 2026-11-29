@@ -10,7 +10,9 @@
 // helper timeout for them. Never: talks to the helper, judges presence or the lease, or plans
 // anything the model does not (no motion tuned to pass bot checks, B-055 Q12).
 
+import { planDrag } from '../../shared/model/hold-human.ts';
 import { dwellMs, planMotion, pressMs, thinSteps, type MotionStep, type MotionStyle, type Point } from '../../shared/model/pointer-motion.ts';
+import { resolvePace } from '../../shared/model/pointer-pace.ts';
 
 export const MAX_PATH_STEPS = 600;
 /** A beat between arriving and pressing even for a glide (apps take the hover first; the old jump click waited 30 ms). */
@@ -62,20 +64,23 @@ export function retime(steps: readonly MotionStep[], ms: number): MotionStep[] {
 const fromArg = (from: Point | undefined): { from?: [number, number] } => (from ? { from: [Math.round(from.x), Math.round(from.y)] } : {});
 const seedOf = (from: Point | undefined, to: Point) => Math.round((from?.x ?? 0) * 31 + (from?.y ?? 0) * 17 + to.x * 7 + to.y);
 
-/** The move from the pointer (`from`, unknown: a jump) to `to`. */
-export function approach(from: Point | undefined, to: Point, style: MotionStyle, targetSize?: number): MotionStep[] {
-  return planMotion(from ?? to, to, { style, targetSize, seed: seedOf(from, to) });
+/** The pace a call gets: its own, else the person's setting, else computer use's default (human only; the other styles ignore it). */
+const paceOf = (pace: number | undefined) => resolvePace('computer', pace);
+
+/** The move from the pointer (`from`, unknown: a jump) to `to`; `pace` multiplies a human move's duration (1 = the recorded hand). */
+export function approach(from: Point | undefined, to: Point, style: MotionStyle, targetSize?: number, pace?: number): MotionStep[] {
+  return planMotion(from ?? to, to, { style, targetSize, seed: seedOf(from, to), ...(style === 'human' ? { pace: paceOf(pace) } : {}) });
 }
 
 /** Move only (button 'none', a hover). */
-export function movePath(from: Point | undefined, to: Point, style: MotionStyle): PlannedPath {
-  const path = approach(from, to, style);
+export function movePath(from: Point | undefined, to: Point, style: MotionStyle, pace?: number): PlannedPath {
+  const path = approach(from, to, style, undefined, pace);
   return { args: { steps: flatSteps(path), end: 'none', ...fromArg(from) }, path, ms: pathMs(path) };
 }
 
 /** Move, then click `count` times with the style's hold and dwell (a double click keeps the gap Windows expects). */
-export function clickPath(from: Point | undefined, to: Point, style: MotionStyle, options: { button?: Button; count?: number; targetSize?: number } = {}): PlannedPath {
-  const path = approach(from, to, style, options.targetSize);
+export function clickPath(from: Point | undefined, to: Point, style: MotionStyle, options: { button?: Button; count?: number; targetSize?: number; pace?: number } = {}): PlannedPath {
+  const path = approach(from, to, style, options.targetSize, options.pace);
   const seed = seedOf(from, to);
   const args: PathArgs = {
     steps: flatSteps(path), end: 'click', ...fromArg(from), button: options.button ?? 'left', count: Math.min(3, Math.max(1, Math.round(options.count ?? 1))),
@@ -85,22 +90,35 @@ export function clickPath(from: Point | undefined, to: Point, style: MotionStyle
 }
 
 /** Move, then turn the wheel (dy > 0 down, dx > 0 right; one step = one notch). */
-export function wheelPath(from: Point | undefined, to: Point, style: MotionStyle, dx: number, dy: number): PlannedPath {
-  const path = approach(from, to, style);
+export function wheelPath(from: Point | undefined, to: Point, style: MotionStyle, dx: number, dy: number, pace?: number): PlannedPath {
+  const path = approach(from, to, style, undefined, pace);
   return { args: { steps: flatSteps(path), end: 'wheel', ...fromArg(from), dx, dy, dwellMs: MIN_DWELL_MS }, path, ms: pathMs(path) + MIN_DWELL_MS };
 }
 
 /**
  * Move to the drag's start, press, travel to its end and let go. The held part never overshoots
- * (correct: false – a drop target must not be passed); `durationMs` sets its length, else the
- * style's (instant: the shortest glide, since a jump does not drag in most apps).
+ * (a drop target must not be passed); `durationMs` sets its length, else the style's (instant: the shortest
+ * glide, since a jump does not drag in most apps). In the human style the held part is the recorded hand's
+ * (hold-human.ts planDrag): its clock starts at the press and already holds the pause before it moves and the
+ * settle before it lets go, so the helper's own down and settle pauses are 0 there (both helpers accept 0).
+ * An explicit `durationMs` then stretches the whole held part, press to release, to that length.
  */
-export function dragPath(pointer: Point | undefined, from: Point, to: Point, style: MotionStyle, options: { button?: Button; durationMs?: number } = {}): PlannedPath {
-  const lead = approach(pointer, from, style);
+export function dragPath(pointer: Point | undefined, from: Point, to: Point, style: MotionStyle, options: { button?: Button; durationMs?: number; pace?: number; targetSize?: number } = {}): PlannedPath {
+  const lead = approach(pointer, from, style, undefined, options.pace);
+  const dwell = Math.max(40, dwellMs(style, seedOf(pointer, from)));
+  if (style === 'human') {
+    const seed = seedOf(from, to);
+    let held = planDrag(from, to, { seed, pace: paceOf(options.pace), ...(options.targetSize ? { targetSize: options.targetSize } : {}) });
+    if (options.durationMs !== undefined) held = retime(held, options.durationMs);
+    const args: PathArgs = {
+      steps: flatSteps(lead), end: 'drag', ...fromArg(pointer), button: options.button ?? 'left', drag: flatSteps(held),
+      dwellMs: dwell, downMs: 0, settleMs: 0,
+    };
+    return { args, path: [...lead, ...held.map((step) => ({ ...step, t: step.t + pathMs(lead) + dwell }))], ms: pathMs(lead) + dwell + pathMs(held) };
+  }
   const heldStyle = style === 'instant' ? 'glide' : style;
   let held = planMotion(from, to, { style: heldStyle, correct: false, seed: seedOf(from, to), ...(style === 'instant' ? { pace: 0.25 } : {}) });
   if (options.durationMs !== undefined) held = retime(held, options.durationMs);
-  const dwell = Math.max(40, dwellMs(style, seedOf(pointer, from)));
   const args: PathArgs = {
     steps: flatSteps(lead), end: 'drag', ...fromArg(pointer), button: options.button ?? 'left', drag: flatSteps(held),
     dwellMs: dwell, downMs: DRAG_DOWN_MS, settleMs: DRAG_SETTLE_MS,
