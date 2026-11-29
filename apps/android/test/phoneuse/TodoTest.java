@@ -259,7 +259,8 @@ public final class TodoTest {
         check(button.contains("sendCapture.execute(picture)") && button.contains("service.capture(deadline, keyboardWasOurs)")
                 && service.contains("elapsedRealtime() >= deadline ||") && service.indexOf("elapsedRealtime() >= deadline ||") < service.indexOf("takeScreenshot("));
         // The AI's screenshot and the button's both go through capture(), which hides the bubble and the button for the frame.
-        check(service.contains("if (!bubble.hideForShot() || (button != null && !button.hideForShot())) return null;"));
+        // (29.11.2026: a hide that ran late is logged, no longer "no screenshot" – ShotWaitTest pins that.)
+        check(service.contains("bubble.hideForShot()") && service.contains("button.hideForShot()") && service.indexOf("button.hideForShot()") < service.indexOf("takeScreenshot("));
         check(service.contains("full = capture();") && service.split("takeScreenshot\\(", -1).length == 2); // one screenshot path
         // Collapsed it never takes key focus or touches outside itself.
         check(button.contains("FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL"));

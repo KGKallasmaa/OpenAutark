@@ -52,7 +52,7 @@ final class UseBubble {
     /** After a frame was drawn, this long until it is on the screen (composited). */
     private static final long FRAME_MS = 32;
     /** The longest a step waits for the bubble to hide or let touches through. */
-    private static final long WAIT_MS = 300;
+    private static final long WAIT_MS = 1_000;
     private final AccessibilityService service;
     private final WindowManager windows;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -160,7 +160,7 @@ final class UseBubble {
         main.post(() -> {
             if (view == null) { hidden.countDown(); return; }
             view.setVisibility(View.INVISIBLE);
-            afterFrame(hidden::countDown);
+            ShotHide.afterFrame(view, main, hidden::countDown); // the frame without it has reached the screen (ShotHide)
         });
         return hidden.await(WAIT_MS, TimeUnit.MILLISECONDS);
     }

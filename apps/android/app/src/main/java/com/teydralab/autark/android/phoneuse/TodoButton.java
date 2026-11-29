@@ -111,7 +111,7 @@ final class TodoButton {
     /** A drop with the finger this close to a side edge makes the tab. */
     private static final int EDGE_DP = 14;
     private static final long FRAME_MS = 32;
-    private static final long WAIT_MS = 300;
+    private static final long WAIT_MS = 1_000;
     /** How long one upload or call may take before the panel says it failed. */
     private static final long CALL_MS = 60_000;
     private static final long DONE_MS = 900;
@@ -304,7 +304,7 @@ final class TodoButton {
         main.post(() -> {
             if (root == null) { hidden.countDown(); return; }
             root.setAlpha(0f); // keep the live touch target attached during a PC screenshot
-            root.postOnAnimation(() -> main.postDelayed(hidden::countDown, FRAME_MS));
+            ShotHide.afterFrame(root, main, hidden::countDown); // the frame without it has reached the screen (ShotHide)
         });
         return hidden.await(WAIT_MS, TimeUnit.MILLISECONDS);
     }
@@ -488,6 +488,8 @@ final class TodoButton {
         if (next != Look.PANEL) { quick.setVisibility(View.GONE); ask.setVisibility(View.GONE); }
         yBeforeKeyboard = -1;
         update();
+        spotHeight = -1; // the panel starts standing; keepSend measures it now and every change after that moves its top
+        keepSend();
         if (next == Look.PANEL) root.post(this::fitPanel);
     }
 
@@ -508,6 +510,42 @@ final class TodoButton {
     private int panelHeight() {
         panel.measure(View.MeasureSpec.makeMeasureSpec(dp(PANEL_DP), View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED);
         return panel.getMeasuredHeight();
+    }
+
+    /** What lies below the send button's row once the panel is measured (panelHeight): the status line with its margin and the panel's padding. */
+    private int belowSend() {
+        int below = panel.getPaddingBottom();
+        if (line != null && line.getVisibility() != View.GONE) {
+            below += line.getMeasuredHeight() + ((LinearLayout.LayoutParams) line.getLayoutParams()).topMargin;
+        }
+        return below;
+    }
+
+    /** The panel's height and what lies below the send row, as they were when the panel last stood still (-1: not measured). */
+    private int spotHeight = -1;
+    private int spotBelow;
+
+    /**
+     * The send button stays where it is (Mika, 29.11.2026: "das Layout verschiebt die Sendetaste" – a second text line, the
+     * status line or the strip moved it, and a tap aimed at it missed). The panel hangs from its top, so anything that gets
+     * taller above or in the send row (text lines, the strip, the plus menu, the quick area) now moves the top up by exactly
+     * that much (TodoPlace.keepSend); the status line below it only grows downwards. Called after each such change; the
+     * panel stays whole on the screen.
+     */
+    private void keepSend() {
+        if (look != Look.PANEL || params == null || panel == null) { spotHeight = -1; return; }
+        int height = panelHeight();
+        int below = belowSend();
+        if (spotHeight >= 0) {
+            int y = TodoPlace.keepSend(params.y, spotHeight, spotBelow, height, below, screen()[1]);
+            if (y != params.y) {
+                if (yBeforeKeyboard >= 0) yBeforeKeyboard = Math.max(0, yBeforeKeyboard + (y - params.y)); // the place to return to moves along
+                params.y = y;
+                update();
+            }
+        }
+        spotHeight = height;
+        spotBelow = below;
     }
 
     /** The person tapped into the field: the panel moves above the keyboard and the words come through BubbleTyping
@@ -923,7 +961,7 @@ final class TodoButton {
         // the input line as in a chat: [+] [text] [mic] [send]
         LinearLayout input = new LinearLayout(service);
         input.setOrientation(LinearLayout.HORIZONTAL);
-        input.setGravity(Gravity.CENTER_VERTICAL);
+        input.setGravity(Gravity.BOTTOM); // plus, mic and send sit on the row's last line whatever the text's height (keepSend holds that line still)
         plus = icon(R.drawable.ic_todo_plus, german ? "Anhängen" : "Attach", this::plusTapped);
         input.addView(plus);
         field = new EditText(service);
@@ -945,6 +983,12 @@ final class TodoButton {
         });
         field.setText(draft);
         draft = "";
+        // a line more or less of text moves the panel's top, not the send button (keepSend)
+        field.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable now) { keepSend(); }
+        });
         input.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
         mic = icon(R.drawable.ic_todo_mic, german ? "Diktieren" : "Dictate", this::dictate);
         input.addView(mic);
@@ -1030,6 +1074,7 @@ final class TodoButton {
         params.y = TodoPlace.clamp(y, after, screen()[1]);
         if (yBeforeKeyboard >= 0) yBeforeKeyboard = Math.max(0, yBeforeKeyboard - (after - before));
         update();
+        spotHeight = after; spotBelow = belowSend(); // the send row did not move: this is the new standing place
     }
 
     /** The arrow: up while the area is closed, down while it is open. */
@@ -1267,13 +1312,8 @@ final class TodoButton {
         keepWhole();
     }
 
-    /** A taller panel stays whole on the screen. */
-    private void keepWhole() {
-        if (look == Look.PANEL && params != null) {
-            int y = TodoPlace.clamp(params.y, panelHeight(), screen()[1]);
-            if (y != params.y) { params.y = y; update(); }
-        }
-    }
+    /** A taller panel stays whole on the screen, and its send button where it was (keepSend). */
+    private void keepWhole() { keepSend(); }
 
     /** Photo: the camera app gets the screen (the panel folds to the dot) and the panel comes back with the photo. */
     private void takePhoto() {
@@ -1405,6 +1445,7 @@ final class TodoButton {
         if (line == null) return;
         line.setText(text == null ? "" : text);
         line.setVisibility(text == null || text.isEmpty() ? View.GONE : View.VISIBLE);
+        keepSend(); // the line lies below the send row: it grows downwards and the button stays
     }
 
     private void setBusy(boolean on) {
@@ -1464,11 +1505,17 @@ final class TodoButton {
 
     /** Queue before dictation finishes or the link is probed. No delayed retry on a later page. */
     private FutureTask<TodoPost.Shot> captureAtSend() {
-        long deadline = SystemClock.elapsedRealtime() + 650;
+        // The keyboard of the person's typing closes first (it is not part of the page); the deadline gives it ShotWait.KEYBOARD_MS.
+        // 650 ms for everything were too short for that: the first Send tap with the keyboard open said "no screenshot" (29.11.2026).
         boolean keyboardWasOurs = typing;
+        long deadline = ShotWait.deadline(SystemClock.elapsedRealtime(), keyboardWasOurs);
         endTyping();
         FutureTask<TodoPost.Shot> picture = new FutureTask<>(() -> {
             Bitmap full = service.capture(deadline, keyboardWasOurs);
+            if (full == null) { // Android hands out one picture per second (and may fail once): once more, as the manual shot does
+                Thread.sleep(1_100);
+                full = service.capture(SystemClock.elapsedRealtime() + ShotWait.HIDE_MS, false);
+            }
             if (full == null) return null;
             byte[] jpeg = shotJpeg(scaleShot(full));
             return jpeg == null ? null : new TodoPost.Shot(jpeg);
@@ -1492,8 +1539,9 @@ final class TodoButton {
         // Android 8–10 (minSdk 26) cannot take a screenshot at all: the words go out without one and say so (deliver),
         // instead of a bubble that never sends there (Felix, S9 on Android 10, 27.11.2026).
         if (Build.VERSION.SDK_INT < 30) return null;
-        throw new Failed(german ? "Nicht gesendet – kein Screenshot möglich. Prüfe die Bildschirmfreigabe für Autark und tippe erneut auf Senden."
-                : "Not sent – no screenshot available. Check Autark’s screen access and tap Send again.");
+        // (There is no screen sharing on this path – the accessibility service takes the picture –, so the line names none.)
+        throw new Failed(german ? "Nicht gesendet – kein Screenshot möglich. Tippe noch mal auf Senden."
+                : "Not sent – no screenshot possible. Tap Send again.");
     }
 
     /** The thumbnails, in the order of post.shots(). */
@@ -1711,7 +1759,11 @@ final class TodoButton {
         String body = BubbleLock.body(text, BubbleLock.noted(choice, wasLocked));
         if (currentPage == null && Build.VERSION.SDK_INT < 30) body = body + NO_SHOT_NOTE;
         Object sent = answer(link, "messages.send", BubbleChat.send(target[0], body, attachments, from.clientId(), false));
-        if (BubbleChat.messageId(sent) == null) throw new Failed(german ? "Der PC hat die Nachricht nicht angenommen." : "The PC did not take the message.");
+        String messageId = BubbleChat.messageId(sent);
+        if (messageId == null) throw new Failed(german ? "Der PC hat die Nachricht nicht angenommen." : "The PC did not take the message.");
+        // ids only, never the words: a send that seemed to vanish (Mika, 29.11.2026, once in 10) can be told from a PC that
+        // answered an earlier line with the same client id (messages.send's double-send guard) in `adb logcat -s autark`
+        android.util.Log.i("autark", "bubble line sent: message " + messageId + ", client " + from.clientId() + ", shots " + attachments.size());
         return new String[] { target[0], target[1], agentName(link, target[1]) };
     }
 
