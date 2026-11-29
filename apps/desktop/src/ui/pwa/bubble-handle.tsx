@@ -44,7 +44,7 @@ function BubbleHandle() {
       ref={button} type="button" class="bubble-handle" aria-label={out ? 'Your bubble is out' : 'Pull your bubble out'} aria-disabled={out || undefined}
       title={out ? 'Your bubble is out' : 'Pull out your bubble'}
       style={{
-        width: ${ICON_SIZE}px, height: ${ICON_SIZE}px, margin: 0, padding: 0, border: 0, borderRadius: '50%', background: DOT,
+        width: `${ICON_SIZE}px`, height: `${ICON_SIZE}px`, margin: 0, padding: 0, border: 0, borderRadius: '50%', background: DOT,
         display: 'grid', placeItems: 'center', touchAction: 'none', opacity: out ? 0.35 : 1, cursor: out ? 'default' : 'grab',
       }}
       onPointerDown={(event) => {
