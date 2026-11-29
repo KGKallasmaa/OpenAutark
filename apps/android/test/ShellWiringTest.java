@@ -80,6 +80,15 @@ public final class ShellWiringTest {
         check(!intro.contains("SEEN") && !intro.contains("static boolean due("), "the video keeps no seen mark: it never starts by itself");
         String pair = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "app/src/main/java/com/teydralab/autark/android/pair/PairScreens.java")), StandardCharsets.UTF_8);
         check(pair.contains("look.quiet(\"How feedback works\", look.link, play)"), "the first level's link");
+        // 29.11.2026 (S9 1080x2220, display size large): the usage-count sentence pushed "Scan QR code" and "Enter the code instead"
+        // off the first level, which did not scroll. It scrolls now: one ScrollView that fills the viewport (the spacers keep
+        // the roomy look on a tall screen), and the two buttons stay inside the scrolled column.
+        int startAt = pair.indexOf("private static void start()");
+        String start = pair.substring(startAt, pair.indexOf("private static void scan()", startAt));
+        check(pair.contains("import android.widget.ScrollView;") && start.contains("put(scrolling(page), look.bg, look.bg);") && !start.contains("put(page,"), "the first level is put on a scroll view, not as a bare column");
+        int scrollAt = pair.indexOf("private static ScrollView scrolling(");
+        check(scrollAt > 0 && pair.substring(scrollAt, pair.indexOf("\n    }", scrollAt)).contains("setFillViewport(true)") && pair.substring(scrollAt, pair.indexOf("\n    }", scrollAt)).contains("scroll.addView(page"), "the scroll view fills the viewport and holds the page");
+        check(start.indexOf("look.primary(\"Scan QR code\"") > 0 && start.indexOf("look.quiet(\"Enter the code instead\"") > start.indexOf("look.primary(\"Scan QR code\""), "both ways to pair stay on the scrolled first level");
         String gradle = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "app/build.gradle")), StandardCharsets.UTF_8);
         String build = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "build.ps1")), StandardCharsets.UTF_8);
         check(gradle.contains("assets.srcDir('build/generated/tour')") && build.contains("'app/build/generated/tour/tour.html'") && build.contains("apps/desktop/scripts/tour-page.mjs") && build.contains("'assets/tour.html'"), "build.ps1 bundles the page into the assets and a release checks it");

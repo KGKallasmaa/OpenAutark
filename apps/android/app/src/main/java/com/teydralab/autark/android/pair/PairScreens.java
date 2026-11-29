@@ -17,6 +17,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import com.teydralab.autark.android.ConnectionAddress;
 import com.teydralab.autark.android.usage.UsageText;
@@ -139,7 +140,7 @@ public final class PairScreens {
         page.addView(slot(), PairLook.row(look.dp(64)));
         page.addView(look.primary("Scan QR code", PairScreens::scan), PairLook.row(look.dp(56)));
         page.addView(look.quiet("Enter the code instead", look.link, PairScreens::code), look.spaced(8, 0));
-        put(page, look.bg, look.bg);
+        put(scrolling(page), look.bg, look.bg);
     }
 
     private static void scan() {
@@ -253,6 +254,19 @@ public final class PairScreens {
         host.removeAllViews();
         host.addView(page, new FrameLayout.LayoutParams(-1, -1));
         if (bars != null) bars.accept(PairLook.css(top), PairLook.css(bottom));
+    }
+
+    /**
+     * The first level on a scroll view (29.11.2026, S9 with a large display size): the usage-count sentence is long, and on a small or
+     * zoomed screen the column was taller than the screen and pushed "Scan QR code" out of reach. fillViewport keeps the roomy
+     * look (the spacers share the free height) while the page fits and lets it scroll when it does not.
+     */
+    private static ScrollView scrolling(LinearLayout page) {
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(page, new FrameLayout.LayoutParams(-1, -2));
+        return scroll;
     }
 
     private static void leaveCamera() {
