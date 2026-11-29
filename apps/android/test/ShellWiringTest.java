@@ -96,6 +96,8 @@ public final class ShellWiringTest {
         check(codeLevel.contains("status.setMinHeight(look.dp(64))") && codeLevel.contains("PairLook.row(-2)") && !codeLevel.contains("page.addView(slot(), PairLook.row(look.dp(64)))"), "the code level's status line grows with the refusal");
         check(!pair.contains("message.setMaxLines(3)"), "a refusal is not cut at three lines");
         check(pair.contains("if (level == CODE && !value.isEmpty() && host != null) keyboard().hideSoftInputFromWindow("), "a refusal on the code level puts the keyboard away");
+        // rc2 on the S9: failed() rebuilt the code level, whose posted showSoftInput ran after the hide and opened it again.
+        check(pair.contains("else if (from == CODE) code(false);") && codeLevel.contains("if (keyboardUp) field[0].post("), "a refusal rebuilds the code level without opening the keyboard");
         String gradle = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "app/build.gradle")), StandardCharsets.UTF_8);
         String build = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "build.ps1")), StandardCharsets.UTF_8);
         check(gradle.contains("assets.srcDir('build/generated/tour')") && build.contains("'app/build/generated/tour/tour.html'") && build.contains("apps/desktop/scripts/tour-page.mjs") && build.contains("'assets/tour.html'"), "build.ps1 bundles the page into the assets and a release checks it");

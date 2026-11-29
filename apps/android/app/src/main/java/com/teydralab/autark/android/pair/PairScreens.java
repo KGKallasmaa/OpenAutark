@@ -119,7 +119,8 @@ public final class PairScreens {
         if (shown == null) return;
         shown.runOnUiThread(() -> {
             if (activity == null) return;
-            if (from == SCAN) scan(); else if (from == CODE) code(); else start();
+            // Back on the code level with a reason: no keyboard, it would cover the reason (S9 density 640, rc2 29.11.2026).
+            if (from == SCAN) scan(); else if (from == CODE) code(false); else start();
             status(reason);
         });
     }
@@ -176,7 +177,10 @@ public final class PairScreens {
         strip.start();
     }
 
-    private static void code() {
+    private static void code() { code(true); }
+
+    /** The code level; keyboard false when it comes back with a refusal to read – a tap on the field brings the keyboard. */
+    private static void code(boolean keyboardUp) {
         leaveCamera();
         level = CODE;
         LinearLayout page = look.column(look.bg);
@@ -194,7 +198,8 @@ public final class PairScreens {
         page.addView(connect, PairLook.row(look.dp(56)));
         put(page, look.bg, look.bg);
         field[0].requestFocus();
-        field[0].post(() -> { if (level == CODE) keyboard().showSoftInput(field[0], InputMethodManager.SHOW_IMPLICIT); });
+        if (keyboardUp) field[0].post(() -> { if (level == CODE) keyboard().showSoftInput(field[0], InputMethodManager.SHOW_IMPLICIT); });
+        else field[0].post(() -> keyboard().hideSoftInputFromWindow(field[0].getWindowToken(), 0));
     }
 
     private static void waiting() {
