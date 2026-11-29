@@ -233,6 +233,8 @@ button.author-name:hover { text-decoration: underline; text-underline-offset: 2p
 .receipt { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--muted); }
 .receipt svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .receipt.pending svg { stroke-width: 1.4; opacity: .8; }
+.receipt.seen { color: var(--text); }
+.receipt.seen svg { stroke-width: 2.8; } /* two bold ticks: the agent had the line in a model call */
 /* the person's unsent line (PendingMessages.tsx): the own bubble as it will stand, its words plain until stored */
 .pending-line .pending-text { white-space: pre-wrap; }
 .pending-line.state-transcribing .pending-text { opacity: .7; }

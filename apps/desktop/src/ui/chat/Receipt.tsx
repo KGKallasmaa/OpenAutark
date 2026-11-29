@@ -1,5 +1,5 @@
-// The ticks of an own message (receipts.ts says which): a clock while it is on its way, one tick sent, two delivered,
-// or a failure described in words. Drawn inline so the theme colors them.
+// The ticks of an own message (receipts.ts says which): a clock while it is on its way, one tick sent, two delivered, two bold ones
+// when the agent had the line in a model call, or a failure described in words. Drawn inline so the theme colors them.
 // Owns: the ticks' markup and words. Never: deciding the receipt (receipts.ts).
 
 import type { Receipt } from './receipts.ts';
@@ -10,6 +10,7 @@ const WORDS: Record<Receipt | 'sending' | 'transcribing' | 'failed', string> = {
   failed: 'Not sent',
   sent: 'Sent – stored on the PC',
   delivered: 'Delivered – it reached the agent\'s PC',
+  seen: 'Seen – the agent had it in its model call',
 };
 
 /** The words for a state (the ticks' title, a screen reader's label). */

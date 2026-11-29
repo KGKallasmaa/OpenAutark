@@ -298,7 +298,8 @@ export class ChatServiceImpl implements ChatService {
 
   markRead(conversationId: string, memberId: string, seq: number): void {
     const moved = this.convs.advanceRead(conversationId, memberId, seq);
-    if (moved && (memberId === HUMAN_ID || isPersonId(memberId))) this.emitConversation(conversationId); // F-52: a person's unread too
+    // F-52: a person's unread too; an agent's cursor is the third tick of the person's lines (ui/chat/receipts.ts) – the window learns it moved
+    if (moved) this.emitConversation(conversationId);
   }
 
   search(text: string, options: { conversationId?: string; memberId?: string; limit?: number; excludeConversations?: readonly string[] } = {}): Array<{ message: Message; snippet: string }> {
