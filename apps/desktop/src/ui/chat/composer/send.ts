@@ -5,14 +5,20 @@
 // The field empties at once and the draft is fresh for the next message (level back to normal); a failed
 // send keeps its retry payload and gives back the draft if the field was untouched. Owner 24.11.2026 (task_ec8e4ztn): the sent line stands in the chat
 // from the tap on (pending-sends.ts) until its stored message takes its place; a failed one stays marked, with Send again.
+// Mika 29.11.2026 (task_9nehrs6z, "like WhatsApp"): a send that met no connection – it waited in rpc's queue and nothing
+// went out, or the connection broke under it – is no failure: the line keeps its clock in the outbox (pending-sends.ts
+// holdPending, kept on the device by outbox-store.ts) and flushHeld sends it again by itself, oldest first, with the same
+// clientId as soon as the connection is open again (rpc.onOpen; also right after a start restored kept lines). The PC
+// keeps one message per clientId (runtime/chat/service.ts send), so it arrives exactly once. Send again is for what the
+// PC refused, or a send that cannot reach its PC from here.
 // The composer sends `silent: true` only for a silent message, never `silent: false`.
 // 16.11.2026: a key in the text is stored by the runtime before the message (runtime/secrets/text-capture.ts); the
 // message comes back with its handle, and one notice in the status line says so (message-keys.ts noteSavedKeys).
-// Owns: that one send path and Send again. Never: parses commands (slash.ts), or renders.
+// Owns: that one send path, Send again and the outbox's flush. Never: parses commands (slash.ts), or renders.
 
 import { newId } from '../../../shared/ids.ts';
 import type { MessageLevel } from '../../../shared/model/chat.ts';
-import { rpc } from '../../lib/rpc.ts';
+import { connectionFailure, rpc } from '../../lib/rpc.ts';
 import { messagesFor, systemInfo } from '../../lib/store.ts';
 import { session } from '../../lib/session.ts';
 import { toastError } from '../../lib/toasts.ts';
@@ -22,7 +28,10 @@ import { marksFor } from './draft-marks.ts';
 import { heldKey } from '../../lib/take-store.ts';
 import { noteSavedKeys } from '../message-keys.ts';
 import type { ParamsOf } from '../../../shared/api/methods.ts';
-import { addPending, beginRetry, confirmedSend, failPending, removePending, resolvePending } from '../pending-sends.ts';
+import {
+  addPending, beginRetry, confirmedSend, failPending, heldIds, holdPending, keepPending, removePending, resolvePending, restoreHeld,
+  type Retry,
+} from '../pending-sends.ts';
 
 export interface DraftSend {
   conversationId: string;
@@ -43,6 +52,15 @@ export function heldWaiting(conversationId: string): boolean {
 
 // An untouched restored draft retries its original request. Equal-looking new drafts are independent.
 const restored = new WeakMap<Draft, { clientId: string; body: string; level: MessageLevel }>();
+
+/** No connection to the PC right now: the send waits for it (the original PC is checked once it is open). */
+class NoConnection extends Error {}
+/** Connected, but to another PC than the one the send went to: its clientId deduplicates only there. */
+class OtherPC extends Error {}
+
+/** The send only waits for its PC (held, goes by itself) – a lost or unsent call, or no connection; an automatic try also waits out another PC. */
+const waitsForPC = (error: unknown, auto: boolean): boolean =>
+  connectionFailure(error) !== null || error instanceof NoConnection || (auto && error instanceof OtherPC);
 
 /** Shows the line before the RPC. clientId can name the line already shown while dictating. */
 export async function sendDraft(send: DraftSend & { clientId?: string }): Promise<boolean> {
@@ -74,6 +92,8 @@ export async function sendDraft(send: DraftSend & { clientId?: string }): Promis
     ...(spoken.speech ? { speech: spoken.speech } : {}),
     ...(marks ? { marks } : {}),
   };
+  const retry: Retry = { params, deviceId, remote, staged: empty };
+  if (rpc.status.peek() !== 'open') keepPending(clientId, retry); // it waits in rpc's queue: kept on the device from now on
   try {
     const sent = await rpc.call('messages.send', params);
     resolvePending(clientId, sent);
@@ -88,6 +108,7 @@ export async function sendDraft(send: DraftSend & { clientId?: string }): Promis
       noteSavedKeys(body, sent.body);
       return true;
     }
+    if (waitsForPC(error, false)) { holdPending(clientId, retry); return false; } // its words stand in the chat, not in the field
     if (draft.peek() === empty) {
       updateDraft(conversationId, saved);
       restored.set(draft.peek(), { clientId, body, level });
@@ -99,8 +120,11 @@ export async function sendDraft(send: DraftSend & { clientId?: string }): Promis
   }
 }
 
-/** Retries with the original request id. That key deduplicates only on the originating PC. */
-export async function resendPending(clientId: string): Promise<boolean> {
+/**
+ * Retries with the original request id. That key deduplicates only on the originating PC. `auto`: the outbox's own try
+ * (flushHeld) – a line that meets another PC keeps waiting for its own instead of failing.
+ */
+export async function resendPending(clientId: string, auto = false): Promise<boolean> {
   const retry = beginRetry(clientId);
   if (!retry) return false; // also guards against a second tap during the await
   const { params, deviceId, remote } = retry;
@@ -109,16 +133,17 @@ export async function resendPending(clientId: string): Promise<boolean> {
   const saved = draft.peek();
   const clearRestored = () => {
     if (draft.peek() === saved && restored.get(saved)?.clientId === clientId) clearDraft(conversationId);
+    else if (retry.staged && draft.peek() === retry.staged) clearDraft(conversationId); // the field it emptied is still untouched
   };
   const confirmed = () => confirmedSend(messagesFor(conversationId).peek(), clientId, conversationId);
   try {
     let sent = confirmed();
     if (!sent && remote && !deviceId) throw new Error('The original PC could not be identified. Check the chat before sending a new message.');
     if (!sent && deviceId) {
-      if (rpc.status.peek() !== 'open') throw new Error('Reconnect to the original PC and try again.');
+      if (rpc.status.peek() !== 'open') throw new NoConnection('Reconnect to the original PC and try again.');
       const pc = await rpc.call('system.info');
       if (pc.deviceId !== deviceId || rpc.status.peek() !== 'open') {
-        throw new Error('This send was started on another PC. Reconnect to that PC before retrying.');
+        throw new OtherPC('This send was started on another PC. Reconnect to that PC before retrying.');
       }
       sent = confirmed();
     }
@@ -135,10 +160,35 @@ export async function resendPending(clientId: string): Promise<boolean> {
       noteSavedKeys(body, sent.body);
       return true;
     }
+    if (waitsForPC(error, auto)) { holdPending(clientId, retry); return false; }
     failPending(clientId, errorText(error), retry);
     toastError(error, 'Message not confirmed');
     return false;
   }
 }
 
+let flushing: Promise<void> | null = null;
+let again = false; // a connection opened while a round ran: one more round after it
+
+async function flushRounds(): Promise<void> {
+  do {
+    again = false;
+    for (const clientId of heldIds()) {
+      if (rpc.status.peek() !== 'open') return; // gone again: the next open flushes
+      await resendPending(clientId, true);
+    }
+  } while (again);
+}
+
+/** Sends the held lines again, oldest first, while the connection is open; one round at a time. */
+export function flushHeld(): Promise<void> {
+  if (flushing) { again = true; return flushing; }
+  flushing = flushRounds().finally(() => { flushing = null; }); // finally runs later, never before this assignment
+  return flushing;
+}
+
 const errorText = (error: unknown): string => (error instanceof Error && error.message ? error.message : 'Not confirmed');
+
+// Every (re)connect sends what waits; a start first brings back what the device kept (outbox-store.ts).
+rpc.onOpen(() => { void flushHeld(); });
+if (typeof indexedDB !== 'undefined') void restoreHeld().then(() => flushHeld(), () => undefined);
