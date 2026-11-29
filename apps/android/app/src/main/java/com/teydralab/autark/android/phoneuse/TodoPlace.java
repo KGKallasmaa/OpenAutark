@@ -44,6 +44,17 @@ final class TodoPlace {
         return y + height <= bottom ? y : Math.max(0, bottom - height);
     }
 
+    /**
+     * The panel's y after its content changed height, so the send button (the row above the status line) keeps its place on
+     * the screen: `height…` is the panel's whole height, `below…` what lies under the send row (status line, padding). The
+     * part above the row's bottom grew by (heightAfter − belowAfter) − (heightBefore − belowBefore): the top moves up by that
+     * much (down when it shrank), then the panel stays whole on the screen (so only a panel that cannot fit moves the button).
+     */
+    static int keepSend(int y, int heightBefore, int belowBefore, int heightAfter, int belowAfter, int screenHeight) {
+        int grew = (heightAfter - belowAfter) - (heightBefore - belowBefore);
+        return clamp(y - grew, heightAfter, screenHeight);
+    }
+
     /** The hide target's corner: `size` square, centred, `gap` above the bottom edge. Returns {x, y}. */
     static int[] binCorner(int screenWidth, int screenHeight, int size, int gap) {
         return new int[] { Math.max(0, (screenWidth - size) / 2), Math.max(0, screenHeight - size - gap) };

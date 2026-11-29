@@ -272,16 +272,25 @@ public final class UseService extends AccessibilityService {
     Bitmap capture(long deadline, boolean waitForKeyboard) throws InterruptedException {
         if (Build.VERSION.SDK_INT < 30) return null;
         synchronized (shooting) {
-            while (waitForKeyboard && keyboardVisible()) {
-                if (SystemClock.elapsedRealtime() >= deadline) return null;
-                Thread.sleep(16);
+            if (waitForKeyboard) {
+                boolean waited = false;
+                // The keyboard of the person's typing closes (ShotWait.KEYBOARD_MS at most); still up after that, the page is
+                // taken with it – a picture with the keyboard in it, not "no screenshot" (the first Send tap, 29.11.2026).
+                while (keyboardVisible() && !ShotWait.keyboardWaitOver(SystemClock.elapsedRealtime(), deadline)) {
+                    waited = true;
+                    Thread.sleep(16);
+                }
+                if (waited) Thread.sleep(ShotWait.KEYBOARD_SETTLE_MS); // the page below lays itself out again
             }
             if (SystemClock.elapsedRealtime() >= deadline) return null;
             AtomicReference<Bitmap> shot = new AtomicReference<>();
             CountDownLatch done = new CountDownLatch(1);
             TodoButton button = todo;
             try {
-                if (!bubble.hideForShot() || (button != null && !button.hideForShot())) return null;
+                // A hide that did not finish in time never costs the picture (it is taken, a bubble in it at worst): the person
+                // asked for a screenshot of the page (Stanislaus 25.11.2026), and "no screenshot" helps nobody.
+                if (!bubble.hideForShot()) Log.w("autark", "the AI's bubble did not hide in time for a screenshot");
+                if (button != null && !button.hideForShot()) Log.w("autark", "the to-do button did not hide in time for a screenshot");
                 if (SystemClock.elapsedRealtime() >= deadline || Thread.currentThread().isInterrupted()) return null;
                 takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
                     @Override public void onSuccess(ScreenshotResult result) {
