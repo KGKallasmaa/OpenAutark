@@ -372,6 +372,7 @@ public final class PhoneConnection implements StreamProxy.Channels {
             }
             @Override public void closed() {
                 PeerChannel current = holder[0];
+                if (current != null) links.ended(fp, current, System.currentTimeMillis()); // one that dies within 5 s of opening waits (PcLinks)
                 if (current != null) proxy.channelClosed(current);
                 if (rtc != null) rtc.closed(current); // F25: a way on this channel ends with it
                 nudge();

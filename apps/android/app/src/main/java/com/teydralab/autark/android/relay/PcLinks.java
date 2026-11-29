@@ -1,6 +1,8 @@
 // Owns: the phone's channels to the PCs of its company (B-084 M1) – one per pinned PC that is online, at most CAP – with
 // the pause before a failed PC is tried again (PhoneConnection.backoff per PC,
-// short while the app is in front; a minute once the backoff ran out while another channel is up) and which one the
+// short while the app is in front; a minute once the backoff ran out while another channel is up; 29.11.2026: also after a
+// channel that ended within 5 s of opening – 1, 2, 5, 15, 30 s – so a tunnel that keeps dying is not redialled every
+// second, each time with the page's whole state asked again) and which one the
 // page uses (owner 27.11.2026: no PC picker, every PC is the same): the first channel that is up, in the phone's order;
 // the page stays on it for as long as it is open, and when it drops the page goes to the next open one at once. A PC
 // that refused the page's token (refuse) is passed over for as long as another linked PC has not refused – each PC
@@ -24,11 +26,25 @@ final class PcLinks<C> {
     /** The backoff's steps (0.5 … 10 s); after them a PC that still fails while another channel is up waits SPARE_MS. */
     private static final int BACKOFF_STEPS = 5;
     static final long SPARE_MS = 60_000;
+    /** A channel that ends sooner than this after it opened counts as a failure (the same 5 s as the hosted page's connection.ts). */
+    static final long SHORT_LIVED_MS = 5_000;
+    /** The pauses before the next channel after channels that ended within SHORT_LIVED_MS, one more step for each in a row. */
+    private static final long[] FLAP_MS = { 1_000, 2_000, 5_000, 15_000, 30_000 };
 
     private final Predicate<C> closed;
     private final Map<String, C> channels = new LinkedHashMap<>();
     private final Map<String, Integer> fails = new HashMap<>();
     private final Map<String, Long> retryAt = new HashMap<>();
+    /** Channels that ended within SHORT_LIVED_MS of opening, in a row, per PC. */
+    private final Map<String, Integer> flaps = new HashMap<>();
+    /** The channel last opened to each PC and when. */
+    private final Map<String, Life> lives = new HashMap<>();
+
+    private final class Life {
+        final C channel;
+        final long at;
+        Life(C channel, long at) { this.channel = channel; this.at = at; }
+    }
     private final Set<String> refused = new HashSet<>();
     private String used;
 
@@ -38,10 +54,29 @@ final class PcLinks<C> {
     synchronized boolean refuse(String fp) { return fp != null && refused.add(fp); }
 
     /** A new channel to `fp`. */
-    synchronized void put(String fp, C channel) {
+    synchronized void put(String fp, C channel) { put(fp, channel, System.currentTimeMillis()); }
+
+    /** A new channel to `fp`, opened at `now`. */
+    synchronized void put(String fp, C channel, long now) {
         channels.put(fp, channel);
         fails.remove(fp);
         retryAt.remove(fp);
+        lives.put(fp, new Life(channel, now));
+    }
+
+    /**
+     * The channel `channel` to `fp` ended at `now` (its listener calls this before the loop prunes it). One that ended within
+     * SHORT_LIVED_MS of opening is a failure like a refused open: the next one waits FLAP_MS (1, 2, 5, 15, 30 s, one more
+     * step for each in a row), so a PC whose channels keep dying is not redialled – with the page asking for its whole
+     * state each time – once a second. A channel that held longer, or that a better one replaced, starts the steps over.
+     */
+    synchronized void ended(String fp, C channel, long now) {
+        Life life = lives.get(fp);
+        if (life == null || life.channel != channel) return; // replaced (a direct channel took the tunnel's place) or counted
+        lives.remove(fp);
+        if (now - life.at >= SHORT_LIVED_MS) { flaps.remove(fp); return; }
+        int count = flaps.merge(fp, 1, Integer::sum);
+        retryAt.put(fp, now + FLAP_MS[Math.min(count - 1, FLAP_MS.length - 1)]);
     }
 
     /** Opening a channel to `fp` failed: it waits its backoff (short while the app is in front) before the next try. */
@@ -83,7 +118,7 @@ final class PcLinks<C> {
     }
 
     /** The app came back, the network changed or a PC came online: every failed PC is due again, its backoff starts over. */
-    synchronized void retryNow() { fails.clear(); retryAt.clear(); }
+    synchronized void retryNow() { fails.clear(); retryAt.clear(); flaps.clear(); }
 
     /** Settles the page's PC (see the header) and returns its channel, or null when none is up. */
     synchronized C pick(List<String> order) {

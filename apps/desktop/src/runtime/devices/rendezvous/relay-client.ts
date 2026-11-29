@@ -252,10 +252,15 @@ export class RelayClient {
         else if (typeof frame.fp === 'string') this.gone(frame.fp);
         return;
       case 'incoming': return this.incoming(frame);
-      case 'closed':
+      case 'closed': {
         if (frame.code === 'quota') this.hold('quota');
-        if (Number.isInteger(frame.tid)) this.tunnels.get(frame.tid as number)?.ended();
+        const tunnel = Number.isInteger(frame.tid) ? this.tunnels.get(frame.tid as number) : undefined;
+        // F25 p13 (29.11.2026): who ended a tunnel – the other end ('closed') or the server ('slow', 'quota', 'off', 'forbidden') –
+        // and how long it had lived: the line that tells a reconnect storm's cause from its look.
+        if (tunnel) this.deps.log.info('relay tunnel ended by the server side', { code: typeof frame.code === 'string' ? frame.code.slice(0, 20) : undefined, ms: Date.now() - tunnel.born });
+        tunnel?.ended();
         return;
+      }
       case 'pair': return this.pairIn(frame);
       default: {
         const pending = typeof frame.ref === 'number' ? this.pending.get(frame.ref) : undefined;
@@ -330,7 +335,12 @@ export class RelayClient {
         const ws = this.ws;
         if (!ws || !this.ready) return;
         // The relay paces this PC (it stops reading); past this, give the tunnel up instead of buffering on.
-        if (ws.bufferedAmount > MAX_SEND_BUFFER) { this.tunnels.get(tid)?.close(); return; }
+        if (ws.bufferedAmount > MAX_SEND_BUFFER) {
+          const tunnel = this.tunnels.get(tid);
+          if (tunnel) this.deps.log.warn('relay send buffer full; tunnel closed', { buffered: ws.bufferedAmount, ms: Date.now() - tunnel.born });
+          tunnel?.close();
+          return;
+        }
         ws.send(frame);
       },
       close: () => this.sendJson({ t: 'close', tid }),

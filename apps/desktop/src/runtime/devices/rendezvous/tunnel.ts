@@ -32,6 +32,8 @@ export class RelayTunnel implements SocketLike {
   /** Fingerprint of the device at the other end. */
   readonly peer: string;
   closed = false;
+  /** When this end got the tunnel (for the log line that says how long it lived). */
+  readonly born = Date.now();
   private readonly link: TunnelLink;
   private readonly cipher: CounterCipher;
   private readonly messageListeners: Array<(data: Buffer, isText: boolean) => void> = [];
