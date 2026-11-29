@@ -15,6 +15,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import android.util.Log;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputConnectionWrapper;
@@ -32,6 +33,8 @@ final class KeyboardContent {
     /** The largest picture taken (a phone screenshot is a few MB; base64 makes it a third bigger on the port). */
     static final int MAX_BYTES = 15 * 1024 * 1024;
 
+    private static final String TAG = "Autark";
+
     private KeyboardContent() {}
 
     /** The app's WebView, which takes pictures from the keyboard into `sink`. */
@@ -41,13 +44,16 @@ final class KeyboardContent {
                 InputConnection base = super.onCreateInputConnection(out);
                 if (base == null) return null;
                 out.contentMimeTypes = PastedPicture.withImages(out.contentMimeTypes);
+                Log.i(TAG, "keyboard offered image types to a field: " + java.util.Arrays.toString(out.contentMimeTypes));
                 ContentResolver resolver = context.getContentResolver();
                 return new InputConnectionWrapper(base, false) {
                     @Override public boolean commitContent(InputContentInfo info, int flags, Bundle options) {
+                        // only types and the grant flag are logged, never the picture or a name (task_n79s9mc4: the Samsung panel's tap, rc4)
+                        Log.i(TAG, "keyboard commitContent: types=" + typesOf(info.getDescription()) + " scheme=" + info.getContentUri().getScheme() + " grantFlag=" + ((flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0));
                         if (!isImage(info.getDescription()) || !"content".equals(info.getContentUri().getScheme()))
                             return super.commitContent(info, flags, options);
                         if ((flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
-                            try { info.requestPermission(); } catch (RuntimeException refused) { return false; }
+                            try { info.requestPermission(); } catch (RuntimeException refused) { Log.w(TAG, "keyboard picture: grant refused " + refused.getClass().getSimpleName()); return false; }
                         }
                         new Thread(() -> deliver(resolver, info, sink), "keyboard-picture").start();
                         return true;
@@ -62,13 +68,21 @@ final class KeyboardContent {
             Uri uri = info.getContentUri();
             String mime = mime(resolver, uri, info.getDescription());
             byte[] bytes = read(resolver, uri);
-            if (bytes == null) return;
+            if (bytes == null) { Log.w(TAG, "keyboard picture: empty or over the limit"); return; }
+            Log.i(TAG, "keyboard picture: " + mime + " " + bytes.length + " bytes to the page");
             sink.picture(PastedPicture.fileName(displayName(resolver, uri), mime, System.currentTimeMillis()), mime, Base64.encodeToString(bytes, Base64.NO_WRAP));
         } catch (IOException | RuntimeException failed) {
-            // the keyboard's content went away or was too big: nothing lands, as before
+            // the keyboard's content went away or was too big: nothing lands, as before – but the log says why
+            Log.w(TAG, "keyboard picture failed: " + failed.getClass().getSimpleName());
         } finally {
             try { info.releasePermission(); } catch (RuntimeException ignored) { /* no grant was asked for */ }
         }
+    }
+
+    private static String typesOf(ClipDescription description) {
+        StringBuilder types = new StringBuilder();
+        for (int i = 0; i < description.getMimeTypeCount(); i++) types.append(i == 0 ? "" : ",").append(description.getMimeType(i));
+        return types.toString();
     }
 
     private static boolean isImage(ClipDescription description) {
