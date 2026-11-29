@@ -89,6 +89,13 @@ public final class ShellWiringTest {
         int scrollAt = pair.indexOf("private static ScrollView scrolling(");
         check(scrollAt > 0 && pair.substring(scrollAt, pair.indexOf("\n    }", scrollAt)).contains("setFillViewport(true)") && pair.substring(scrollAt, pair.indexOf("\n    }", scrollAt)).contains("scroll.addView(page"), "the scroll view fills the viewport and holds the page");
         check(start.indexOf("look.primary(\"Scan QR code\"") > 0 && start.indexOf("look.quiet(\"Enter the code instead\"") > start.indexOf("look.primary(\"Scan QR code\""), "both ways to pair stay on the scrolled first level");
+        // 29.11.2026 (S9 density 640, rc1): the refusal under the code field was cut after "accepting" by a fixed 64 dp row,
+        // and the keyboard covered it. The status line grows with its text and a refusal puts the keyboard away.
+        int codeAt = pair.indexOf("private static void code()");
+        String codeLevel = codeAt < 0 ? "" : pair.substring(codeAt, pair.indexOf("\n    }", codeAt));
+        check(codeLevel.contains("status.setMinHeight(look.dp(64))") && codeLevel.contains("PairLook.row(-2)") && !codeLevel.contains("page.addView(slot(), PairLook.row(look.dp(64)))"), "the code level's status line grows with the refusal");
+        check(!pair.contains("message.setMaxLines(3)"), "a refusal is not cut at three lines");
+        check(pair.contains("if (level == CODE && !value.isEmpty() && host != null) keyboard().hideSoftInputFromWindow("), "a refusal on the code level puts the keyboard away");
         String gradle = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "app/build.gradle")), StandardCharsets.UTF_8);
         String build = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "build.ps1")), StandardCharsets.UTF_8);
         check(gradle.contains("assets.srcDir('build/generated/tour')") && build.contains("'app/build/generated/tour/tour.html'") && build.contains("apps/desktop/scripts/tour-page.mjs") && build.contains("'assets/tour.html'"), "build.ps1 bundles the page into the assets and a release checks it");

@@ -108,6 +108,8 @@ public final class PairScreens {
             message.setText(split < 0 ? value : value.substring(0, split));
             if (digits != null) digits.setText(split < 0 ? "" : value.substring(split + 1).replaceAll("\\s", "").replaceAll("(\\d)(?=\\d)", "$1 "));
             if (level == SCAN) message.setVisibility(value.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+            // A refusal under the code field is hidden by the keyboard: put the keyboard away so it can be read.
+            if (level == CODE && !value.isEmpty() && host != null) keyboard().hideSoftInputFromWindow(host.getWindowToken(), 0);
         });
     }
 
@@ -185,7 +187,9 @@ public final class PairScreens {
         TextView connect = look.primary("Connect", () -> typedId(field[0]));
         field[0] = CodeField.create(look, typed, connect, () -> typedId(field[0]), () -> { if (message != null) message.setText(""); });
         page.addView(field[0], look.spaced(24, 72));
-        page.addView(slot(), PairLook.row(look.dp(64)));
+        TextView status = slot();
+        status.setMinHeight(look.dp(64)); // grows with the text: a fixed 64 dp cut the refusal after "accepting" on the S9 at density 640 (29.11.2026)
+        page.addView(status, PairLook.row(-2));
         page.addView(new View(activity), PairLook.fill());
         page.addView(connect, PairLook.row(look.dp(56)));
         put(page, look.bg, look.bg);
@@ -281,7 +285,7 @@ public final class PairScreens {
     /** The level's status line: two lines high, empty until something is said. */
     private static TextView slot() {
         message = look.text("", 14, look.muted, false);
-        message.setMaxLines(3); // the meeting server's refusal is three lines at 14 sp on a 360 dp phone (S9, 27.11.2026: "connection requests?" was cut off)
+        message.setMaxLines(8); // a refusal is read whole: four lines at 14 sp on the S9 at density 640, more with large fonts (29.11.2026)
         return message;
     }
 }
