@@ -12,9 +12,11 @@ public final class KeyboardContentTest {
     private static int assertions;
 
     public static void main(String[] args) throws Exception {
-        equal("image/*", String.join(",", PastedPicture.withImages(null)));
-        equal("text/plain,image/*", String.join(",", PastedPicture.withImages(new String[] { "text/plain" })));
-        equal("image/*", String.join(",", PastedPicture.withImages(new String[] { "image/*" })));
+        String all = "image/*,image/png,image/jpeg,image/gif,image/webp,image/heic";
+        equal(all, String.join(",", PastedPicture.withImages(null)));
+        equal("text/plain," + all, String.join(",", PastedPicture.withImages(new String[] { "text/plain" })));
+        equal("image/png,image/*,image/jpeg,image/gif,image/webp,image/heic", String.join(",", PastedPicture.withImages(new String[] { "image/png", "image/*" })));
+        equal(all, String.join(",", PastedPicture.withImages(PastedPicture.withImages(null))));
         check(PastedPicture.isImage("image/png") && PastedPicture.isImage("IMAGE/GIF"), "image types count");
         check(!PastedPicture.isImage("image/*") && !PastedPicture.isImage("video/mp4") && !PastedPicture.isImage(null), "patterns and other types do not");
         equal("Screenshot.png", PastedPicture.fileName("Screenshot.png", "image/png", 7));

@@ -8,14 +8,15 @@ import java.util.Locale;
 final class PastedPicture {
     private PastedPicture() {}
 
-    /** The field's own types with image/* added once. */
+    /** Named one by one as well as image/*: Samsung's keyboard struck every picture through while only the pattern stood (rc5, S9, 29.11.2026), Gboard takes either. */
+    static final String[] IMAGE_TYPES = { "image/*", "image/png", "image/jpeg", "image/gif", "image/webp", "image/heic" };
+
+    /** The field's own types with each image type added once. */
     static String[] withImages(String[] own) {
-        if (own == null || own.length == 0) return new String[] { "image/*" };
-        for (String type : own) if ("image/*".equals(type)) return own;
-        String[] out = new String[own.length + 1];
-        System.arraycopy(own, 0, out, 0, own.length);
-        out[own.length] = "image/*";
-        return out;
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (own != null) for (String type : own) if (type != null && !out.contains(type)) out.add(type);
+        for (String type : IMAGE_TYPES) if (!out.contains(type)) out.add(type);
+        return out.toArray(new String[0]);
     }
 
     /** An image type with its subtype (image/png, image/gif …), not a pattern. */
