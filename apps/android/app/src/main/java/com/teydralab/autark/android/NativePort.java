@@ -310,7 +310,8 @@ final class NativePort {
             case "mix.start": mixStart(text(in, "id")); break;
             case "mix.stop": mixStop(text(in, "id")); break;
             case "bubble.pull": { int[] at = onScreen(in); BubblePull.pull(activity, at == null ? -1 : at[0], at == null ? -1 : at[1]); break; }
-            case "bubble.park": BubblePull.park(); break;`n      case "bubble.move": case "bubble.drop": { int[] at = onScreen(in); if (at != null) BubblePull.move(at[0], at[1], "bubble.drop".equals(in.optString("t"))); break; }
+            case "bubble.park": BubblePull.park(); break;
+      case "bubble.move": case "bubble.drop": { int[] at = onScreen(in); if (at != null) BubblePull.move(at[0], at[1], "bubble.drop".equals(in.optString("t"))); break; }
             default: Log.w(TAG, "unknown message " + in.optString("t"));
         }
     }
