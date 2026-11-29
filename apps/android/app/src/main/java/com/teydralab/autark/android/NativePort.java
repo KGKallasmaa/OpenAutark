@@ -20,7 +20,14 @@
 // the person's ChatGPT plan from here (phoneuse/PlanHearing over the company's UseLink, on a thread of its own) and is
 // answered 'heard' {id, text} or {id, error} (the page then sends it to the PC as before); 'status' says hear:true so
 // the page knows. Owner 25.11.2026 (anonymous usage count): the page's 'usage' {on?} sets this phone's switch (usage/UsageCount) and every 
-// 'usage' {on, text} goes to the page – to each new one, and as the answer – so Settings › Security shows the phone's own switch. Never: addJavascriptInterface, a second port, a message from another origin, a picture of anything but
+// 'usage' {on, text} goes to the page – to each new one, and as the answer – so Settings › Security shows the phone's own switch.
+// 28.11.2026 (task_ce8270pp, "Include phone audio"): 'phoneAudio' {on?} sets the phone's switch (phoneuse/PhoneAudio) and
+// {t:'phoneAudio', on, available, title, text} goes to every new page and as the answer (Settings › General); the page's
+// dictation with the switch on sends 'mix.start' {id} – Android's question for the take (PhoneAudioAsk), then the
+// microphone with other apps' sound (MixedMic) as 16 kHz mono PCM16, base64 little-endian, in 'mix.pcm' {id, data}
+// blocks, after 'mix.started' {id, phone, problem?} ('mix.failed' {id, problem} when the microphone did not open: the
+// page records itself), 'mix.alone' {id, problem} when the phone's sound stops, 'mix.lost' {id} when the microphone does;
+// 'mix.stop' {id}, a newer 'mix.start' and a page that goes end it. Never: addJavascriptInterface, a second port, a message from another origin, a picture of anything but
 // the app's window, or the plan login to the page.
 package com.teydralab.autark.android;
 
@@ -41,6 +48,10 @@ import android.webkit.WebView;
 import java.io.ByteArrayOutputStream;
 import java.util.function.Supplier;
 import com.teydralab.autark.android.phoneuse.BubblePull;
+import com.teydralab.autark.android.phoneuse.MixedMic;
+import com.teydralab.autark.android.phoneuse.PhoneAudio;
+import com.teydralab.autark.android.phoneuse.PhoneAudioAsk;
+import com.teydralab.autark.android.phoneuse.PhoneAudioText;
 import com.teydralab.autark.android.phoneuse.PlanHearing;
 import com.teydralab.autark.android.phoneuse.UseLink;
 import com.teydralab.autark.android.usage.UsageCount;
@@ -88,6 +99,10 @@ final class NativePort {
     private String crash;
     /** The page reported live voice (and has not ended it yet). */
     private boolean voice;
+    /** The page's dictation take with the phone's sound (main thread), and the latest 'mix.start' (an older answer is dropped). */
+    private MixedMic mix;
+    private int mixRound;
+    private String mixId;
     /** The bubble's state to the page ('bubble.state'). */
     private final BubblePull.State bubble = (available, out) -> {
         try { send(new JSONObject().put("t", "bubble.state").put("available", available).put("out", out)); } catch (JSONException ignored) { /* never for booleans */ }
@@ -120,6 +135,7 @@ final class NativePort {
         if (companies != null) send(companies);
         if (status != null) send(status);
         sendUsage();
+        sendPhoneAudio();
         BubblePull.listen(activity, bubble); // sends the current state to this page at once
         sendCrash();
     }
@@ -127,6 +143,61 @@ final class NativePort {
     /** Owner 25.11.2026: this phone's anonymous usage count – the switch and its words – to the page, which shows it in Settings › Security and answers a tap with {t:'usage', on}. */
     private void sendUsage() {
         try { send(new JSONObject().put("t", "usage").put("on", UsageCount.on(activity)).put("text", UsageText.SENTENCE)); } catch (JSONException ignored) { /* never for these values */ }
+    }
+
+    /** 28.11.2026: the phone's "Include phone audio" switch and its words to the page (Settings › General), in English like the page. */
+    private void sendPhoneAudio() {
+        try {
+            send(new JSONObject().put("t", "phoneAudio").put("on", PhoneAudio.on(activity)).put("available", PhoneAudio.available())
+                    .put("title", PhoneAudioText.title(false))
+                    .put("text", PhoneAudio.available() ? PhoneAudioText.sentence(false) : PhoneAudioText.unavailable(false)));
+        } catch (JSONException ignored) { /* never for these values */ }
+    }
+
+    /** The page's dictation take `id` starts with the switch on (main thread): Android's question, then the mixed blocks. */
+    private void mixStart(String id) {
+        if (id == null) return;
+        mixStop(null);
+        int round = mixRound;
+        mixId = id;
+        PhoneAudioAsk.Done answer = (projection, why) -> {
+            if (round != mixRound || port == null) { PhoneAudio.release(activity, projection); return; } // the take went meanwhile
+            MixedMic source = new MixedMic(activity, projection, (reason) -> main.post(() -> {
+                if (round == mixRound) send(message("mix.alone", "id", id, "problem", PhoneAudioText.line(reason, false)));
+            }));
+            boolean opened = source.start((block, count) -> sendPcm(id, block, count), () -> main.post(() -> {
+                if (round != mixRound) return;
+                mixStop(null);
+                send(message("mix.lost", "id", id));
+            }));
+            if (!opened) { source.stop(); mixId = null; send(message("mix.failed", "id", id, "problem", "The microphone did not open.")); return; }
+            mix = source;
+            try {
+                JSONObject started = new JSONObject().put("t", "mix.started").put("id", id).put("phone", source.phoneOn());
+                String line = PhoneAudioText.line(why, false);
+                if (line != null) started.put("problem", line);
+                send(started);
+            } catch (JSONException ignored) { /* never for these values */ }
+        };
+        if (PhoneAudio.on(activity)) PhoneAudioAsk.ask(activity, () -> {}, answer); // End: the page's voice.stop ends the take
+        else answer.got(null, null); // switched off meanwhile: the microphone alone, as asked
+    }
+
+    /** The page's take `id` ended (null: whichever runs – the page went, a new take): the recording and its projection end. */
+    private void mixStop(String id) {
+        if (id != null && !id.equals(mixId)) return; // an older take's late stop
+        mixRound++;
+        mixId = null;
+        MixedMic running = mix;
+        mix = null;
+        if (running != null) running.stop();
+    }
+
+    /** One mixed block to the page (the microphone's thread): PCM16 little-endian, base64. */
+    private void sendPcm(String id, short[] block, int count) {
+        byte[] bytes = new byte[count * 2];
+        for (int i = 0; i < count; i++) { bytes[2 * i] = (byte) block[i]; bytes[2 * i + 1] = (byte) (block[i] >> 8); }
+        try { send(new JSONObject().put("t", "mix.pcm").put("id", id).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))); } catch (JSONException ignored) { /* never for a string */ }
     }
 
     /** The last crash's report the person chose to send (main thread): it goes to the page once it has its port. */
@@ -202,6 +273,7 @@ final class NativePort {
     /** The page goes (a new document, the app page left, dispose): its port, voice, speech and half-received file end. */
     void close() {
         if (voice) voice(false, null);
+        mixStop(null);
         if (port != null) { try { port.close(); } catch (IllegalStateException ignored) { /* already closed */ } }
         port = null;
         view = null;
@@ -228,6 +300,9 @@ final class NativePort {
             case "usage": if (in.has("on")) UsageCount.set(activity, in.optBoolean("on")); sendUsage(); break;
             case "hear": hear(text(in, "id"), text(in, "data"), text(in, "mime"), text(in, "language")); break;
             case "voice.live": voice(in.optBoolean("on"), text(in, "kind")); break;
+            case "phoneAudio": if (in.has("on")) PhoneAudio.set(activity, in.optBoolean("on")); sendPhoneAudio(); break;
+            case "mix.start": mixStart(text(in, "id")); break;
+            case "mix.stop": mixStop(text(in, "id")); break;
             case "bubble.pull": { int[] at = onScreen(in); BubblePull.pull(activity, at == null ? -1 : at[0], at == null ? -1 : at[1]); break; }
             case "bubble.move": case "bubble.drop": { int[] at = onScreen(in); if (at != null) BubblePull.move(at[0], at[1], "bubble.drop".equals(in.optString("t"))); break; }
             default: Log.w(TAG, "unknown message " + in.optString("t"));

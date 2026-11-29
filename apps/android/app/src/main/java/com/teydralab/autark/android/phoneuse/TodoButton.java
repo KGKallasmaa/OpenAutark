@@ -11,6 +11,10 @@
 // (AudioNote records the sound as a file – sent as audio, never transcribed; the plus turns into a red stop, which
 // attaches it) and File (Android's picker through BubblePick, several at once). Opening does not capture the screen;
 // Send captures the current screen (UseService.capture hides both overlays) before any line can go out.
+// 28.11.2026 (task_ce8270pp, "Include phone audio": a row of the quick area switches it, PhoneAudio): the panel's mic
+// then first asks Android for the take (PhoneAudioAsk, the panel folds to the dot meanwhile) and records from MixedMic –
+// the microphone with other apps' sound; without the yes the microphone alone, with one line why. The dot's hold stays
+// microphone only (a question would break the gesture).
 // Dictation (owner 20.11.2026: as good as the app's own – the phone's recognizer heard "We got to steer" for "Wie geht es
 // dir?") records the voice and the PC hears it, the same path as the app's composer (Dictation: WAV pieces,
 // files.upload, voice.transcribe in the profile's language); the words land at the end of the field once the PC has
@@ -59,6 +63,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.media.projection.MediaProjection;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -186,6 +191,8 @@ final class TodoButton {
     /** The panel's dictation take, or null; whether the PC hears it now; whether Send waits for its words. */
     private Dictation dictation;
     private boolean transcribing;
+    /** Android's question for a take with the phone's sound is open (PhoneAudioAsk). */
+    private boolean asking;
     private FutureTask<TodoPost.Shot> sendAfter;
     private UseLink sendLink;
     private GradientDrawable dotRound;
@@ -1177,7 +1184,18 @@ final class TodoButton {
         }
         quick.addView(quickLink(german ? "Aufgaben" : "Tasks", () -> openRoute("#/tasks")));
         quick.addView(quickLink(BubbleLock.row(lockChoiceNow(), german), this::lockSettings));
+        // 28.11.2026 "Include phone audio": a tap switches it; where Android cannot, the row only says so (greyed)
+        if (PhoneAudio.available()) quick.addView(quickRow(PhoneAudioText.row(PhoneAudio.on(service), german), this::togglePhoneAudio, true));
+        else quick.addView(quickRow(PhoneAudioText.row(false, german) + " · " + PhoneAudioText.unavailable(german), null, false));
         if (before >= 0) moveBy(before);
+    }
+
+    /** The phone-audio row: on or off for the next dictation take (the app's Settings show the same switch); on says what it means. */
+    private void togglePhoneAudio() {
+        boolean on = !PhoneAudio.on(service);
+        PhoneAudio.set(service, on);
+        renderQuick();
+        say(on ? PhoneAudioText.sentence(german) : null); // the panel's line: a toast would cut the calls' half-sentence after two lines
     }
 
     private TextView quickHeading(String text) {
@@ -1617,7 +1635,7 @@ final class TodoButton {
 
     /** The mic: a tap records (the mic orange), the next tap hands the take to the PC; its words land at the end of the field. */
     private void dictate() {
-        if (busy) return;
+        if (busy || asking) return;
         if (dictation != null) { finishDictation(); return; } // a second tap ends the take
         stopAudio(true); // one microphone at a time: a running recording is attached first
         if (!Mic.allowed(service)) {
@@ -1628,13 +1646,30 @@ final class TodoButton {
         UseLink link = UseLink.linked();
         if (link == null) { say(german ? "Gerade nicht mit deinem PC verbunden." : UseLink.UNLINKED); return; }
         endTyping();
+        if (!PhoneAudio.on(service)) { startDictation(link, null, null); return; }
+        // 28.11.2026 "Include phone audio": Android asks for this take first (the panel folds to the dot meanwhile, as for a photo)
+        collapse();
+        asking = true;
+        PhoneAudioAsk.ask(service, this::finishDictation, (projection, why) -> {
+            asking = false;
+            if (root == null || closed || dictation != null || UseLink.linked() != link) { PhoneAudio.release(service, projection); return; }
+            if (look != Look.PANEL) show(Look.PANEL);
+            startDictation(link, projection, why);
+        });
+    }
+
+    /** Records a take: the microphone alone, or with the phone's sound over `projection`; `why`: why it is alone although wanted. */
+    private void startDictation(UseLink link, MediaProjection projection, String why) {
         Dictation[] mine = new Dictation[1];
-        mine[0] = new Dictation(service, link, language(), (text, problem) -> dictated(mine[0], text, problem), this::finishDictation);
-        if (!mine[0].start()) { say(german ? "Das Mikrofon ging nicht auf." : "The microphone did not open."); return; }
+        MicSource source = projection == null ? new Mic(service)
+                : new MixedMic(service, projection, (reason) -> main.post(() -> { if (dictation == mine[0] && dictation != null) say(PhoneAudioText.line(reason, german)); }));
+        mine[0] = new Dictation(service, link, language(), (text, problem) -> dictated(mine[0], text, problem), this::finishDictation, source);
+        if (!mine[0].start()) { source.stop(); say(german ? "Das Mikrofon ging nicht auf." : "The microphone did not open."); return; }
         dictation = mine[0];
         transcribing = false;
-        mic.setColorFilter(ORANGE); // Autark orange while it records
-        say(german ? "Ich höre … tippe nochmal zum Beenden." : "Listening … tap again to finish.");
+        if (mic != null) mic.setColorFilter(ORANGE); // Autark orange while it records
+        String alone = PhoneAudioText.line(why, german);
+        say(alone != null ? alone : german ? "Ich höre … tippe nochmal zum Beenden." : "Listening … tap again to finish.");
     }
 
     /** The take goes to the PC (a second mic tap, Collapse, Send); the mic is dimmed until the words are there. */
