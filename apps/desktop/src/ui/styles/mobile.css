@@ -46,10 +46,11 @@
 }
 /* the status line: in the flow between the top row (a pushed screen's own row too) and the body – it takes its own
    height, pushes the body down and covers nothing; its text wraps instead of being cut (owner 28.11.2026, Juri's run) */
-.mobile-shell > .status-host { position: static; flex: none; width: auto; align-items: stretch; gap: 6px; padding: 6px 12px 0; }
-.mobile-shell > .status-host:empty { display: none; }
-.mobile-shell > .status-host > .status-note { box-shadow: none; padding-block: 6px; }
-.mobile-shell > .status-host .status-text { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.mobile-shell > .status-host, .mobile-shell > .phone-pane > .status-host { position: static; flex: none; width: auto; align-items: stretch; gap: 6px; padding: 6px 12px 0; }
+.mobile-shell > .status-host:empty, .mobile-shell > .phone-pane > .status-host:empty { display: none; }
+.mobile-shell:has(> .phone-pane) > .status-host { display: none; } /* the pushed browser sheet carries its own line (MobileShell.tsx PhonePane) */
+.mobile-shell > .status-host > .status-note, .mobile-shell > .phone-pane > .status-host > .status-note { box-shadow: none; padding-block: 6px; }
+.mobile-shell > .status-host .status-text, .mobile-shell > .phone-pane > .status-host .status-text { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 /* A bottom sheet and its scrim start at the top row's lower edge. */
 .mobile-shell { --band-end: calc(env(safe-area-inset-top) + var(--header-h)); }
 .mobile-main { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
