@@ -2,8 +2,9 @@
 // (16./17./21.11.: a payment page and Windows UI Automation wrote it in groups of four, so the exact-value redactor
 // missed it; CVC and expiry were too short for it to look at all): a value is a secret by where it stands, not only by
 // its length. A long stored value matches in any grouping ("5412 7512 …", "DE89-3704-…"). A short one (a CVC, a PIN,
-// an expiry) is replaced only in a secret place – a card, code or password field or right after such a label or flag;
-// in running text "123" stays a number. A field with such a label shows no value at all, known to the vault or not.
+// an expiry) is replaced only in a secret place – as the value of a card, code or password label or flag, never a number
+// merely near one (30.11.2026); in running text "123" stays a number. A field with such a label shows no value at all,
+// known to the vault or not.
 // Used by the vault's redactor (runtime/secrets/redact.ts), the Windows UI tree (runtime/computer/tree.ts), the browser
 // snapshot (runtime/browser/page.ts) and the helper's screenshot mask (the label rule travels as its source).
 // Owns: the secret-label rule, the field mask, grouping-blind matching and short values in secret places.
@@ -74,38 +75,85 @@ export function looseReplace(text: string, keys: ReadonlyMap<string, string>, ma
   return out + text.slice(last);
 }
 
-/** How far after a secret label a short value still belongs to it (a field line and the value line below it). */
+/** How far after a secret label a short value still belongs to it. */
 const PLACE_CHARS = 120;
 const LABELS = new RegExp(SECRET_LABEL.source, 'giu');
 const escape = (char: string) => char.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&');
+/** What a snapshot writes between a field's label and its value ("[ref=e4]", "[active]", "#input-cvc"): no value. */
+const ATTRIBUTE = /\[[^\]\n]{0,40}\]|#[\w-]{1,60}/g;
+/** A line or item number in front of a line ("  737→", "737:", "737.", "737)", "737\t", "737 |"): no value. */
+const GUTTER = /^[ \t]*\d{1,7}(?:→|[.:)](?=\s)|\t| ?\|)/;
+const TOKEN = /[\p{L}\p{N}]+/gu;
+const DIGIT = /\p{N}/u;
+const ALNUM = /[\p{L}\p{N}]/u;
 
-/** A short key as a whole token, in any grouping ("12/29", "12 / 29", "1229"). */
+/** A short key as a whole token in any grouping ("12/29", "12 / 29", "1229"), matched exactly where it is asked to start. */
 function shortPattern(key: string): RegExp {
-  return new RegExp(`(?<![\\p{L}\\p{N}])${[...key].map(escape).join('[\\s\\u00a0\\u202f./-]{0,3}')}(?![\\p{L}\\p{N}])`, 'gu');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${[...key].map(escape).join('[\\s\\u00a0\\u202f./-]{0,3}')}(?![\\p{L}\\p{N}])`, 'uy');
+}
+
+/** `part` with the spans of `pattern` and of `cut` (absolute, `from` = part's offset) blanked: same length, no tokens. */
+function blank(part: string, from: number, pattern: RegExp, cut: ReadonlyArray<readonly [number, number]>): string {
+  let out = part.replace(pattern, (span) => ' '.repeat(span.length));
+  for (const [start, end] of cut) {
+    const a = Math.max(0, start - from);
+    const b = Math.min(out.length, end - from);
+    if (a < b) out = out.slice(0, a) + ' '.repeat(b - a) + out.slice(b);
+  }
+  return out;
+}
+
+/** Where the first token holding a digit starts in `part` (absolute), or -1. */
+function firstValue(part: string, from: number): number {
+  for (const token of part.matchAll(TOKEN)) if (DIGIT.test(token[0])) return from + (token.index ?? 0);
+  return -1;
 }
 
 /**
- * `text` with every short key of `keys` replaced by `mark(id)` where it stands in a secret place: within PLACE_CHARS
- * after a secret label ("CVC: 123", `textbox "Sicherheitscode": "123"`, "--pin 1234", "PIN=1234"). Elsewhere it stays.
+ * The start of a secret label's value: the first token with a digit after it on its line – snapshot attributes and
+ * other labels skipped ("CVC: 123", "Die PIN lautet 1234", `edit "PIN *" [ref=e4] = "1234"`) – or, when the label's
+ * line ends after it with only ':' or '=' (`textbox "Sicherheitscode" [ref=f10]:`), the first one on the next line,
+ * past a line number. -1: the label has no value here, and nothing near it is taken for one.
+ */
+function valueAt(text: string, end: number, labels: ReadonlyArray<readonly [number, number]>): number {
+  const limit = Math.min(text.length, end + PLACE_CHARS);
+  const lineEnd = (from: number) => { const at = text.indexOf('\n', from); return at < 0 || at > limit ? limit : at; };
+  const close = lineEnd(end);
+  const rest = blank(text.slice(end, close), end, ATTRIBUTE, labels);
+  const same = firstValue(rest, end);
+  if (same >= 0 || close >= limit || ALNUM.test(rest) || !/[:=]\s*$/.test(rest)) return same;
+  const from = close + 1;
+  const line = text.slice(from, lineEnd(from));
+  const gutter = GUTTER.exec(line)?.[0].length ?? 0;
+  return firstValue(blank(line.slice(gutter), from + gutter, ATTRIBUTE, labels), from + gutter);
+}
+
+/**
+ * `text` with every short key of `keys` replaced by `mark(id)` where it is the value of a secret label (valueAt).
+ * Elsewhere it stays – 30.11.2026 (Rosa, a numbered code list): before, a key anywhere within PLACE_CHARS of a label was
+ * replaced, so a line number equal to a card's CVC became that CVC's named handle and gave the value away.
  */
 export function maskInPlaces(text: string, keys: ReadonlyMap<string, string>, mark: (id: string) => string): string {
   if (!text || !keys.size) return text;
-  const windows: Array<[number, number]> = [];
-  for (const match of text.matchAll(LABELS)) {
-    const start = match.index ?? 0;
-    const end = Math.min(text.length, start + match[0].length + PLACE_CHARS);
-    const previous = windows[windows.length - 1];
-    if (previous && start <= previous[1]) previous[1] = Math.max(previous[1], end);
-    else windows.push([start, end]);
-  }
-  if (!windows.length) return text;
+  const labels = [...text.matchAll(LABELS)].map((match) => [match.index ?? 0, (match.index ?? 0) + match[0].length] as const);
+  if (!labels.length) return text;
   const patterns = [...keys].sort((a, b) => b[0].length - a[0].length).map(([key, id]) => [shortPattern(key), id] as const);
+  const spans = new Map<number, [number, string]>(); // value start → [end, id]
+  for (const [, end] of labels) {
+    const at = valueAt(text, end, labels);
+    if (at < 0 || spans.has(at)) continue;
+    for (const [pattern, id] of patterns) {
+      pattern.lastIndex = at;
+      const found = pattern.exec(text);
+      if (found) { spans.set(at, [at + found[0].length, id]); break; }
+    }
+  }
+  if (!spans.size) return text;
   let out = '';
   let last = 0;
-  for (const [start, end] of windows) {
-    let part = text.slice(start, end);
-    for (const [pattern, id] of patterns) part = part.replace(pattern, () => mark(id));
-    out += text.slice(last, start) + part;
+  for (const [start, [end, id]] of [...spans].sort((a, b) => a[0] - b[0])) {
+    if (start < last) continue;
+    out += text.slice(last, start) + mark(id);
     last = end;
   }
   return out + text.slice(last);
