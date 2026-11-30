@@ -8,7 +8,7 @@
 // Owns: the icon, its gesture's wiring to the port and the state signal. Never: the bubble (the app) or the header's grid.
 
 import { signal } from '@preact/signals';
-import { useRef } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import type { HeaderCell } from '../lib/header-model.ts';
 import { onNative, sendNative } from './native-port.ts';
 import { ICON_SIZE, bubbleStateOf, startPull, type BubbleState } from './bubble-pull.ts';
@@ -32,6 +32,20 @@ function BubbleHandle() {
   const pull = useRef<ReturnType<typeof startPull> | null>(null);
   const dragged = useRef(false);
   const button = useRef<HTMLButtonElement | null>(null);
+  // The app learns where the icon sits (CSS px; the bubble's own drag clicks in there, TodoButton): when it shows, moves or goes.
+  useEffect(() => {
+    let last = '';
+    const say = () => {
+      const r = button.current?.getBoundingClientRect();
+      const next = r && r.width > 0 ? { t: 'bubble.home' as const, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } : { t: 'bubble.home' as const };
+      const key = JSON.stringify(next);
+      if (key !== last) { last = key; sendNative(next); }
+    };
+    say();
+    const timer = window.setInterval(say, 1000); // the row may scroll or resize; a cheap message only when the place changed
+    window.addEventListener('resize', say);
+    return () => { window.clearInterval(timer); window.removeEventListener('resize', say); sendNative({ t: 'bubble.home' }); };
+  }, []);
   const step = (event: PointerEvent, kind: 'move' | 'up' | 'cancel') => {
     const gesture = pull.current;
     if (!gesture) return;

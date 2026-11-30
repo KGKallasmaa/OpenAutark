@@ -162,6 +162,8 @@ final class TodoButton {
     /** The hide target while the dot is dragged, and whether the finger is over it. */
     private TextView bin;
     private boolean overBin;
+    /** The dragged dot sits on the app's header icon (BubblePull.homeNear): the lift parks it. */
+    private boolean onHome;
     /** A manual screenshot is on its way. */
     private boolean shooting;
     /** DotDodge: the app is in front; the resting dot lies at the side as the tab now (stored place untouched); the person
@@ -651,7 +653,7 @@ final class TodoButton {
                     case MotionEvent.ACTION_DOWN:
                         downX = event.getRawX(); downY = event.getRawY();
                         startX = params.x; startY = params.y;
-                        dragging = false; held = false;
+                        dragging = false; held = false; onHome = false;
                         if (calling == null) main.postDelayed(threshold, HOLD_MS); // during a call every tap ends it, however slow
                         return true;
                     case MotionEvent.ACTION_MOVE: {
@@ -661,6 +663,9 @@ final class TodoButton {
                             int[] screen = screen();
                             params.x = TodoPlace.clamp(startX + Math.round(dx), dp(DOT_DP), screen[0]);
                             params.y = TodoPlace.clamp(startY + Math.round(dy), dp(DOT_DP), screen[1]);
+                            int[] home = !appFront ? null : BubblePull.homeNear(Math.round(event.getRawX()), Math.round(event.getRawY()), dp(DOT_DP) * 3 / 4);
+                            onHome = home != null;
+                            if (onHome) { params.x = home[0] - dp(DOT_DP) / 2; params.y = home[1] - dp(DOT_DP) / 2; } // sits exactly on the app's icon: the lift clicks it in
                             update();
                             nearBin(event.getRawX(), event.getRawY());
                         }
@@ -672,6 +677,7 @@ final class TodoButton {
                         boolean hide = dragging && overBin;
                         removeBin();
                         if (hide) { hide(startX, startY); return true; }
+                        if (dragging && onHome) { onHome = false; park(); return true; }
                         if (dragging) {
                             int screenWidth = screen()[0];
                             place.edit().putInt("x", params.x).putInt("y", params.y).apply();

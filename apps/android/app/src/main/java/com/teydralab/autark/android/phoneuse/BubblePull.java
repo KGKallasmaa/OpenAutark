@@ -75,6 +75,16 @@ public final class BubblePull {
         if (todo != null) todo.park();
     }
 
+    /** Where the app's header icon sits (its middle, screen px; x < 0: not shown). The page says it when the icon appears, moves or goes. Main thread. */
+    private static int homeX = -1, homeY = -1;
+    public static void home(int x, int y) { homeX = x; homeY = y; }
+
+    /** The icon's middle when the bubble at (x, y) lies within `radius` of it – the bubble's own drag clicks it in there (owner 26.11.2026: pushed back exactly it clicks in); else null. */
+    static int[] homeNear(int x, int y, int radius) {
+        if (homeX < 0 || homeY < 0 || Math.hypot(x - homeX, y - homeY) > radius) return null;
+        return new int[] { homeX, homeY };
+    }
+
     private static void enable(Activity activity) {
         if (!UseConsent.available(activity)) { PhoneUseUpgrade.prompt(activity); return; }
         try { activity.startActivity(new Intent(activity, UseDisclosure.class)); } catch (RuntimeException error) { EnablePrompt.show(activity); }
