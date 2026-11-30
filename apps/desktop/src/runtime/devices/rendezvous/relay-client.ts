@@ -23,6 +23,7 @@ import { b64url, fingerprintOf, fromB64url, verifyEd25519 } from '../keys.ts';
 import type { Timers } from '../mesh.ts';
 import { PAIR_INFO, TUNNEL_INFO, boxSigned, boxText, fromSender, helloText, newBox, openJson, sealJson, toBox, tunnelText, type Box } from './seal.ts';
 import { RelayTunnel } from './tunnel.ts';
+import { FINGERPRINT, SOURCE_TAG, addressesOf, socketError, today } from './relay-wire.ts';
 
 export interface RelayPeer { fp: string; pub: string }
 export interface RelayEntry { fp: string; pub: string; box: string; chain?: unknown }
@@ -57,15 +58,6 @@ const MAX_INCOMING_PER_PEER = 2;
 const MAX_INCOMING = 32;
 /** A relay that does not take tunnel data this fast loses the tunnel (memory stays bounded). */
 const MAX_SEND_BUFFER = 16 * 1024 * 1024;
-const FINGERPRINT = /^[0-9a-f]{64}$/;
-const DIRECT = /^https?:\/\/[^/?#@\s]{1,120}$/;
-
-/** At most 4 http(s) addresses from a presence entry. */
-function addressesOf(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && DIRECT.test(item)).slice(0, 4) : [];
-}
-const SOURCE_TAG = /^[0-9a-f]{16}$/;
-
 const realTimers: Timers = {
   set: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer; },
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -442,12 +434,4 @@ export class RelayClient {
     this.status = status;
     this.deps.events.changed();
   }
-}
-
-/** The server's UTC day (its budgets start at 0 each day). */
-const today = (at: number) => new Date(at).toISOString().slice(0, 10);
-
-function socketError(error: unknown): string {
-  const code = (error as { code?: unknown })?.code;
-  return typeof code === 'string' && /^E[A-Z]+$/.test(code) ? `The meeting server is not reachable (${code})` : 'The meeting server is not reachable';
 }
