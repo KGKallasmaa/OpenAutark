@@ -56,7 +56,7 @@ export function switchHint(mode: SecurityMode, key: SecuritySwitch, value: strin
 
 /** Spending money in Secure mode: one fixed note instead of a choice. */
 export const MONEY_CLOSED = 'Closed in Secure mode';
-export const MONEY_CLOSED_HINT = 'The app blocks your stored cards and spending tools; a card saved in a shop only the agent\'s rules hold back';
+export const MONEY_CLOSED_HINT = 'The app blocks your stored cards and spending tools. A card saved in a shop is held back only by the agent\'s rules.';
 
 export interface Choice { value: string; label: string }
 
