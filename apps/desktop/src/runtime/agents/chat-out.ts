@@ -123,6 +123,8 @@ export class ChatOutbox {
   private readonly skip?: string;
   /** Tells the running turn about a mid-turn block that was not posted (engine.steer; false: it takes no line); absent: the repair note only. */
   private tell?: (line: string) => unknown;
+  /** Whether this attempt's turn was already told about a summary: once per attempt, the run log keeps each one. */
+  private toldUnseen = false;
 
   constructor(services: RuntimeServices, input: { agentId: string; runId: string; skip?: string }) {
     this.services = services;
@@ -140,6 +142,7 @@ export class ChatOutbox {
   attach(tell?: (line: string) => unknown): void {
     this.tell = tell;
     this.buffer = '';
+    this.toldUnseen = false;
   }
 
   /** A streamed text delta: complete blocks post now, an open one waits for its closing tag (or its whole text). */
@@ -177,13 +180,18 @@ export class ChatOutbox {
     this.note(`My <chat to="${to.join(' ')}"> block was cut off when the turn ended and was not posted.`);
   }
 
-  /** Mid-turn words arrived only as a summary: said in the run log and to the running turn, never posted from it. */
+  /**
+   * Mid-turn words arrived only as a summary: said in the run log each time, never posted from it. The running turn is
+   * told once per attempt (Felix review 30.11.2026: a summary comes with ~1.5 % of tool calls, the same line again only costs).
+   */
   unseen(): void {
     const tell = this.tell;
     const later = () => { if (!this.untold.includes(UNSEEN_NOTE)) this.untold.push(UNSEEN_NOTE); };
     this.record(UNSEEN_NOTE, 'mid-turn text arrived only as a summary');
     this.queue = this.queue.then(async () => {
+      if (this.toldUnseen) return;
       if (!tell || (await tell(`[chat delivery] ${UNSEEN_NOTE}`)) === false) later();
+      else this.toldUnseen = true;
     }).catch(later);
   }
 

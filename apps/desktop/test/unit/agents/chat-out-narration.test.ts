@@ -75,6 +75,16 @@ test('a block that came back only as a summary: never posted from it, the runnin
   assert.ok(!t.repair.includes(said), 'told once: the next turn is not asked to write it a second time');
 });
 
+test('several summaries in one attempt: the running turn is told once, the run log keeps each', async () => {
+  const t = await turn(() => [
+    summary('msg_1', 'First.'), tool('msg_1'), summary('msg_2', 'Second.'), tool('msg_2'), summary('msg_3', 'Third.'), tool('msg_3'),
+    frame('msg_4', { type: 'text', text: 'Fertig.' }), { type: 'result', subtype: 'success', result: '' },
+  ], () => true);
+  assert.equal(t.told.length, 1, t.told.join('\n'));
+  assert.equal(t.journal.length, 3);
+  assert.ok(!t.repair.includes(said));
+});
+
 test('a summary alone addresses no chat: the closing words still answer the person\'s line', async () => {
   const t = await turn(() => [
     summary('msg_1', 'Looking at the numbers first.'), tool('msg_1'),
