@@ -53,6 +53,9 @@ test('pushed back onto the icon it clicks in: it sits exactly on the icon\'s mid
   cancelled.move(60, 60);
   cancelled.move(26, 26);
   assert.deepEqual(cancelled.cancel(), { t: 'bubble.drop', x: 26, y: 26 }, 'a cancel never parks');
+  const hairOff = startPull(300, 300, () => ({ x: 24, y: 24 }));
+  hairOff.move(310, 310); hairOff.move(30, 20);
+  assert.deepEqual(hairOff.up(80, 80), { t: 'bubble.park', x: 24, y: 24 }, 'the bubble sat on the icon at the last move: the lift parks it');
   const nowhere = startPull(24, 24, () => undefined);
   nowhere.move(60, 60);
   assert.deepEqual(nowhere.up(24, 24), { t: 'bubble.drop', x: 24, y: 24 }, 'without a known icon place nothing snaps');

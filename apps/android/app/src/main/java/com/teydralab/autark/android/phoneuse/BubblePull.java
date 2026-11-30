@@ -67,6 +67,7 @@ public final class BubblePull {
 
     /** The finger lifted on the icon's own place (owner 26.11.2026: pushed back exactly it clicks in): the bubble goes, like with the ✕. Main thread. */
     public static void park() {
+        android.util.Log.i("Autark", "bubble park heard, pulling=" + pulling);
         if (!pulling) return;
         pulling = false;
         UseService service = UseService.current();
