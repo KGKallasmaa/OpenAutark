@@ -44,7 +44,7 @@ Kein „Phone access“-Schalter mehr: Zugang besteht genau, solange die akzepti
 
 ## Zurück
 
-Die Zurück-Geste ruft per `evaluateJavascript` `window.autarkBack()` (`ui/pwa/back.ts`): erst Dialoge, das globale Blatt, der Chat-Bereich, dann ein geöffneter Bildschirm, ein Einstellungsabschnitt, ein anderer Tab → Mein Tag. Liefert es `false` (Mein Tag), geht die App mit `moveTaskToBack(true)` in den Hintergrund – sie schließt sich nie selbst.
+Die Zurück-Geste ruft per `evaluateJavascript` `window.autarkBack()` (`ui/pwa/back.ts`): erst offene Menüs und Popover (auch das Profilmenü) und Dialoge, das globale Blatt, der Chat-Bereich, dann ein geöffneter Bildschirm, ein Einstellungsabschnitt, ein anderer Tab → Mein Tag. Liefert es `false` (Mein Tag), geht die App mit `moveTaskToBack(true)` in den Hintergrund – sie schließt sich nie selbst.
 
 ## Handy-Bedienung durch die KI (Phone use)
 
