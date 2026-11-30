@@ -29,6 +29,15 @@ test('the Android app\'s page: one self-contained page with the phone tour; Skip
   assert.match(app, /DONE = "autark-tour:done"/, 'the app takes the same address');
 });
 
+// 30.11.2026 (S9 at density 640, a 270 px wide page): three buttons, the time and the scrubber's 72 px need 276 px, so the
+// progress bar ran off the right edge. Narrow, the scrubber has a row of its own.
+test('a narrow phone\'s controls: the scrubber on its own row, nothing off the screen', async () => {
+  const css = source('src/ui/styles/tour.css');
+  const narrow = /@media \(max-width: 339px\) \{\n  \.tour-controls \{ flex-wrap: wrap; justify-content: center; height: auto; \}\n  \.tour-scrubber \{ order: -1; flex-basis: calc\(100% - 14px\); \}\n\}/;
+  assert.match(css.replace(/\r\n/g, '\n'), narrow);
+  assert.ok((await bundleTourPage()).includes('max-width:339px'), 'the rule travels in the app\'s own page');
+});
+
 // 28.11.2026 (Mac test of 0.3.22: the dialog covered the very first screen of the phone UI; owner 26.11.2026: the feedback
 // bubble is explained in the PC's introduction, never on the phone): no phone UI opens the tour by itself. The replay paths stay.
 test('no phone opens the feedback tour on its own; the replay and the PC\'s own openings stay', () => {
