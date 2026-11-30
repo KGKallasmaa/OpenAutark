@@ -106,6 +106,9 @@ public final class ShellWiringTest {
         int checkAt = look.indexOf("View check(String title");
         String checkRow = checkAt < 0 ? "" : look.substring(checkAt, look.indexOf("\n    }", checkAt));
         check(checkRow.contains("row.setBaselineAligned(false);") && checkRow.contains("new LinearLayout.LayoutParams(0, -2, 1)"), "the ticked row is as tall as its whole sentence");
+        // The update line on the same phone: two lines in a fixed row cut "Confirm the update in Android's dialog".
+        String bar = source("UpdateBar.java");
+        check(!bar.contains("setMaxLines(") && !bar.contains("LayoutParams(-1, px(density, 52))") && bar.contains("row.setMinimumHeight(px(density, 52));") && bar.contains("row.setBaselineAligned(false);"), "the update line shows its whole sentence and keeps 52 dp for short ones");
         String gradle = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "app/build.gradle")), StandardCharsets.UTF_8);
         String build = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "build.ps1")), StandardCharsets.UTF_8);
         check(gradle.contains("assets.srcDir('build/generated/tour')") && build.contains("'app/build/generated/tour/tour.html'") && build.contains("apps/desktop/scripts/tour-page.mjs") && build.contains("'assets/tour.html'"), "build.ps1 bundles the page into the assets and a release checks it");
