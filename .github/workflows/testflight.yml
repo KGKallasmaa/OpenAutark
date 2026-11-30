@@ -48,6 +48,10 @@ jobs:
       app_id: ${{ steps.asc.outputs.app_id }}
       build_number: ${{ steps.asc.outputs.build_number }}
     steps:
+      - name: Block legacy destructive signing pending replacement
+        run: |
+          echo '::error::TestFlight signing migration incomplete; do not run.'
+          exit 1
       - name: Check that the four secrets are set
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
