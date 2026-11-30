@@ -150,6 +150,14 @@ public final class UpdateReleaseTest {
         check(card.contains("new Intent(activity, UseDisclosure.class)") && !card.contains("ACTION_ACCESSIBILITY_SETTINGS") && card.contains("PhoneUseUpgrade.begin(activity"));
         String again = body(updateCheck, "static void again(");
         check(again.contains("forget(") && again.contains("look("));
+        // Android 12+ honours SelfUpdate's USER_ACTION_NOT_REQUIRED only with this permission declared: the website build
+        // (full and lite share src/site) has it, the main manifest and so the Play build do not.
+        String own = "<uses-permission android:name=\"android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION\" />";
+        check(site.contains("setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)"));
+        check(read(root, "app/src/site/AndroidManifest.xml").contains(own));
+        check(!read(root, "app/src/main/AndroidManifest.xml").contains("UPDATE_PACKAGES_WITHOUT_USER_ACTION"));
+        check(!Files.exists(Paths.get(root, "app/src/play/AndroidManifest.xml")));
+        check(read(root, "build.ps1").contains("-match 'UPDATE_PACKAGES_WITHOUT_USER_ACTION'"));
     }
 
     private static String liteAt(String path, int code) {
