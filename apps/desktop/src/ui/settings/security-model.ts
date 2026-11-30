@@ -15,7 +15,7 @@ import type { SecurityActor } from '../../shared/model/security-log.ts';
 /** The two modes, as the About card and the Security page name them, with the About card's sentence. */
 export const MODE_ROWS: ReadonlyArray<{ id: SecurityMode; title: string; text: string }> = [
   { id: 'trust', title: 'Trust AI', text: 'Your team works everywhere on its own and follows the agreements you can read and change in Settings › Security.' },
-  { id: 'secure', title: 'Secure', text: 'Your team works freely in its own folders, and the app asks you before anything else – files elsewhere, commands, apps, your phone, messages, posts. Spending money stays closed.' },
+  { id: 'secure', title: 'Secure', text: 'Your team works freely in its own folders and searches the web; the app asks you before other files, commands, apps, your phone, stored sign-ins, connected messaging or a new website. On a website you have allowed, agents can click and send without asking again, and spending tools stay closed.' },
 ];
 
 export const modeTitle = (mode: SecurityMode): string => MODE_ROWS.find((row) => row.id === mode)?.title ?? mode;

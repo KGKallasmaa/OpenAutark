@@ -16,7 +16,8 @@ import {
 test('the two modes: Trust AI and Secure, one or two plain sentences each, and the page\'s two-line text', () => {
   assert.deepEqual(MODE_ROWS.map((row) => [row.id, row.title]), [['trust', 'Trust AI'], ['secure', 'Secure']]);
   assert.match(MODE_ROWS[0].text, /everywhere on its own .* Settings › Security\.$/);
-  assert.match(MODE_ROWS[1].text, /own folders.*asks you before anything else.*Spending money stays closed\.$/);
+  assert.match(MODE_ROWS[1].text, /own folders.*asks you before.*On a website you have allowed, agents can click and send without asking again, and spending tools stay closed\.$/);
+  assert.doesNotMatch(MODE_ROWS[1].text, /messages, posts|anything else/);
   for (const row of MODE_ROWS) assert.ok(row.text.split(/(?<=\.) /).length <= 2, `${row.title}: one or two sentences`);
   for (const text of Object.values(MODE_TEXT)) assert.ok(text.length <= 120, 'fits the reserved two lines at phone width');
   assert.equal(modeTitle('secure'), 'Secure');
