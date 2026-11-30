@@ -699,6 +699,47 @@ final class TodoButton {
         return view;
     }
 
+    /** The open panel's drag (FCMWUW6A): it follows the finger beyond the touch slop and stays whole on the screen. */
+    private View.OnTouchListener panelDrag() {
+        float slop = ViewConfiguration.get(service).getScaledTouchSlop();
+        return new View.OnTouchListener() {
+            private float downX, downY;
+            private int startX, startY;
+            private boolean dragging;
+
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                if (params == null || root == null || look != Look.PANEL) return false;
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = event.getRawX(); downY = event.getRawY();
+                        startX = params.x; startY = params.y;
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
+                        if (!dragging && TodoPlace.dragged(dx, dy, slop)) dragging = true;
+                        if (dragging) {
+                            int[] screen = screen();
+                            int[] at = TodoPlace.movePanel(startX, startY, dx, dy, Math.max(root.getWidth(), dp(PANEL_DP)), root.getHeight(), screen[0], screen[1]);
+                            params.x = at[0];
+                            params.y = at[1];
+                            yBeforeKeyboard = -1; // where the person put it is where it stays when the keyboard goes
+                            update();
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (dragging) fitPanel();
+                        dragging = false;
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        };
+    }
+
     private View makeTab() {
         View view = new View(service);
         GradientDrawable shape = new GradientDrawable();
@@ -971,6 +1012,10 @@ final class TodoButton {
         head.addView(icon(R.drawable.ic_todo_call, german ? "Anrufen" : "Call", this::call));
         head.addView(icon(R.drawable.ic_todo_close, german ? "Zuklappen" : "Collapse", this::collapse));
         view.addView(head, new LinearLayout.LayoutParams(-1, -2));
+        // FCMWUW6A 30.11.2026: the open panel moves too – a finger on its head or any free spot of it drags it (buttons and the field keep their touches)
+        View.OnTouchListener drag = panelDrag();
+        head.setOnTouchListener(drag);
+        view.setOnTouchListener(drag);
         // what goes along: shots, photos, recordings, files
         stripScroll = new HorizontalScrollView(service);
         stripScroll.setHorizontalScrollBarEnabled(false);

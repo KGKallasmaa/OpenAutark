@@ -38,6 +38,11 @@ final class TodoPlace {
         return new int[] { clamp(x, width, screenWidth), clamp(dotY, height, screenHeight) };
     }
 
+    /** The open panel dragged by (dx, dy) from where the finger came down (FCMWUW6A 30.11.2026), whole on the screen. {x, y}. */
+    static int[] movePanel(int startX, int startY, float dx, float dy, int width, int height, int screenWidth, int screenHeight) {
+        return new int[] { clamp(startX + Math.round(dx), width, screenWidth), clamp(startY + Math.round(dy), height, screenHeight) };
+    }
+
     /** While the person types: the panel's y with its bottom above the keyboard's likely top (unchanged when it already is). */
     static int aboveKeyboard(int y, int height, int screenHeight) {
         int bottom = Math.round(screenHeight * ABOVE_KEYBOARD);
