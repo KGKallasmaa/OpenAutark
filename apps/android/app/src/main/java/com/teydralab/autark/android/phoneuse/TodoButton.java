@@ -203,6 +203,8 @@ final class TodoButton {
     private UseLink holdLink;
     private String holdWords;
     private String holdProblem;
+    /** The hold take's audio nobody heard (FCMWUW6A), until the lift puts it in the draft. */
+    private File holdAudio;
     private FutureTask<TodoPost.Shot> holdShot;
     /** The language the PC hears the person in: the Autark profile's (validated, cached for the PC it came from), else the phone's. */
     private volatile String profileLanguage;
@@ -834,20 +836,23 @@ final class TodoButton {
         holdTake.finish();
     }
 
-    private void holdHeard(String text, String problem) {
-        if (holdTake == null) return;
+    private void holdHeard(String text, String problem, File audio) {
+        if (holdTake == null) { if (audio != null) audio.delete(); return; }
         holdTake = null;
         holdWords = text.trim();
         holdProblem = problem;
+        holdAudio = audio;
         if (hold.released()) holdDone();
     }
 
     private void dropHold() {
         if (holdTake != null) holdTake.cancel();
         if (holdShot != null) holdShot.cancel(true);
+        if (holdAudio != null) holdAudio.delete();
         holdTake = null;
         holdWords = null;
         holdProblem = null;
+        holdAudio = null;
         holdLink = null;
         holdShot = null;
         hold.reset();
@@ -861,13 +866,17 @@ final class TodoButton {
         String problem = holdProblem;
         UseLink link = holdLink;
         FutureTask<TodoPost.Shot> picture = holdShot;
+        File audio = holdAudio;
         holdShot = null; // the send now owns the image
+        holdAudio = null; // and the draft the unheard audio
         dropHold();
-        if (text.isEmpty() || problem != null || link != UseLink.linked()) {
+        if (text.isEmpty() || problem != null || link != UseLink.linked() || audio != null) {
             if (picture != null) picture.cancel(true);
-            holdToPanel(text, null, problem != null ? problem
+            String why = problem != null ? problem
                     : link != UseLink.linked() ? unreachableLine()
-                    : german ? "Nichts gehört – schreib es hier." : "Nothing heard – type it here.");
+                    : german ? "Nichts gehört – schreib es hier." : "Nothing heard – type it here.";
+            if (root == null) { if (audio != null) audio.delete(); return; }
+            holdToPanel(text, null, why + keepUnheard(audio));
             return;
         }
         TodoPost quick = new TodoPost();
@@ -1663,7 +1672,7 @@ final class TodoButton {
         Dictation[] mine = new Dictation[1];
         MicSource source = projection == null ? new Mic(service)
                 : new MixedMic(service, projection, (reason) -> main.post(() -> { if (dictation == mine[0] && dictation != null) say(PhoneAudioText.line(reason, german)); }));
-        mine[0] = new Dictation(service, link, language(), (text, problem) -> dictated(mine[0], text, problem), this::finishDictation, source);
+        mine[0] = new Dictation(service, link, language(), (text, problem, audio) -> dictated(mine[0], text, problem, audio), this::finishDictation, source);
         if (!mine[0].start()) { source.stop(); say(german ? "Das Mikrofon ging nicht auf." : "The microphone did not open."); return; }
         dictation = mine[0];
         transcribing = false;
@@ -1682,8 +1691,8 @@ final class TodoButton {
     }
 
     /** The PC heard the take: its words at the end of the field; then Send, when it waited for them. */
-    private void dictated(Dictation take, String text, String problem) {
-        if (dictation != take) return;
+    private void dictated(Dictation take, String text, String problem, File audio) {
+        if (dictation != take) { if (audio != null) audio.delete(); return; }
         dictation = null;
         transcribing = false;
         if (mic != null) { mic.clearColorFilter(); mic.setAlpha(1f); }
@@ -1692,7 +1701,8 @@ final class TodoButton {
             String next = SpokenAudio.join(now, text);
             if (field != null) setText(next); else draft = next;
         }
-        say(problem != null ? problem : text.isEmpty() ? (german ? "Nichts verstanden." : "Didn't catch that.") : null);
+        String kept = keepUnheard(audio);
+        say(problem != null ? problem + kept : !kept.isEmpty() ? kept.trim() : text.isEmpty() ? (german ? "Nichts verstanden." : "Didn't catch that.") : null);
         FutureTask<TodoPost.Shot> picture = sendAfter;
         UseLink link = sendLink;
         sendAfter = null;
@@ -1706,6 +1716,19 @@ final class TodoButton {
             return;
         }
         submit(words, link, picture);
+    }
+
+    /** FCMWUW6A 30.11.2026 ("dann ist einfach die Aufnahme weg"): what nobody heard of a take stays in the draft as an audio
+     *  recording (a chip, sent as sound like AudioNote's); the line to add for the person, or "" when there was none. */
+    private String keepUnheard(File audio) {
+        if (audio == null) return "";
+        long ms = Math.max(0, (audio.length() - 44) / 2) * 1000 / SpokenAudio.RATE;
+        TodoPost.Item item = new TodoPost.Item(TodoPost.Item.AUDIO, audio.getPath(),
+                BubbleChat.audioName(ms, post.count(TodoPost.Item.AUDIO) + 1).replace(".m4a", ".wav"), "audio/wav", audio.length(), ms);
+        String refused = post.attach(item);
+        if (refused != null) { audio.delete(); return " " + refusedLine(refused); }
+        if (strip != null) renderStrip();
+        return german ? " Die Aufnahme liegt als Audio im Entwurf." : " The recording is in the draft as audio.";
     }
 
     /** The take is dropped (the window goes, the link went): nothing more is sent. */

@@ -9,19 +9,25 @@
 // the plan login from the PC); only a piece that gave nothing there goes to the PC as above. 24.11.2026: a piece is
 // heard from just before its first to just after its last voice, and one without voice by nobody (SpokenAudio.voicedSpan).
 // 28.11.2026 (task_ce8270pp): a take may record from MixedMic instead – the microphone with the phone's sound – the
-// rest is the same. Never: keeps audio beyond its request, sends a piece twice, or answers twice.
+// rest is the same. 30.11.2026 (feedback FCMWUW6A: "wenn das nicht transkribiert, weil gerade kein PC connected ist, dann
+// ist einfach die Aufnahme weg"): every voiced piece nobody heard – after a failure, or the failing piece itself – goes
+// into KeptAudio, and the take's end hands that WAV file on, so the owner keeps it in the draft as a recording.
+// Never: keeps audio beyond its request (a cancelled take deletes what it kept), sends a piece twice, or answers twice.
 package com.teydralab.autark.android.phoneuse;
 
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import java.io.File;
+import java.io.IOException;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 final class Dictation {
-    /** The take's end (main thread, once): its text ("" when nothing was heard) and a line for the person, or null. */
-    interface Done { void heard(String text, String problem); }
+    /** The take's end (main thread, once): its text ("" when nothing was heard), a line for the person or null, and the
+     *  WAV file of what nobody heard or null – the owner keeps it (or deletes it). */
+    interface Done { void heard(String text, String problem, File audio); }
 
     private static final long UPLOAD_MS = 60_000;
     /** A minute of speech heard by the PC's local model can take a while on a slow PC. */
@@ -52,6 +58,8 @@ final class Dictation {
     private String problem;
     private int pieces;
     private volatile boolean cancelled;
+    /** What nobody heard (FCMWUW6A), or null when no file could be made. */
+    private final KeptAudio kept;
 
     /** `full` runs on the main thread when the take reached TAKE_MAX_MS or the microphone went; the owner then finishes it. */
     Dictation(Context context, UseLink link, String language, Done done, Runnable full) {
@@ -66,6 +74,9 @@ final class Dictation {
         this.language = language;
         this.done = done;
         this.full = full;
+        KeptAudio keep;
+        try { keep = new KeptAudio(BubblePick.newFile(context, "dictation", "wav")); } catch (IOException noRoom) { keep = null; }
+        this.kept = keep;
     }
 
     /** Starts recording (main thread); false when the microphone could not be opened. */
@@ -97,7 +108,8 @@ final class Dictation {
             }
             String heard = text;
             String why = line;
-            main.post(() -> { if (!cancelled) done.heard(heard, why); });
+            File audio = kept == null ? null : kept.close();
+            main.post(() -> { if (!cancelled) done.heard(heard, why, audio); else if (audio != null) audio.delete(); });
             work.shutdown();
         });
     }
@@ -107,6 +119,7 @@ final class Dictation {
         cancelled = true;
         mic.stop();
         synchronized (this) { finished = true; buffer = new short[0]; length = 0; }
+        if (kept != null) kept.drop();
         work.shutdownNow();
     }
 
@@ -143,19 +156,28 @@ final class Dictation {
         if (voiced == null) return;
         byte[] wav = SpokenAudio.wav(pcm, voiced[0], voiced[1]);
         run(() -> {
-            if (problem != null || cancelled) return;
-            if (link == null) { problem = german ? "Gerade nicht mit deinem PC verbunden." : UseLink.UNLINKED; return; }
-            try { text = SpokenAudio.join(text, link.hearing().hear(wav, "audio/wav", language)); return; }
-            catch (PlanHearing.Missed missed) { /* the PC hears it */ }
-            try {
-                String fileId = TodoPost.fileId(link.request("files.upload", SpokenAudio.upload(wav, ++pieces), UPLOAD_MS));
-                if (fileId == null) { problem = german ? "Der PC hat die Aufnahme nicht angenommen." : "The PC did not take the recording."; return; }
-                Object heard = link.request("voice.transcribe", SpokenAudio.transcribe(fileId, language, text, null), HEAR_MS);
-                text = SpokenAudio.join(text, SpokenAudio.text(heard));
-            } catch (UseLink.Refused refused) {
-                problem = refused.late ? (german ? "Der PC hat nicht rechtzeitig zugehört." : "The PC did not answer in time.") : refused.getMessage();
-            }
+            if (cancelled) return;
+            if (problem == null) hear(wav);
+            if (problem != null && !cancelled) keep(pcm, voiced); // FCMWUW6A: nobody heard it, so it stays as sound
         });
+    }
+
+    /** What nobody heard goes into the kept WAV (the worker). */
+    private void keep(short[] pcm, int[] voiced) { if (kept != null) kept.add(pcm, voiced[0], voiced[1]); }
+
+    /** Hears one piece (the worker): its text joined to the take's, or `problem` set. */
+    private void hear(byte[] wav) throws InterruptedException {
+        if (link == null) { problem = german ? "Gerade nicht mit deinem PC verbunden." : UseLink.UNLINKED; return; }
+        try { text = SpokenAudio.join(text, link.hearing().hear(wav, "audio/wav", language)); return; }
+        catch (PlanHearing.Missed missed) { /* the PC hears it */ }
+        try {
+            String fileId = TodoPost.fileId(link.request("files.upload", SpokenAudio.upload(wav, ++pieces), UPLOAD_MS));
+            if (fileId == null) { problem = german ? "Der PC hat die Aufnahme nicht angenommen." : "The PC did not take the recording."; return; }
+            Object heard = link.request("voice.transcribe", SpokenAudio.transcribe(fileId, language, text, null), HEAR_MS);
+            text = SpokenAudio.join(text, SpokenAudio.text(heard));
+        } catch (UseLink.Refused refused) {
+            problem = refused.late ? (german ? "Der PC hat nicht rechtzeitig zugehört." : "The PC did not answer in time.") : refused.getMessage();
+        }
     }
 
     private interface Job { void run() throws InterruptedException; }
