@@ -5,6 +5,26 @@ PC, how it shows, how I check for it and how I fix it. With every new version th
 since the version its PC ran before, looks through its company and puts right what it finds. A release adds its section
 here before it ships (the release check looks for it).
 
+## 0.3.24
+
+Agents can be paused: the team menu offers Pause and Resume, and agents.update takes the status 'paused' or 'idle'. A
+running turn ends normally; a paused agent starts no new turn, and its waiting work starts again after Resume. Chat
+blocks: a to= without straight quotes is told to the agent instead of dropped, a block that failed is posted when the
+agent writes it again (chats it already reached do not get it twice), and one chat that fails no longer keeps a block
+from its other chats. Two bold ticks show on an own line once an agent had it in a model call. Each company keeps its
+own peer port; a dial meant for another company is refused. On macOS only one bubble runs per person, held by a lock
+the system frees on quit or crash. On Linux the fixed-key fallback of safeStorage is refused without a keyring, and
+secrets stored with it are encrypted again with the keyring at the next start.
+
+Phones (Android): a dictation take that could not be transcribed stays in the draft as audio instead of being lost;
+"Include phone audio" lets dictation hear other apps besides the microphone. A picture from the keyboard's clipboard
+row attaches in the chat. A line sent offline goes by itself, once, when the PC is back. The bubble's first Send with
+the keyboard open takes its screenshot, and the send button stays in place while the panel grows. The connection
+waits longer for a PC that hangs for seconds, and a tunnel that dies right after opening backs off. The pairing code
+level and "Connect to your PC" scroll and fit large display sizes; the browser sheet no longer covers its tabs.
+
+Nothing needs repair on an older install. On Linux, check after the first start that secrets still open. Check that a phone app on 0.3.24 reaches a PC on 0.3.23.
+
 ## 0.3.23
 
 Agents get the CPU they wait on: the supervisor no longer starts engine CLIs, probes, MCP servers and the computer helper
