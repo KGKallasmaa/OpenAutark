@@ -197,7 +197,12 @@ public final class PairScreens {
         page.addView(new View(activity), PairLook.fill());
         page.addView(connect, PairLook.row(look.dp(56)));
         put(page, look.bg, look.bg);
-        field[0].requestFocus();
+        // With a refusal to read the field takes no focus: a focused field got the keyboard back after Home and return,
+        // over the refusal from line 4 on (emulator, density 640, font 2.0, 30.11.2026) – the page holds the focus.
+        View holder = keyboardUp ? field[0] : page;
+        page.setDefaultFocusHighlightEnabled(false);
+        holder.setFocusableInTouchMode(true);
+        holder.requestFocus();
         if (keyboardUp) field[0].post(() -> { if (level == CODE) keyboard().showSoftInput(field[0], InputMethodManager.SHOW_IMPLICIT); });
         else field[0].post(() -> keyboard().hideSoftInputFromWindow(field[0].getWindowToken(), 0));
     }
