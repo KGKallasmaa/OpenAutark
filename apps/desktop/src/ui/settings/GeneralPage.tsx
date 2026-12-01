@@ -111,7 +111,7 @@ export function GeneralPage() {
             <Toggle label="Keep this PC awake" checked={prefs.keepPcAwake} onChange={(keepPcAwake) => void setPrefs({ keepPcAwake })} />
           </Row>
         )}
-        <Row label="Pointer speed" hint={locked ? lockNote : onPc('How fast the agents move the mouse in your style: Like you = the speed of your recorded hand; Default: 1 in the browsers, 0.7 for this PC')}>
+        <Row label="Pointer speed" hint={locked ? lockNote : onPc('How fast the agents move the mouse in your style: Like you = the speed of your recorded hand; Default: 1 in the browsers, 0.5 for this PC')}>
           <Segmented label="Pointer speed" value={String(value.pointer?.pace ?? 'default')} options={[...PACES]} onChange={(next) => { if (!locked) void act(() => updateSettings({ pointer: { pace: next === 'default' ? CLEAR : Number(next) } }), 'Could not save'); }} />
         </Row>
         {phoneAudio && ( // 28.11.2026 (task_ce8270pp): this phone's own switch, kept by the Android app (lib/phone-audio.ts)

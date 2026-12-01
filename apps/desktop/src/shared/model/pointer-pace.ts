@@ -4,7 +4,8 @@
 // The factor comes from, in this order: the call itself, the person's setting `pointer.pace`, the default of the way
 // the pointer travels. The ways differ because the person watches them differently: the side browser is a shared view
 // (the person follows what the agent does, so the recorded speed), computer use drives the real PC many times per task
-// (a click per second at the recorded speed feels slow, so a little faster).
+// (a click per second at the recorded speed feels slow, so twice as fast: 01.12.2026, review of PR #69 – a click is as
+// quick as before the human model in 0.3.25 and keeps the hand's path).
 // Owns: the defaults and the resolution order. Never: timers, input, settings storage or I/O.
 
 export type PointerWay = 'side-browser' | 'agent-browser' | 'computer' | 'tour';
@@ -12,11 +13,14 @@ export type PointerWay = 'side-browser' | 'agent-browser' | 'computer' | 'tour';
 export const PACE_MIN = 0.25;
 export const PACE_MAX = 4;
 
-/** Default pace per way. A click approach at 300 px to a 24 px target takes ~1230 ms at 1.0 and ~860 ms at 0.7. */
+/**
+ * Default pace per way. A click approach at 300 px to a 24 px target takes ~1240 ms at 1.0 and ~620 ms at 0.5 (the whole
+ * click with dwell and press, which do not scale: ~1460 / ~840 ms; 0.3.25 took ~870 ms).
+ */
 export const DEFAULT_PACE: Readonly<Record<PointerWay, number>> = {
   'side-browser': 1,
   'agent-browser': 1,
-  computer: 0.7,
+  computer: 0.5,
   tour: 1,
 };
 

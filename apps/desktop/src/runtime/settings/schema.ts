@@ -206,7 +206,7 @@ export const SECTIONS: readonly SectionDef[] = [
     flag('publish', 'Skills and notes worth sharing go to the public library (free for everyone, no sign-in), after the checks find nothing internal or secret', true),
   ] },
   { key: 'pointer', title: 'Pointer – how fast the agents move the mouse in your style', optional: true, keys: [
-    num('pace', "Speed of the agents' pointer: 1 = as fast as the recorded hand, 0.5 = twice as fast; every way has its own default (side browser and own browser 1, computer use 0.7)", PACE_MIN, PACE_MAX, "null = each way's default"),
+    num('pace', "Speed of the agents' pointer: 1 = as fast as the recorded hand, 0.5 = twice as fast; every way has its own default (side browser and own browser 1, computer use 0.5)", PACE_MIN, PACE_MAX, "null = each way's default"),
   ] },
   // 25.11.2026: the anonymous usage count (runtime/usage/service.ts; README › What Autark counts). Every PC its own switch.
   { key: 'usage', title: 'Anonymous usage count', keys: [

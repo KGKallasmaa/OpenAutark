@@ -24,6 +24,7 @@ import { PointerHub } from '../../../src/runtime/pointers/hub.ts';
 import { MemoryLogger } from '../fakes.ts';
 import { WorkforceError } from '../../../src/shared/errors.ts';
 import { planMotion } from '../../../src/shared/model/pointer-motion.ts';
+import { DEFAULT_PACE } from '../../../src/shared/model/pointer-pace.ts';
 import { POINTER_PATH_MAX } from '../../../src/shared/model/pointers.ts';
 import { agent } from '../chat/harness.ts';
 
@@ -107,7 +108,8 @@ test('human wheel: whole-notch impulses that sum to dy, on time, within the help
     assert.ok(pulses.every(([, dx, n], i) => dx === 0 && Number.isInteger(n) && Math.abs(n!) <= MAX_WHEEL_NOTCHES && (i === 0 || pulses[i - 1]![0]! <= pulses[i]![0]!)));
     assert.ok(pulses.at(-1)![0]! <= MAX_WHEEL_MS);
     // Rounded times: a gap may exceed the cap by the rounding of its two ends.
-    assert.ok(pulses.every(([time], i) => time! - (i ? pulses[i - 1]![0]! : 0) <= MAX_WHEEL_PAUSE_MS + 1), 'no reading pause is replayed');
+    // At computer use's default pace (0.5) the cap is 75 ms: MAX_WHEEL_PAUSE_MS × pace.
+    assert.ok(pulses.every(([time], i) => time! - (i ? pulses[i - 1]![0]! : 0) <= MAX_WHEEL_PAUSE_MS * DEFAULT_PACE.computer + 1), 'no reading pause is replayed');
     assert.ok(planned.ms >= pulses.at(-1)![0]! + triples(planned.args.steps).at(-1)![2]!, 'the helper timeout covers the series');
     series.add(JSON.stringify(pulses));
   }
@@ -120,6 +122,8 @@ test('human wheel: whole-notch impulses that sum to dy, on time, within the help
   const slow = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 0.5).args.wheel!;
   const normal = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 1).args.wheel!;
   assert.ok(slow.length >= 3 && normal.length >= 3);
+  const gaps = (wheel: number[]) => triples(wheel).map(([time], i, all) => time! - (i ? all[i - 1]![0]! : 0));
+  assert.ok(Math.max(...gaps(normal)) <= MAX_WHEEL_PAUSE_MS + 1 && Math.max(...gaps(slow)) <= MAX_WHEEL_PAUSE_MS * 0.5 + 1, 'the cap scales with the pace: 150 ms at 1, 75 ms at 0.5');
   // At twice the time some recorded series outlast the helper's limit: those stay one request.
   const long = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 2).args.wheel;
   assert.ok(!long || long.at(-3)! <= MAX_WHEEL_MS);

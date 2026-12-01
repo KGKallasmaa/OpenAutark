@@ -55,26 +55,28 @@ test('edge cases: no distance, a tiny move, unknown start, bad pace and size nev
   assert.throws(() => planMotion(from, { x: NaN, y: 0 }, { style: 'human' }), RangeError);
 });
 
-test('pace defaults: side browser and agent browser 1.0, computer 0.7; call beats setting beats default; junk falls back', () => {
+test('pace defaults: side browser and agent browser 1.0, computer 0.5; call beats setting beats default; junk falls back', () => {
   assert.equal(DEFAULT_PACE['side-browser'], 1);
   assert.equal(DEFAULT_PACE['agent-browser'], 1);
-  assert.equal(DEFAULT_PACE.computer, 0.7);
-  assert.equal(resolvePace('computer'), 0.7);
-  assert.equal(resolvePace('computer', undefined, 0.5), 0.5);
-  assert.equal(resolvePace('computer', 2, 0.5), 2);
+  assert.equal(DEFAULT_PACE.computer, 0.5);
+  assert.equal(resolvePace('computer'), 0.5);
+  assert.equal(resolvePace('computer', undefined, 0.7), 0.7);
+  assert.equal(resolvePace('computer', 2, 0.7), 2);
   assert.equal(resolvePace('side-browser', 'fast', NaN), 1);
   assert.equal(resolvePace('side-browser', 0, -3), 1);
   assert.equal(resolvePace('computer', 0.01), 0.25);
   assert.equal(resolvePace('computer', 99), 4);
 });
 
-test('computer use is faster than the recorded hand by default, the same call at pace 1 takes longer', (t) => {
+test('computer use clicks twice as fast as the recorded hand by default, about as quick as 0.3.25; the same call at pace 1 takes longer', (t) => {
   // Both arms draw the same random sequence: unpaired, about 1 run in 18 crossed the bound by chance.
   const random = t.mock.method(Math, 'random');
   const at = (extra: { pace?: number }) => (random.mock.mockImplementation(seededRandom(1)), median(Array.from({ length: 41 }, (_, i) => clickPath({ x: 100, y: 100 + i }, { x: 400, y: 100 + i }, 'human', { targetSize: 24, ...extra }).ms)));
   const byDefault = at({});
   const recorded = at({ pace: 1 });
-  assert.ok(byDefault < recorded * 0.85, `${byDefault} vs ${recorded}`);
+  // dwell and press (~220 ms) do not scale, so 0.5 gives ~0.58 of pace 1 – the old default 0.7 gave ~0.75
+  assert.ok(byDefault < recorded * 0.68, `${byDefault} vs ${recorded}`);
+  assert.ok(byDefault > 600 && byDefault < 1100, `a 300 px click by default (0.3.25: ~870 ms): ${byDefault} ms`);
 });
 
 test('glide and instant do not change with pace or the new model (same request as before)', () => {

@@ -20,7 +20,10 @@ export const MAX_PATH_STEPS = 600;
 export const MAX_WHEEL_PULSES = 200;
 export const MAX_WHEEL_NOTCHES = 50;
 export const MAX_WHEEL_MS = 30_000;
-/** The longest pause in a human wheel series at pace 1, the lead included: the recorded hand also stops to read, an agent's turn need not. */
+/**
+ * The longest pause in a human wheel series at pace 1, the lead included: the recorded hand also stops to read, an agent's
+ * turn need not. It scales with the pace: 75 ms at computer use's default 0.5.
+ */
 export const MAX_WHEEL_PAUSE_MS = 150;
 /** One native notch in the recorded model's units (CSS px): the model quantizes to it, so every impulse is whole notches. */
 const NATIVE_NOTCH_PX = 100;
