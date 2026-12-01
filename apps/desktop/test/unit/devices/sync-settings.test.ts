@@ -278,12 +278,13 @@ test('22.11.2026: a kept unit this PC knows now (a later version) moves into set
 test('the pointer speed follows to the other PC, and "Default" (the section gone again) clears it there too', () => {
   const [a, b] = makePcs({ profile: { name: 'Alex' } }, { profile: { name: 'Alex' } });
   const offs = [a.sync.attach(), b.sync.attach()];
+  const paceOn = (pc: typeof a) => pc.store.current.pointer?.pace ?? undefined;
   edit(a, { pointer: { pace: 0.5 } });
-  assert.equal(b.store.current.pointer?.pace, 0.5);
+  assert.equal(paceOn(b), 0.5);
   delete a.store.current.pointer; // the store drops an optional section once nothing in it is set (settings/read.ts)
   a.s.bus.emit('settings.updated', a.store.current);
-  assert.equal(b.store.current.pointer?.pace ?? undefined, undefined, 'cleared there');
-  assert.equal(a.store.current.pointer?.pace ?? undefined, undefined, 'and the old speed does not come back');
+  assert.equal(paceOn(b), undefined, 'cleared there');
+  assert.equal(paceOn(a), undefined, 'and the old speed does not come back');
   for (const off of offs) off();
 });
 

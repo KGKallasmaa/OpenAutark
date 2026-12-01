@@ -116,8 +116,11 @@ test('human wheel: whole-notch impulses that sum to dy, on time, within the help
   assert.equal(wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 0).args.wheel, undefined, 'nothing to turn');
   assert.equal(wheelPath(undefined, { x: 9, y: 9 }, 'instant', 0, 4).args.wheel, undefined);
   const slow = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 0.5).args.wheel!;
-  const fast = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 2).args.wheel!;
-  assert.ok(slow.length >= 3 && fast.length >= 3);
+  const normal = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 1).args.wheel!;
+  assert.ok(slow.length >= 3 && normal.length >= 3);
+  // At twice the time some recorded series outlast the helper's limit: those stay one request.
+  const long = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 2).args.wheel;
+  assert.ok(!long || long.at(-3)! <= MAX_WHEEL_MS);
 });
 
 test('drags: to the start, pressed, along a path that never overshoots, as long as asked', () => {

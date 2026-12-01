@@ -78,9 +78,7 @@ test('drag: a failing move halfway still ends with the release, one release for 
 });
 
 test('drag takes a different way every run and follows the pace; without a motion style it moves the human way', async () => {
-  const ways = new Set<string>();
-  const durations: Record<string, number> = {};
-  for (const [name, pace] of [['a', 1], ['b', 1], ['c', 1], ['d', 0.5]] as const) {
+  const held = async (pace: number) => {
     const { driver, dbg } = setup();
     await driver.call({ action: 'snapshot', agent });
     dbg.calls = [];
@@ -88,11 +86,15 @@ test('drag takes a different way every run and follows the pace; without a motio
     assert.equal(out.ok, true, out.error);
     const events = mouse(dbg);
     const press = events.findIndex((call) => call.params.type === 'mousePressed');
-    ways.add(JSON.stringify(events.slice(press).map((call) => [call.params.x, call.params.y])));
-    durations[name] = events.at(-1)!.at - events[press]!.at;
-  }
-  assert.equal(ways.size, 4, 'four runs, four different held paths from the same start to the same target');
-  assert.ok(durations.d! < durations.a! * 0.8, `pace 0.5 is faster (${durations.d} ms against ${durations.a} ms)`);
+    return { way: JSON.stringify(events.slice(press).map((call) => [call.params.x, call.params.y])), ms: events.at(-1)!.at - events[press]!.at };
+  };
+  // Every way is drawn by chance from the recorded strokes, so some of twenty repeat one, and only mean times compare.
+  const normal: { way: string; ms: number }[] = [], fast: typeof normal = [];
+  for (let i = 0; i < 20; i += 1) { normal.push(await held(1)); fast.push(await held(0.5)); }
+  const ways = new Set(normal.map((run) => run.way)).size;
+  assert.ok(ways >= 8, `20 runs from the same start to the same target took ${ways} different held paths`);
+  const mean = (runs: typeof normal) => Math.round(runs.reduce((sum, run) => sum + run.ms, 0) / runs.length);
+  assert.ok(mean(fast) < mean(normal) * 0.8, `pace 0.5 is faster (${mean(fast)} ms against ${mean(normal)} ms)`);
 });
 
 test('the call is checked: drag needs a place to let go, and the to-fields belong to drag only', () => {

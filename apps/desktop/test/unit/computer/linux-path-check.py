@@ -20,10 +20,10 @@ class FakeIo(object):
     def __init__(self, start=(0, 0), person_after=None, pointer=True):
         self.at, self.person_after, self.has_pointer = start, person_after, pointer
         self.moves, self.person, self.push_in, self.events, self.guarded = 0, None, 0, [], []
-        self.t0 = time.monotonic()
+        self.t0 = time.perf_counter()  # monotonic ticks in 16 ms steps on Windows
 
     def now(self):
-        return int(round((time.monotonic() - self.t0) * 1000))
+        return int(round((time.perf_counter() - self.t0) * 1000))
 
     def move(self, x, y):
         self.moves += 1

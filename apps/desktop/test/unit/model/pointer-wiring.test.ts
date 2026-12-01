@@ -39,12 +39,14 @@ test('the same start and target never take the same way twice, and always end ex
 test('the speed factor reaches the planners: 0.5 takes about half the time of 1, the default 0.7 sits between', () => {
   const from = { x: 50, y: 50 };
   const to = { x: 650, y: 350 };
-  const mean = (pace: number | undefined) => Array.from({ length: 30 }, () => total(approach(from, to, 'human', 24, pace))).reduce((a, b) => a + b, 0) / 30;
+  // Every path is drawn by chance, so only means over many of them compare: one slow take at 0.5 may outlast a quick one at 1.
+  const average = (ms: () => number) => Array.from({ length: 100 }, ms).reduce((a, b) => a + b, 0) / 100;
+  const mean = (pace: number | undefined) => average(() => total(approach(from, to, 'human', 24, pace)));
   const [fast, normal, unset] = [mean(0.5), mean(1), mean(undefined)];
   assert.ok(fast < normal * 0.65 && fast > normal * 0.4, `0.5: ${Math.round(fast)} ms against ${Math.round(normal)} ms`);
   assert.ok(Math.abs(unset / normal - 0.7) < 0.15, `computer use's default is 0.7 of the recorded hand (${Math.round(unset)} / ${Math.round(normal)})`);
-  const drag = (pace: number) => dragPath(undefined, from, to, 'human', { pace }).ms;
-  assert.ok(drag(0.5) < drag(1), 'a drag follows the pace too');
+  const drag = (pace: number) => average(() => dragPath(undefined, from, to, 'human', { pace }).ms);
+  assert.ok(drag(0.5) < drag(1) * 0.75, 'a drag follows the pace too');
   assert.equal(resolvePace('computer', undefined, 9), 4, 'an out-of-range setting is clamped, never NaN');
 });
 
