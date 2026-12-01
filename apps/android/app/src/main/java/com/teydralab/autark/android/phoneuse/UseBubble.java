@@ -8,8 +8,8 @@
 // Touches outside it reach the app as before and change nothing for the AI (owner 20.11.2026: the person keeps using
 // the phone while the AI works; there is no touch-pause). For the AI's screenshot it is invisible for one
 // frame (hideForShot), and while the AI's own gesture runs touches pass through it (passThrough: FLAG_NOT_TOUCHABLE),
-// so the AI neither sees nor presses it. When the PC says the AI's run is over (finished), and HIDE_AFTER_MS after the
-// last step, Pause and ✕ go at once and the line says for EndSignal.SHOW_MS that the AI is done (EndSignal.line,
+// so the AI neither sees nor presses it. When the PC says the AI's run is over (finished),
+// Pause and ✕ go at once and the line says for EndSignal.SHOW_MS that the AI is done (EndSignal.line,
 // task_wz8y4krs), touches passing through it; then it goes – a new step in between brings the active look back.
 // Never: stays after ✕ (it closes at once and says nothing), says done for another job or while asking, hides while
 // paused or asking, or treats the AI's text as anything but text.
@@ -58,7 +58,7 @@ final class UseBubble {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Person person;
     private final boolean german;
-    private final Runnable hide = () -> end(null);
+    private final Runnable hide = () -> end(false);
     private final Runnable gone = this::remove;
     private float density;
     private LinearLayout view;
@@ -82,14 +82,14 @@ final class UseBubble {
     private TextView close;
     private LinearLayout below;
     private Look look = Look.ACTIVE;
-    private volatile String by;
-    private volatile String job;
-    private volatile String said;
+    private String by;
+    private String said;
     private String question;
     private List<String> choices = Collections.emptyList();
     private Consumer<String> answer;
     private boolean shownBeforeQuestion;
-    /** The link to the PC whose AI uses the phone is gone (main thread; UseService.linkEnded/linkBack). */
+    private final EndSignal endSignal = new EndSignal();
+    /** The link to the PC whose AI uses the phone is gone (main thread). */
     private boolean lost;
 
     UseBubble(AccessibilityService service, Person person) {
@@ -99,37 +99,44 @@ final class UseBubble {
         this.german = UiLang.german(service);
     }
 
-    /** Who acts and for which job (any thread): the agent's name for the line; a new job clears the AI's status line. */
-    void who(String agent, String forJob) {
+    /** A real step establishes the owner; identity and loss travel together on the main queue. */
+    void stepFrom(String agent, boolean sameJob) {
         String name = agent == null ? null : agent.replaceAll("\\s+", " ").trim();
-        by = name == null || name.isEmpty() ? null : name.length() > 40 ? name.substring(0, 40) : name;
-        if (forJob == null ? job != null : !forJob.equals(job)) said = null;
-        job = forJob;
+        main.post(() -> {
+            endSignal.stepStarted();
+            by = name == null || name.isEmpty() ? null : name.length() > 40 ? name.substring(0, 40) : name;
+            if (!sameJob) said = null;
+            lost = false;
+        });
     }
 
-    /** The AI's status line (phone.say without ask; any thread): shown while active, until the next one or a new job. */
-    void said(String text) { said = text; main.post(this::render); }
+    /** The AI's status line (phone.say without ask; any thread): paired with a show in the same step. */
+    void said(String text) { main.post(() -> { said = text; }); }
 
     /** Active, visible; it goes HIDE_AFTER_MS after the last call. */
-    void active() { main.post(() -> { lost = false; show(Look.ACTIVE); main.removeCallbacks(hide); main.postDelayed(hide, HIDE_AFTER_MS); }); }
+    void active() { main.post(() -> { show(Look.ACTIVE); main.removeCallbacks(hide); main.postDelayed(hide, HIDE_AFTER_MS); }); }
 
     /** Paused by the person's Pause: stays until Continue, ✓ or ✕. */
     void held() { main.post(() -> { show(Look.HELD); main.removeCallbacks(hide); }); }
 
     void close() { main.post(() -> { main.removeCallbacks(hide); remove(); }); }
 
-    /** task_fcse84jh: the link to the PC that sent the steps ended (true) or is back (false), any thread – the active line
-     *  says so instead of "is using this phone"; the next step brings the active line back anyway. */
-    void linkLost(boolean gone) { main.post(() -> { if (lost == gone) return; lost = gone; render(); }); }
+    /** UseState already checked the owner and ordered this before/after other UI transitions. */
+    void linkLost(boolean gone) {
+        main.post(() -> {
+            if (lost == gone) return;
+            lost = gone;
+            if (look != Look.DONE) render(); // a later disconnect cannot retract confirmed completion
+        });
+    }
 
-    /** The PC's run `forJob` is over (any thread): the short done, then gone – unless it shows another job, or a
-     *  question still waits for its answer. */
-    void finished(String forJob) { main.post(() -> end(forJob)); }
+    /** The owning PC's run is over: show done, after any open question has closed. */
+    void finished() { main.post(() -> end(true)); }
 
-    /** An end (main thread; forJob null: HIDE_AFTER_MS without a step) as EndSignal decides it. */
-    private void end(String forJob) {
+    /** Idle expiry hides the bar but cannot certify completion. */
+    private void end(boolean confirmed) {
         if (look == Look.DONE && view != null) return; // already saying it
-        EndSignal.Outcome outcome = EndSignal.on(forJob, job, question != null, view != null, lost);
+        EndSignal.Outcome outcome = endSignal.ending(question != null, view != null, confirmed);
         if (outcome == EndSignal.Outcome.IGNORE) return;
         said = null;
         main.removeCallbacks(hide);
@@ -163,6 +170,7 @@ final class UseBubble {
             question = null;
             choices = Collections.emptyList();
             answer = null;
+            if (endSignal.questionClosed()) { end(true); return; }
             if (!keep && !shownBeforeQuestion) { remove(); return; }
             render();
             if (look == Look.ACTIVE) { main.removeCallbacks(hide); main.postDelayed(hide, HIDE_AFTER_MS); }
@@ -222,6 +230,7 @@ final class UseBubble {
         if (look == Look.DONE) leaveDone(next);
         look = next;
         ensure();
+        if (question != null) shownBeforeQuestion = true; // a newer status arrived underneath
         render();
     }
 
