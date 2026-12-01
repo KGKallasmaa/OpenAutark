@@ -9,6 +9,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
@@ -37,6 +38,13 @@ final class PhoneNavigation extends WebViewClient {
         if (host.sameOrigin(url)) return false;
         host.openExternal(request.getUrl());
         return true;
+    }
+
+    /** task_7h78g0xj: the empty page on a forgotten origin while its wipe runs (PhoneWeb.forgetPage) – answered here, so the
+     *  wipe needs neither the company's entrance nor its PC; every other request goes its way. */
+    @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+        WebResourceResponse forgetting = PhoneWeb.forgetPage(request.getUrl());
+        return forgetting != null ? forgetting : super.shouldInterceptRequest(view, request);
     }
 
     @Override public void onPageStarted(WebView view, String url, Bitmap favicon) { newDocument = true; }

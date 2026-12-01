@@ -64,6 +64,16 @@ final class Companies {
     /** The current company's local port (its own origin). */
     int port() { Map<String, Object> row = byId(current); return row == null ? FIRST_PORT : (int) num(row.get("port"), FIRST_PORT); }
 
+    /** One company's local port (its own origin), or -1 when the phone is not paired with it. */
+    int portOf(String id) { Map<String, Object> row = byId(id); return row == null ? -1 : (int) num(row.get("port"), FIRST_PORT); }
+
+    /** The local ports of every company still paired (task_7h78g0xj: their origins' storage is never wiped). */
+    List<Integer> ports() {
+        List<Integer> out = new ArrayList<>();
+        for (Map<String, Object> row : list) out.add((int) num(row.get("port"), FIRST_PORT));
+        return out;
+    }
+
     int size() { return list.size(); }
 
     /** A finished pairing: the company that shares a PC fingerprint gets the new keys (same id, port, card), else a new one. Becomes current; returns its id. */
