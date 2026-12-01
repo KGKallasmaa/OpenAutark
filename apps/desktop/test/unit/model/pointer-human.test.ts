@@ -4,7 +4,7 @@
 // Owns: these checks. Never: Electron, the helpers or a real desktop.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planMotion, type MotionOptions, type MotionStep } from '../../../src/shared/model/pointer-motion.ts';
+import { planMotion, seededRandom, type MotionOptions, type MotionStep } from '../../../src/shared/model/pointer-motion.ts';
 import { DEFAULT_PACE, resolvePace } from '../../../src/shared/model/pointer-pace.ts';
 import { clickPath, dragPath, flatSteps, wheelPath } from '../../../src/runtime/computer/motion.ts';
 
@@ -68,8 +68,10 @@ test('pace defaults: side browser and agent browser 1.0, computer 0.7; call beat
   assert.equal(resolvePace('computer', 99), 4);
 });
 
-test('computer use is faster than the recorded hand by default, the same call at pace 1 takes longer', () => {
-  const at = (extra: { pace?: number }) => median(Array.from({ length: 41 }, (_, i) => clickPath({ x: 100, y: 100 + i }, { x: 400, y: 100 + i }, 'human', { targetSize: 24, ...extra }).ms));
+test('computer use is faster than the recorded hand by default, the same call at pace 1 takes longer', (t) => {
+  // Both arms draw the same random sequence: unpaired, about 1 run in 18 crossed the bound by chance.
+  const random = t.mock.method(Math, 'random');
+  const at = (extra: { pace?: number }) => (random.mock.mockImplementation(seededRandom(1)), median(Array.from({ length: 41 }, (_, i) => clickPath({ x: 100, y: 100 + i }, { x: 400, y: 100 + i }, 'human', { targetSize: 24, ...extra }).ms)));
   const byDefault = at({});
   const recorded = at({ pace: 1 });
   assert.ok(byDefault < recorded * 0.85, `${byDefault} vs ${recorded}`);
