@@ -366,11 +366,11 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         teardown();
         leaveWeb();
         port.dispose();
-        PhoneWeb.forgetOrigin(web, gone);
+        companies.remove(company);
+        PhoneWeb.forgetOrigin(web, gone, companies.size() == 0); // B1: the shared gate cookie only with the last company
         origin = null;
         pendingShare = null;
         forgetKept(this);
-        companies.remove(company);
         journal(this).ended(company, gone, revoked, wiped);
         forgetting = null;
         forgettingOrigin = null;
@@ -401,17 +401,17 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
 
     /**
      * task_7h78g0xj: the phone forgets `company` with no screen of it open – after the PC's answer with the activity closed,
-     * or at a start after the process ended mid-Forget: its link, what it kept, its origin's IndexedDB and gate cookie, its
+     * or at a start after the process ended mid-Forget: its link, what it kept, its origin's IndexedDB (and the shared gate cookie with the last company), its
      * pairing (on `list`, the open activity's, else read from the prefs). Its page storage stays listed in the journal
      * unless `wiped`; the next start wipes it (wipeLeft) before any company opens.
      */
     private static void forgetNative(android.content.Context app, Companies list, String company, String gone, boolean revoked, boolean wiped) {
         if (link != null && company.equals(link.company)) { link.stop(app); link = null; }
         forgetKept(app);
-        PhoneWeb.forgetOriginStorage(gone);
         SharedPreferences pairing = app.getSharedPreferences("pairing", android.content.Context.MODE_PRIVATE);
         Companies rows = list != null ? list : CompanyLink.companies(app, pairing);
         rows.remove(company);
+        PhoneWeb.forgetOriginStorage(gone, rows.size() == 0); // B1: another company's living page keeps the shared gate cookie
         journal(app).ended(company, gone, revoked, wiped);
         if (company.equals(forgetting)) { forgetting = null; forgettingOrigin = null; }
         if (link == null) optional(() -> KeepAlive.stop(app));
@@ -437,7 +437,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         PhoneWeb.wipeOrigin(web, gone, (wiped) -> {
             if (isDestroyed()) return; // the next start tries again
             ForgetJournal owed = journal(this);
-            if (wiped) { web.loadUrl("about:blank"); PhoneWeb.forgetOrigin(web, gone); owed.wiped(gone); }
+            if (wiped) { web.loadUrl("about:blank"); PhoneWeb.forgetOrigin(web, gone, companies.size() == 0); owed.wiped(gone); }
             else owed.unproven();
             wipeLeft(left, then);
         });

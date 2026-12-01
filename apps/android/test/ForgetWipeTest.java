@@ -101,8 +101,9 @@ public final class ForgetWipeTest {
         check(settle.contains("shown.forgetNote()"), "what was not confirmed is said on the open screen");
 
         String forget = between(main, "private void forgetCurrent(", "private void reopen()");
-        check(forget.contains("PhoneWeb.forgetOrigin(web, gone)") && forget.indexOf("leaveWeb()") < forget.indexOf("PhoneWeb.forgetOrigin("), "the origin's IndexedDB and gate cookie still go natively, after the page left");
+        check(forget.contains("PhoneWeb.forgetOrigin(web, gone, companies.size() == 0)") && forget.indexOf("leaveWeb()") < forget.indexOf("PhoneWeb.forgetOrigin("), "the origin's IndexedDB still goes natively, after the page left");
         check(forget.contains("forgetKept(this)") && forget.contains("companies.remove(company)"), "what it kept and the pairing go");
+        check(forget.indexOf("companies.remove(") < forget.indexOf("PhoneWeb.forgetOrigin("), "B1: the gate cookie decision is taken on the list without the forgotten company");
         check(forget.contains("journal(this).ended(company, gone, revoked, wiped)") && forget.indexOf("companies.remove(") < forget.indexOf("journal(this).ended("), "the journal ends after the pairing went");
         check(forget.contains("forgetting = null;"), "the next Forget may run");
 
@@ -113,9 +114,16 @@ public final class ForgetWipeTest {
 
         String detached = between(main, "private static void forgetNative(", "private void forgetNote()");
         check(detached.contains("company.equals(link.company)) { link.stop(app); link = null; }"), "without a screen: the company's link ends");
-        check(detached.contains("forgetKept(app)") && detached.contains("PhoneWeb.forgetOriginStorage(gone)") && detached.contains("rows.remove(company)"), "without a screen: what it kept, its IndexedDB and gate cookie, its pairing go");
+        check(detached.contains("forgetKept(app)") && detached.contains("rows.remove(company)"), "without a screen: what it kept and its pairing go");
+        check(detached.contains("PhoneWeb.forgetOriginStorage(gone, rows.size() == 0)") && detached.indexOf("rows.remove(") < detached.indexOf("PhoneWeb.forgetOriginStorage("), "B1 without a screen: its IndexedDB goes, the shared gate cookie only when no company is left");
         check(detached.contains("journal(app).ended(company, gone, revoked, wiped)"), "without a screen: the unproven page storage stays in the journal");
-        check(between(web, "static void forgetOriginStorage(", "}\n").contains("WebStorage.getInstance().deleteOrigin(origin)"), "deleteOrigin needs no WebView");
+        check(detached.indexOf("rows.size() == 0) pairing.edit().remove(\"gate\")") > 0, "the gate itself goes with the last company – the same moment as its cookie");
+        String storage = between(web, "static void forgetOriginStorage(", "}\n");
+        check(storage.contains("WebStorage.getInstance().deleteOrigin(origin)"), "deleteOrigin needs no WebView");
+        check(storage.contains("if (!lastCompany) return;") && storage.indexOf("if (!lastCompany) return;") < storage.indexOf("StreamProxy.GATE_COOKIE")
+                && storage.indexOf("deleteOrigin(") < storage.indexOf("if (!lastCompany) return;"), "B1: cookies are per host, not per port – the gate cookie all 127.0.0.1 origins share goes with the last company only");
+        check(between(web, "static void forgetOrigin(", "static void forgetOriginStorage(").contains("forgetOriginStorage(origin, lastCompany)"), "B1: the screen's Forget hands the decision on");
+        check(!(main + web).contains("forgetOriginStorage(gone)") && !(main + web).contains("forgetOrigin(web, gone)"), "B1: no caller deletes the shared gate cookie unconditionally");
 
         String note = between(main, "private void forgetNote()", "private void wipeLeft(");
         check(note.contains("FORGET_NOT_ON_PC") && note.contains("FORGET_NOT_PROVEN") && note.contains("takeNote()"), "an unconfirmed PC and an unproven wipe are said once");
@@ -128,6 +136,7 @@ public final class ForgetWipeTest {
         check(boot.contains("if (wipes.isEmpty()) proceed.run(); else wipeLeft(wipes, proceed);") && boot.indexOf("forgetNative(") < boot.indexOf("owed.due("), "the wipes run before any company opens, after the half-done Forget ended");
         String left = between(main, "private void wipeLeft(", "    private void leaveWeb()");
         check(left.contains("if (wiped) {") && left.contains("owed.wiped(gone)") && left.contains("else owed.unproven();"), "a proven wipe clears the origin, a failed one stays and is said");
+        check(left.contains("PhoneWeb.forgetOrigin(web, gone, companies.size() == 0)"), "B1 at the start: a leftover origin's wipe keeps the gate cookie of the companies still paired");
 
         String all = main + web + todo + service + link + use;
         check(!all.contains("deleteAllData") && !all.contains("deleteBrowsingData"), "no call that empties every company's origin (127.0.0.1 is one site)");

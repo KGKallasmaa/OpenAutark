@@ -159,17 +159,22 @@ final class PhoneWeb {
                 new ByteArrayInputStream(FORGET_HTML.getBytes(StandardCharsets.UTF_8)));
     }
 
-    /** "Forget this phone" for one company: its origin's web storage and gate cookie go, and the WebView's cache and history. */
-    static void forgetOrigin(WebView web, String origin) {
+    /** "Forget this phone" for one company: its origin's web storage goes, the gate cookie with the last company only
+     *  (forgetOriginStorage), and the WebView's cache and history. */
+    static void forgetOrigin(WebView web, String origin, boolean lastCompany) {
         web.clearCache(true);
         web.clearHistory();
-        forgetOriginStorage(origin);
+        forgetOriginStorage(origin, lastCompany);
     }
 
-    /** The origin's IndexedDB and file systems and its gate cookie – without a WebView (a Forget that ends with no screen open). */
-    static void forgetOriginStorage(String origin) {
+    /** The origin's IndexedDB and file systems – without a WebView (a Forget that ends with no screen open). The gate cookie
+     *  goes only when `lastCompany`: cookies are kept per host, not per port, so every company's origin on 127.0.0.1 shares
+     *  the one gate cookie, and another company's living page would lose its entrance (B1). It is the same value for all
+     *  companies (one gate per phone), so nothing of the forgotten company stays in it. */
+    static void forgetOriginStorage(String origin, boolean lastCompany) {
         if (origin == null) return;
         WebStorage.getInstance().deleteOrigin(origin);
+        if (!lastCompany) return;
         CookieManager cookies = CookieManager.getInstance();
         cookies.setCookie(origin, StreamProxy.GATE_COOKIE + "=; Max-Age=0; Path=/");
         cookies.flush();
