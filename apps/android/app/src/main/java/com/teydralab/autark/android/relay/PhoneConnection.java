@@ -3,7 +3,7 @@
 // one meeting-server connection – the phone belongs to the company, not to one PC: it pins every PC it knows (the list
 // grows with phoneUse.attach, phoneuse/UseLink), reconnects at once after the
 // server or a PC went away and, when a try fails, with backoff per PC (0.5 s … 2 s while the app is in front, front();
-// up to 10 s behind; a PC that comes online is tried at once), and hands the local entrance (StreamProxy) the channel
+// up to 10 s behind; a PC that comes online is tried at once unless its channels keep dying – PcLinks.cameOnline), and hands the local entrance (StreamProxy) the channel
 // the page uses (PcLinks: the first one up – owner 27.11.2026, no PC picker; the page takes it as soon as it is up, not
 // after the round's other PCs); when that PC drops, the page moves to another channel at once. check() (resume,
 // network change) resets the backoff and probes the link at once; onLinked hears the page reach another PC, or its PC
@@ -77,7 +77,11 @@ public final class PhoneConnection implements StreamProxy.Channels {
         public Paired withPcs(List<Pc> next) { return new Paired(relay, seed, deviceId, token, next); }
     }
 
-    public interface Status { void changed(String text, boolean connected); }
+    public interface Status {
+        void changed(String text, boolean connected);
+        /** F25 p14 (1.12.2026): one line for the phone's log when its server link or a channel ends – how long it lived and why. */
+        default void log(String line) {}
+    }
 
     /** Shows the code while the person compares it on the PC. */
     public interface Codes { void code(String code, String pcName); }
@@ -348,12 +352,19 @@ public final class PhoneConnection implements StreamProxy.Channels {
         if (link != null && link.isUp()) return;
         Map<String, byte[]> pins = new LinkedHashMap<>();
         for (Pc pc : paired.pcs) pins.put(pc.fingerprint, Crypto.fromB64url(pc.publicKey));
+        long[] upAt = { 0 };
         RelayLink next = new RelayLink(seed, pins, new RelayLink.Events() {
-            @Override public void presence(boolean online) { if (online) links.retryNow(); nudge(); } // a PC came online: tried now, not after its backoff
-            @Override public void down(String reason) { nudge(); }
+            // a PC came online: a failed one is tried now, not after its backoff – a flapping one keeps its pause (PcLinks.cameOnline)
+            @Override public void presence(boolean online) { if (online) links.cameOnline(); nudge(); }
+            @Override public void down(String reason) {
+                long at = upAt[0];
+                status.log("meeting-server link ended " + (at > 0 ? (System.currentTimeMillis() - at) + " ms after it registered" : "before it registered") + ": " + reason);
+                nudge();
+            }
         });
         say("Reaching the meeting server…", false);
         next.connect(paired.relay);
+        upAt[0] = System.currentTimeMillis();
         synchronized (lock) { link = next; }
     }
 
@@ -364,6 +375,7 @@ public final class PhoneConnection implements StreamProxy.Channels {
         RelayLink relay = link;
         Route.Opener tunnel = directOnly ? null : () -> relay.open(fp);
         PeerChannel[] holder = new PeerChannel[1];
+        long[] openedAt = { 0 };
         PeerChannel.Listener listener = new PeerChannel.Listener() {
             @Override public void message(Map<String, Object> message) {
                 PeerChannel current = holder[0];
@@ -372,6 +384,7 @@ public final class PhoneConnection implements StreamProxy.Channels {
             }
             @Override public void closed() {
                 PeerChannel current = holder[0];
+                if (current != null) status.log("channel to " + nameOf(fp) + " ended " + (System.currentTimeMillis() - openedAt[0]) + " ms after its handshake, " + (current.direct() ? "direct" : "tunnel"));
                 if (current != null) links.ended(fp, current, System.currentTimeMillis()); // one that dies within 5 s of opening waits (PcLinks)
                 if (current != null) proxy.channelClosed(current);
                 if (rtc != null) rtc.closed(current); // F25: a way on this channel ends with it
@@ -380,6 +393,7 @@ public final class PhoneConnection implements StreamProxy.Channels {
         };
         PeerChannel next = Route.open(DirectPipe.openers(addressesOf(fp), fp), Route.DIRECT_MS, tunnel,
                 (pipe) -> PeerChannel.connect(pipe, seed, paired.deviceId, pcPub, listener));
+        openedAt[0] = System.currentTimeMillis();
         holder[0] = next;
         if (next.isClosed()) throw new IOException(nameOf(fp) + " closed the connection."); // waits its backoff, never a tight loop
         synchronized (lock) { links.put(fp, next); }

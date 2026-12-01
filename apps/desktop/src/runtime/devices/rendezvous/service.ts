@@ -222,10 +222,14 @@ export class Meeting {
     return box;
   }
 
-  /** A linked PC came online at the server: the side with the smaller id connects now unless a link is up. */
+  /** A linked PC came online at the server: the side with the smaller id connects now unless a link is up. A phone's
+   * own server link coming and going is one line: F25 p14 (1.12.2026) showed 39 tunnel ends in 116 s, and only this
+   * line tells a phone whose whole server link cycles from one whose tunnels alone end. */
   private presence(fp: string, online: boolean): void {
-    if (!online) return;
     const record = this.repo.byFingerprint(fp);
+    const phone: DeviceRecord | undefined = record; // its own name, so the phone check does not narrow `record` below
+    if (relayPhone(phone)) { this.deps.log.info('phone at the meeting server', { deviceId: phone.id, online }); return; }
+    if (!online) return;
     if (!linkedPc(record) || this.deps.identity.deviceId > record.id || this.deps.mesh.online(record.id)) return;
     void this.deps.mesh.connect(record.id).catch(() => undefined);
   }

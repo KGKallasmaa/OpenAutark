@@ -2,7 +2,8 @@
 // the pause before a failed PC is tried again (PhoneConnection.backoff per PC,
 // short while the app is in front; a minute once the backoff ran out while another channel is up; 29.11.2026: also after a
 // channel that ended within 5 s of opening – 1, 2, 5, 15, 30 s – so a tunnel that keeps dying is not redialled every
-// second, each time with the page's whole state asked again) and which one the
+// second, each time with the page's whole state asked again; 1.12.2026: a PC coming online again – as after each new
+// server link of this phone – keeps that pause, only check() ends it) and which one the
 // page uses (owner 27.11.2026: no PC picker, every PC is the same): the first channel that is up, in the phone's order;
 // the page stays on it for as long as it is open, and when it drops the page goes to the next open one at once. A PC
 // that refused the page's token (refuse) is passed over for as long as another linked PC has not refused – each PC
@@ -117,8 +118,20 @@ final class PcLinks<C> {
         return next;
     }
 
-    /** The app came back, the network changed or a PC came online: every failed PC is due again, its backoff starts over. */
+    /** The app came back or the network changed: every failed PC is due again, its backoff and flap pause start over. */
     synchronized void retryNow() { fails.clear(); retryAt.clear(); flaps.clear(); }
+
+    /**
+     * A PC came online at the meeting server – which every PC does again each time this phone's own server link registers
+     * anew. A PC whose open failed is due at once; one whose channels keep dying within SHORT_LIVED_MS keeps its flap pause
+     * and step. F25 p14 (1.12.2026, relay-only): 39 tunnels in 116 s, each reopened 52–497 ms after the last one ended –
+     * the flap pause never held, because presence(true) after each re-registration cleared it (retryNow) and the page then
+     * asked for its whole state again (MBs through the relay) on every new tunnel.
+     */
+    synchronized void cameOnline() {
+        fails.clear();
+        retryAt.keySet().removeIf(fp -> !flaps.containsKey(fp));
+    }
 
     /** Settles the page's PC (see the header) and returns its channel, or null when none is up. */
     synchronized C pick(List<String> order) {

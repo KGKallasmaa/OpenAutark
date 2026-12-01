@@ -64,7 +64,11 @@ final class CompanyLink {
     /** Starts the company's connection on its own port (an IOException when that stays taken) and its phone-use socket. */
     static CompanyLink open(Context context, String company, PhoneConnection.Paired paired, int port, String gate, Events events) throws IOException {
         Context app = context.getApplicationContext();
-        PhoneConnection connection = new PhoneConnection(paired, events::status, new WebRtc(app)); // F25: WebRTC way
+        PhoneConnection.Status status = new PhoneConnection.Status() {
+            @Override public void changed(String text, boolean connected) { events.status(text, connected); }
+            @Override public void log(String line) { android.util.Log.i("AutarkRelay", line); } // F25 p14: why and when a link or channel ended
+        };
+        PhoneConnection connection = new PhoneConnection(paired, status, new WebRtc(app)); // F25: WebRTC way
         connection.onLinked(events::linked);
         String origin = connection.start(port, gate, new UiFiles(PhoneUi.store(app)));
         UseLink use = new UseLink(app, origin, gate, paired.token, paired.deviceId, Crypto.fromB64url(paired.seed), (pcs) -> {
