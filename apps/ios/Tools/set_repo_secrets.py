@@ -1,21 +1,40 @@
 #!/usr/bin/env python3
-"""Sets the four repository secrets of testflight.yml through the GitHub API, so that the .p8 never goes through a clipboard or a shell
-history and no value is ever printed. Needs `pynacl` (pip install pynacl) and a token that may write Actions secrets of the repo
-(taken from `git credential fill` for github.com, or from $GITHUB_TOKEN).
+"""One-time setup helper, run by a person, never by a workflow: checks the existing signing material offline and, only with
+--apply, writes the nine repository secrets of testflight.yml through the GitHub API – no value goes through a clipboard or a
+shell history and none is printed. It never talks to Apple.
 
-usage:  APPLE_TEAM_ID=... ASC_KEY_ID=... ASC_ISSUER_ID=... python3 set_repo_secrets.py --p8 AuthKey_XXXX.p8 [--repo teydra/OpenAutark]
+Needs `cryptography` and OpenSSL 3 ($OPENSSL_BIN, else openssl); for --apply also `pynacl` and a token that may write Actions
+secrets of the repo ($GITHUB_TOKEN, else `git credential fill` for github.com).
+
+usage:  APPLE_TEAM_ID=... ASC_KEY_ID=... ASC_ISSUER_ID=... python3 set_repo_secrets.py --p8 AuthKey_XXXX.p8 \\
+            --p12 distribution.p12 --app-profile app.mobileprovision --widget-profile widgets.mobileprovision \\
+            --share-profile share.mobileprovision [--apply] [--repo teydra/OpenAutark]
+        The password of the .p12 comes from $IOS_DISTRIBUTION_P12_PASSWORD, else it is asked for without echo.
         python3 set_repo_secrets.py --selftest      (encrypts and decrypts with a throw-away key, touches nothing)
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import getpass
 import json
 import os
 import re
 import subprocess
 import sys
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+FILES = {  # option -> secret
+    "p8": "ASC_KEY_P8_BASE64",
+    "p12": "IOS_DISTRIBUTION_P12_BASE64",
+    "app_profile": "IOS_APP_PROFILE_BASE64",
+    "widget_profile": "IOS_WIDGET_PROFILE_BASE64",
+    "share_profile": "IOS_SHARE_PROFILE_BASE64",
+}
+FROM_ENV = ("APPLE_TEAM_ID", "ASC_KEY_ID", "ASC_ISSUER_ID")
+PASSWORD = "IOS_DISTRIBUTION_P12_PASSWORD"
 
 
 def seal(public_key_b64: str, value: str) -> str:
@@ -51,24 +70,38 @@ def selftest() -> int:
     return 0
 
 
-def main(argv: list[str]) -> int:
+def collect(args, environ, ask=getpass.getpass) -> dict[str, str]:
+    values = {name: environ.get(name, "") for name in FROM_ENV}
+    for option, secret in FILES.items():
+        with open(getattr(args, option), "rb") as handle:
+            values[secret] = base64.b64encode(handle.read()).decode()
+    values[PASSWORD] = environ.get(PASSWORD) or ask("Password of the .p12: ")
+    return values
+
+
+def main(argv: list[str], validate=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repo", default="teydra/OpenAutark")
-    parser.add_argument("--p8", help="AuthKey_XXXX.p8")
+    for option in FILES:
+        parser.add_argument("--" + option.replace("_", "-"))
+    parser.add_argument("--apply", action="store_true", help="write the secrets (without it: check only)")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
-    if not args.p8:
-        parser.error("--p8 is required")
-    values = {name: os.environ.get(name, "") for name in ("APPLE_TEAM_ID", "ASC_KEY_ID", "ASC_ISSUER_ID")}
-    with open(args.p8, "rb") as handle:
-        values["ASC_KEY_P8_BASE64"] = base64.b64encode(handle.read()).decode()
-    missing = [name for name, value in values.items() if not value]
+    missing = ["--" + option.replace("_", "-") for option in FILES if not getattr(args, option)]
     if missing:
-        raise SystemExit("missing: " + ", ".join(missing))
-    if not re.fullmatch(r"[A-Z0-9]{10}", values["APPLE_TEAM_ID"]):
-        raise SystemExit("APPLE_TEAM_ID must be the 10-character Team ID")
+        parser.error("required: " + " ".join(missing))
+    values = collect(args, os.environ)
+    from testflight_material import InvalidMaterial, validate_all
+    try:
+        (validate or validate_all)(values)
+    except InvalidMaterial as error:
+        raise SystemExit(f"not written: {error}") from None
+    print("checked: the nine values fit together")
+    if not args.apply:
+        print("nothing written (add --apply to set the repository secrets)")
+        return 0
     tok = token()
     base = f"https://api.github.com/repos/{args.repo}/actions/secrets"
     key = call("GET", base + "/public-key", tok)
