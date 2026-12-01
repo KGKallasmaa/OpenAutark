@@ -10,6 +10,18 @@ import type { MotionStyle } from './pointer-motion.ts';
 export const SIDE_TEXT_MAX = 24_000;
 export const SIDE_STEPS_MAX = 20;
 export const SIDE_WAIT_MAX_MS = 30_000;
+/**
+ * 01.12.2026 (review of PR #69, B1): an act starts no new step once this long has passed since it began and answers with
+ * the steps done (`timeUp`) – a hand-like click takes ~1.6 s at pace 1 and ~2.3 s at Slow (1.5), so 20 steps outlast any
+ * fixed wait, and a call the runtime gave up on while main went on clicking would be sent again and click twice.
+ */
+export const SIDE_ACT_BUDGET_MS = 35_000;
+/**
+ * How long the runtime waits for one side-browser call (host-electron.ts): an act's budget plus its last step – a hand
+ * move ≤ 8 s, a drag's way there and held path ≤ 8 s each, a navigation it starts ≤ 10 s – and the look afterwards,
+ * with room for a slow page; a browser.wait (SIDE_WAIT_MAX_MS) fits too.
+ */
+export const SIDE_CALL_MAX_MS = 120_000;
 
 export type SideAction = 'tabs' | 'open' | 'close' | 'snapshot' | 'find' | 'act' | 'screenshot' | 'text' | 'console' | 'network' | 'eval' | 'wait';
 
@@ -98,6 +110,8 @@ export interface SideBrowserResult {
   changes?: string;
   /** How many steps of an act ran (all on success). */
   done?: number;
+  /** act: stopped before step `done + 1` because its time was up (SIDE_ACT_BUDGET_MS); the steps after `done` never started. */
+  timeUp?: boolean;
   image?: { data: string; mime: string; width: number; height: number };
   tabs?: SideTabInfo[];
   /** The page asks for a human check (captcha). */
