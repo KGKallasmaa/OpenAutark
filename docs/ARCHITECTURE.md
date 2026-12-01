@@ -3137,7 +3137,7 @@ All paths below `code/apps/desktop/src` unless stated.
 | wf terminal client | `runtime/wf-cli/*`, the agents' shim `runtime/engines/wf-shim.ts` |
 | Feedback mailbox and team inbox | `runtime/feedback/*` (`inbox.ts` the fetch and tombstones, `letter.ts` checks an opened letter), `runtime/wf-cli/feedback.ts` (`wf feedback list/show/mark`), `ui/feedback/FeedbackInbox.tsx`, `resources/feedback/{receiver.json,firestore.rules,firebase.json}`; `code/services/feedback` is a retired prototype |
 | Release environment | `code/scripts/desktop-release/` (tools and preflight only), `apps/desktop/scripts/package-desktop.mjs`, `scripts/nsis-build.mjs` |
-| Native release CI | Public binary repository workflows `release-from-compiled.yml` and `verify-mac-intel.yml`; inputs are a draft tag, compiled ZIP asset and SHA-256, never private TypeScript product sources; native evidence stays in the draft until publication |
+| Native release CI | `release-from-compiled.yml` packages Linux and macOS from the release-tag checkout; the runner archives the tracked desktop tree as `compiled-vX.Y.Z.zip` and uploads it and the tested binaries into an unpublished draft. No local ZIP or digest input. Windows uses `windows-release-unpacked.yml` and stays locally signed and packaged. |
 
 ## 15. Build, run, test
 

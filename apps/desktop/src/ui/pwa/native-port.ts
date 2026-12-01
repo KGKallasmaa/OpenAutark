@@ -3,7 +3,8 @@
 // messages are JSON strings `{t: <type>, ...}` both ways. No addJavascriptInterface: an agent's sandboxed iframe can
 // neither receive this port (opaque origin) nor hand the page a fake one (only a message from the top window counts).
 // App → page types: companies, status, share, speechDone, saved, resume, shot, crash, feedback, woken, voice.stop; page → app:
-// colors, card, switch, add, forget, pcs, speak, stopSpeech, download, haptic, shot, wake (W 19.11.: settings/device-wake.ts),
+// colors, card, switch, add, forget, pcs, speak, stopSpeech, download, save {url, name, mime} (1.12.: the app fetches
+// the stored file itself – its 'status' says save:true; pwa/phone-download.ts), haptic, shot, wake (W 19.11.: settings/device-wake.ts),
 // voice.live {on, kind} (19.11.: boot/voice-live.ts – the app keeps voice running in the background; voice.stop ends it all,
 // boot/desktop.ts stopAllVoice). Owner 19.11.2026 (the to-do bubble's way back, pwa/bubble-handle.tsx): page → app
 // bubble.pull {x?, y?}, bubble.move {x, y}, bubble.drop {x, y} (CSS px of the viewport); app → page bubble.state
