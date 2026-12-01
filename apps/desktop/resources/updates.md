@@ -5,6 +5,22 @@ PC, how it shows, how I check for it and how I fix it. With every new version th
 since the version its PC ran before, looks through its company and puts right what it finds. A release adds its section
 here before it ships (the release check looks for it).
 
+## 0.3.25
+
+Chat blocks: text an agent wrote mid-turn that comes back only as the API's summary is told to the running turn, once
+per attempt, else to the next turn, so a lost block is written again in the final text; nothing is ever posted from a
+summary. A turn that did not end done keeps its delivery notes for the next one, a block cut off mid-way included, and
+a done turn without any text while a person's line awaits it tells the next turn. A to-do step that fails after the
+send is logged instead of told as a block that did not arrive. Secrets: a short value such as a CVC or PIN is masked
+only where it stands as the value of its label; numbers near it, as in a numbered list, stay readable.
+
+Phones (Android): after its own new sign-in at the relay the phone keeps its pause for a PC whose tunnel keeps
+dropping, instead of reopening it within half a second and loading the page again each time. The phone logs under
+AutarkRelay how long its relay connection and channel lived and why they ended; the PC logs the phone at the meeting
+server.
+
+Nothing needs repair on an older install. Check that a phone app on 0.3.25 reaches a PC on 0.3.24 over the relay.
+
 ## 0.3.24
 
 Agents can be paused: the team menu offers Pause and Resume, and agents.update takes the status 'paused' or 'idle'. A
