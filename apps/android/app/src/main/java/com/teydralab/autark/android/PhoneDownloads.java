@@ -161,6 +161,11 @@ final class PhoneDownloads {
         toast(activity, "The file was not saved." + reason, Toast.LENGTH_SHORT);
     }
 
+    /** The page asked for a file this phone cannot fetch now (no PC, another address): the person hears it, not nothing. */
+    static void notSaved(Activity activity) {
+        toast(activity, "The file was not saved. Tap the file to try again.", Toast.LENGTH_SHORT);
+    }
+
     private static void toast(Activity activity, String text, int length) {
         activity.runOnUiThread(() -> Toast.makeText(activity, text, length).show());
     }

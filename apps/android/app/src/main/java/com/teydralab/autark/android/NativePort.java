@@ -296,7 +296,7 @@ final class NativePort {
             case "speak": speech.speak(text(in, "id"), text(in, "text"), text(in, "lang")); break;
             case "stopSpeech": speech.stop(); break;
             case "download": downloads.chunk(text(in, "name"), text(in, "mime"), text(in, "data"), in.optBoolean("last"), in.optInt("seq", -1)); break;
-            case "save": if (!PhoneDownloads.save(activity, origin.get(), text(in, "url"), text(in, "name"), text(in, "mime"), (name) -> send(message("saved", "name", name)))) Log.w(TAG, "save: not a stored file of this page"); break;
+            case "save": if (!PhoneDownloads.save(activity, origin.get(), text(in, "url"), text(in, "name"), text(in, "mime"), (name) -> send(message("saved", "name", name)))) { Log.w(TAG, "save: not a stored file of this page"); PhoneDownloads.notSaved(activity); } break;
             case "haptic": if (view != null) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); break;
             case "card": listener.card(text(in, "name"), text(in, "avatar")); break;
             case "switch": { String id = text(in, "id"); if (id != null) listener.switchCompany(id); break; }

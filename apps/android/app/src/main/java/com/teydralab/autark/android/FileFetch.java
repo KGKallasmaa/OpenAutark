@@ -125,7 +125,7 @@ public final class FileFetch {
                 refuse(error.getMessage());
             } catch (IOException error) {
                 interrupted(error);
-            } catch (RuntimeException error) {
+            } catch (RuntimeException | Error error) { // an Error too: else the file stays "already saving" until the app ends
                 log.accept(name() + " failed: " + error.getClass().getSimpleName());
                 refuse("Something went wrong on this phone.");
             }

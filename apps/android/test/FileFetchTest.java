@@ -1,5 +1,6 @@
 // Owns: FileFetch against a stand-in PC on a real loopback socket, with the clock and the pauses in the test's hand (no
-// real waiting): a cut answer goes on with Range from the last byte, a 200 starts over, a wrong hash saves nothing, a
+// real waiting): a cut answer goes on with Range from the last byte, a 200 starts over, a 206 for another start drops
+// the part and starts over, a wrong hash saves nothing, a
 // second start of a running file asks nothing, two minutes without a new byte give up, new bytes reset that clock, and a
 // 4xx or a too large file ends at once.
 // Never: a phone, Android's Downloads or a toast (PhoneDownloads).
@@ -34,6 +35,7 @@ public final class FileFetchTest {
     public static void main(String[] args) throws Exception {
         resumesFromTheLastByte();
         startsOverOnAWholeAnswer();
+        anotherRangeStartsOver();
         wrongHashSavesNothing();
         aRunningFileIsNotFetchedTwice();
         givesUpAfterTwoQuietMinutes();
@@ -69,6 +71,19 @@ public final class FileFetchTest {
             check(run.pc.heads.get(1).contains("Range: bytes=120000-"), "asked for the rest");
             check(Arrays.equals(run.got.bytes, BODY), "from the beginning: the right file, not 120 000 bytes too many");
             check(run.logged("200 instead of 206"), "logged");
+        }
+    }
+
+    private static void anotherRangeStartsOver() throws Exception {
+        try (Run run = new Run(LIMIT)) {
+            run.pc.next(head -> whole(BODY, 100_000));
+            run.pc.next(head -> rest(BODY, 90_000, BODY.length)); // a 206, but from byte 90 000 instead of 100 000
+            run.pc.next(head -> whole(BODY, BODY.length));
+            run.start(BODY);
+            run.time.drain();
+            check(run.pc.heads.size() == 3 && run.pc.heads.get(1).contains("Range: bytes=100000-") && !run.pc.heads.get(2).contains("Range:"), "after another range the next request starts at the beginning");
+            check(run.got.ends == 1 && Arrays.equals(run.got.bytes, BODY), "the whole file, nothing glued to the wrong place");
+            check(run.parts().length == 0, "nothing left in the cache");
         }
     }
 
