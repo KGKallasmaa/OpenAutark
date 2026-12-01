@@ -202,6 +202,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
 
     /** Another company (or the one just paired again): its own link and origin. */
     private void switchTo(String id) {
+        if (forgetting != null) return; // a running Forget ends first (its company stays current and linked until then)
         if (!companies.setCurrent(id)) return;
         teardown();
         open(companies.current());
@@ -251,17 +252,51 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
     @Override public void confirmForget() {
         new AlertDialog.Builder(this)
                 .setMessage(FORGET_TEXT)
-                .setNegativeButton("Cancel", null).setPositiveButton("Forget", (dialog, which) -> {
-                    String company = companies.currentId();
-                    PhoneWeb.wipePage(web, origin, () -> { if (company != null && company.equals(companies.currentId())) forgetCurrent(); });
-                }).show();
+                .setNegativeButton("Cancel", null).setPositiveButton("Forget", (dialog, which) -> forgetConfirmed()).show();
     }
 
     /** task_7h78g0xj: the confirm says before what goes with the pairing – nothing unsent is deleted unsaid. */
     static final String FORGET_TEXT = "Sign this phone out of this company and remove its pairing here? Messages not sent yet, drafts "
-            + "(the bubble's too) and everything this company's app kept on this phone are deleted too. On the PC, remove it under Settings › Devices too.";
+            + "(the bubble's too) and everything this company's app kept on this phone are deleted too. A PC of the company that "
+            + "is reachable now signs this phone out as well; otherwise remove it there under Settings › Devices.";
 
-    /** After the page wiped its own storage (PhoneWeb.wipePage): the pairing, the origin's remaining storage and the bubble's draft go – this company's only. */
+    /** The PC did not confirm phone.forget in time (or was not reached): what is left to do there. */
+    static final String FORGET_NOT_ON_PC = "Forgotten on this phone. Your PC did not confirm it: remove this phone there too (Settings › Devices).";
+
+    /** How long Forget waits for the PC to take this phone's token back; a PC that is not reached never holds it up longer. */
+    static final long FORGET_PC_MS = 3_000;
+
+    /** The company whose Forget runs (between the confirm and the pairing's removal), else null: no second Forget, no switch meanwhile. */
+    private String forgetting;
+
+    /**
+     * Konrad 1.12.2026 (task_7h78g0xj): first the company's PC takes this phone's token back (phone.forget – a device can
+     * only end its own row there; the roster carries it to the company's other PCs), at most FORGET_PC_MS, then the page
+     * empties its own origin (PhoneWeb.wipePage), then the pairing goes here (forgetCurrent). Not reached → local only.
+     */
+    private void forgetConfirmed() {
+        String company = companies.currentId();
+        if (company == null || forgetting != null) return;
+        forgetting = company;
+        CompanyLink leaving = link != null && company.equals(link.company) ? link : null;
+        if (leaving == null) { forgetLocally(company, false); return; }
+        Toast.makeText(this, "Signing this phone out…", Toast.LENGTH_SHORT).show();
+        leaving.forgetOnPc(FORGET_PC_MS, (revoked) -> on((shown) -> shown.forgetLocally(company, revoked)));
+    }
+
+    /** Step two and three on the activity on screen: the page wipes its origin, then the pairing goes – `company` only. */
+    private void forgetLocally(String company, boolean revoked) {
+        if (!company.equals(companies.currentId())) { forgetting = null; return; }
+        PhoneWeb.wipePage(web, origin, () -> {
+            forgetting = null;
+            if (isDestroyed() || !company.equals(companies.currentId())) return;
+            forgetCurrent();
+            if (!revoked) Toast.makeText(this, FORGET_NOT_ON_PC, Toast.LENGTH_LONG).show();
+        });
+    }
+
+    /** After the page wiped its own storage (PhoneWeb.wipePage): the pairing, the origin's remaining storage, the bubble's
+     *  draft, captures and notices go – this company's only (one WebView, one page: captures and notices are the current company's). */
     private void forgetCurrent() {
         if (isDestroyed()) return;
         String gone = origin;
@@ -273,6 +308,8 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         ShareIn.clear();
         pendingShare = null;
         com.teydralab.autark.android.phoneuse.UseService.forgetDraft(); // written for this company: never to go out to the next one
+        CaptureFiles.clear(this); // camera files the page or bubble asked for, not uploaded yet
+        AppNotices.clear(this); // its message notices and a ringing call's notice
         PhoneConnection.Paired next = companies.remove(companies.currentId()) == null ? null : companies.current();
         if (next != null) { open(next); return; }
         KeepAlive.stop(this);

@@ -56,28 +56,41 @@ final class PhoneWeb {
         cookies.flush();
     }
 
-    /** How long Forget waits for the page's own wipe before it goes on anyway. */
-    static final long WIPE_WAIT_MS = 1_500;
+    /** How long Forget waits for the page's own wipe before it goes on anyway (the native step after it deletes IndexedDB too). */
+    static final long WIPE_WAIT_MS = 2_000;
+    /** How often Forget asks the page whether its wipe finished. */
+    static final long WIPE_POLL_MS = 100;
 
     /**
      * task_7h78g0xj (30.11.2026): WebStorage.deleteOrigin empties only the origin's IndexedDB and file systems (Chromium's
      * AwQuotaManagerBridge::DeleteOriginFramework), not its localStorage – the company's token, drafts, chat state – nor its
      * Cache Storage or service worker, and Android offers no other call for one origin. So the page empties its own origin
      * and then writes nothing more (a pagehide flush must not put a copy back). Only this origin: the script runs in it.
+     * localStorage and sessionStorage go at once; the asynchronous rest (IndexedDB, Cache Storage, service worker) sets
+     * window.__autarkWipe = true when all of it settled (WIPE_DONE). A database the page still holds open answers
+     * 'blocked' – it counts as settled, its deletion runs on when the page goes (leaveWeb), and deleteOrigin after it.
      */
-    static final String WIPE_PAGE = "(function(){var n=0;"
+    static final String WIPE_PAGE = "(function(){var w=window,n=0,jobs=[];w.__autarkWipe=false;"
+            + "function settle(p){jobs.push(Promise.resolve(p).then(function(){},function(){}));}"
             + "try{n=localStorage.length;localStorage.clear();}catch(e){}"
             + "try{sessionStorage.clear();}catch(e){}"
             + "try{Storage.prototype.setItem=function(){};}catch(e){}"
-            + "try{var f=indexedDB;['workforce-pwa','autark-hosted'].forEach(function(d){f.deleteDatabase(d);});"
-            + "if(f.databases)f.databases().then(function(l){l.forEach(function(d){f.deleteDatabase(d.name);});});"
+            + "try{var f=indexedDB;"
+            + "var del=function(d){return new Promise(function(ok){var r=f.deleteDatabase(d);r.onsuccess=r.onerror=r.onblocked=function(){ok();};});};"
+            + "settle(Promise.all(['workforce-pwa','autark-hosted'].map(del)));"
+            + "if(f.databases)settle(f.databases().then(function(l){return Promise.all(l.map(function(d){return d.name?del(d.name):0;}));}));"
             + "IDBFactory.prototype.open=function(){throw new DOMException('This company was forgotten.','InvalidStateError');};}catch(e){}"
-            + "try{caches.keys().then(function(k){k.forEach(function(c){caches.delete(c);});});}catch(e){}"
-            + "try{navigator.serviceWorker.getRegistrations().then(function(r){r.forEach(function(x){x.unregister();});});}catch(e){}"
+            + "try{settle(caches.keys().then(function(k){return Promise.all(k.map(function(c){return caches.delete(c);}));}));}catch(e){}"
+            + "try{settle(navigator.serviceWorker.getRegistrations().then(function(r){return Promise.all(r.map(function(x){return x.unregister();}));}));}catch(e){}"
+            + "Promise.all(jobs).then(function(){w.__autarkWipe=true;});"
             + "return n;})()";
 
-    /** Forget, step one: the page on `origin` empties its own storage (WIPE_PAGE); `done` runs once on the main thread after
-     *  that, after WIPE_WAIT_MS, or at once when no page of `origin` is loaded (forgetOrigin still deletes its IndexedDB). */
+    /** "true" once WIPE_PAGE's asynchronous part settled. */
+    static final String WIPE_DONE = "window.__autarkWipe===true";
+
+    /** Forget, step one: the page on `origin` empties its own storage (WIPE_PAGE); `done` runs once on the main thread when
+     *  the page says it finished (WIPE_DONE), after WIPE_WAIT_MS at the latest, or at once when no page of `origin` is
+     *  loaded (forgetOrigin still deletes its IndexedDB). */
     static void wipePage(WebView web, String origin, Runnable done) {
         Runnable once = new Runnable() {
             private boolean ran;
@@ -85,7 +98,13 @@ final class PhoneWeb {
         };
         String url = web.getUrl();
         if (origin == null || url == null || !url.startsWith(origin + "/")) { once.run(); return; }
-        web.evaluateJavascript(WIPE_PAGE, (result) -> once.run());
+        long until = android.os.SystemClock.uptimeMillis() + WIPE_WAIT_MS;
+        Runnable[] ask = new Runnable[1];
+        ask[0] = () -> web.evaluateJavascript(WIPE_DONE, (finished) -> {
+            if ("true".equals(finished)) once.run();
+            else if (android.os.SystemClock.uptimeMillis() < until) web.postDelayed(ask[0], WIPE_POLL_MS);
+        });
+        web.evaluateJavascript(WIPE_PAGE, (cleared) -> ask[0].run());
         web.postDelayed(once, WIPE_WAIT_MS);
     }
 

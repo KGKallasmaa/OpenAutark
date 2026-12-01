@@ -93,6 +93,21 @@ final class CompanyLink {
         closer.start();
     }
 
+    /** task_7h78g0xj (Konrad 1.12.2026): "Forget this phone" asks the company's PC to take this phone's token back
+     *  (phone.forget over the phone-use socket, which only ends the caller's own row) on a thread of its own – network never
+     *  on the main thread; `done` hears true once the PC confirmed, false when it refused, was not reached or not within `ms`. */
+    void forgetOnPc(long ms, java.util.function.Consumer<Boolean> done) {
+        Thread asker = new Thread(() -> {
+            boolean revoked = false;
+            try { revoked = use.forgetHere(ms); }
+            catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
+            catch (RuntimeException error) { android.util.Log.w("Autark", "forget on the PC failed: " + error.getClass().getName()); }
+            done.accept(revoked);
+        }, "autark-forget");
+        asker.setDaemon(true);
+        asker.start();
+    }
+
     /** The page's PC refused its token: the page goes to the next PC of the company that has not refused in this link. */
     void refused() { connection.refused(); }
 
