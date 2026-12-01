@@ -2,7 +2,8 @@
 // the app's own origin it makes a WebMessageChannel, hands the page one end as 'autark-port' (posted to that origin
 // only, so opaque-origin agent frames never get it), keeps the other and drops the previous one. Messages are JSON
 // {t, …} both ways. Page → app: 'colors' (SystemBars), 'speak'/'stopSpeech' (PhoneSpeech), 'download' (PhoneDownloads),
-// 'haptic' and 'shot' (16.11.2026: a picture of the app's own window for a feedback report – PixelCopy, longest side
+// 'save' {url, name, mime} (1.12.2026: the app fetches that stored file of the PC into Downloads itself, going on after a
+// lost connection – PhoneDownloads; 'status' says save:true so the page asks), 'haptic' and 'shot' (16.11.2026: a picture of the app's own window for a feedback report – PixelCopy, longest side
 // SHOT_SIDE, JPEG 85, answered as 'shot' {data} or {error}) are handled here; 'card', 'switch', 'add', 'forget',
 // 'refused' (the PC refused the page's token) and 'wake' {id, key, name} (W 19.11.2026: wake a closed PC through the
 // phone's own meeting-server link, answered 'woken' {id} or {id, error}; 'status' says wake:true so the page knows) go to
@@ -234,7 +235,7 @@ final class NativePort {
      */
     void status(String pc, boolean connected, int online, int total) {
         try {
-            status = new JSONObject().put("t", "status").put("connected", connected).put("wake", true).put("hear", true);
+            status = new JSONObject().put("t", "status").put("connected", connected).put("wake", true).put("hear", true).put("save", true);
             if (pc != null) status.put("pc", pc);
             if (total > 0) status.put("online", online).put("total", total);
         } catch (JSONException error) { return; }
@@ -295,6 +296,7 @@ final class NativePort {
             case "speak": speech.speak(text(in, "id"), text(in, "text"), text(in, "lang")); break;
             case "stopSpeech": speech.stop(); break;
             case "download": downloads.chunk(text(in, "name"), text(in, "mime"), text(in, "data"), in.optBoolean("last"), in.optInt("seq", -1)); break;
+            case "save": if (!PhoneDownloads.save(activity, origin.get(), text(in, "url"), text(in, "name"), text(in, "mime"), (name) -> send(message("saved", "name", name)))) { Log.w(TAG, "save: not a stored file of this page"); PhoneDownloads.notSaved(activity); } break;
             case "haptic": if (view != null) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); break;
             case "card": listener.card(text(in, "name"), text(in, "avatar")); break;
             case "switch": { String id = text(in, "id"); if (id != null) listener.switchCompany(id); break; }
