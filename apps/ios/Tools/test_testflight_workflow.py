@@ -33,7 +33,12 @@ FORBIDDEN = {
     "writing HTTP method": r"[\"'](POST|PUT|PATCH|DELETE)[\"']|--request\s|\bcurl\s",
     "revoking or deleting at Apple": r"\brevoke\(|\bDELETE /v1",
 }
-ALLOWED_ACTIONS = {"actions/checkout@v4", "actions/setup-node@v4"}
+# Both jobs hold the ios-release secrets, so every action is pinned to a full commit SHA (as in android-release).
+# checkout v4.4.0 is the SHA the other workflows already use; setup-node stays on its v4 line (v4.4.0).
+ALLOWED_ACTIONS = {
+    "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+    "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+}
 
 
 def referenced_files(workflow_text):
@@ -288,6 +293,8 @@ class RulesCatch(unittest.TestCase):
         self.caught("only workflow_dispatch", lambda w: w.update({True: {"push": None, "workflow_dispatch": None}, }) or w.pop("on", None))
         self.caught("contents: read", lambda w: w.update(permissions={"contents": "write"}))
         self.caught("not on the list", lambda w: w["jobs"]["testflight"]["steps"].insert(0, {"uses": "someone/action@v1"}))
+        self.caught("not on the list", lambda w: w["jobs"]["testflight"]["steps"][0].update(uses="actions/checkout@v4"))
+        self.caught("not on the list", lambda w: w["jobs"]["preflight"]["steps"][0].update(uses="actions/checkout@v4"))
         self.caught("keeps credentials", lambda w: w["jobs"]["testflight"]["steps"][0]["with"].pop("persist-credentials"))
 
     def test_both_jobs_stay_in_the_main_only_environment(self):

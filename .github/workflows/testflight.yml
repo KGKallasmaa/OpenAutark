@@ -51,7 +51,7 @@ jobs:
       app_id: ${{ steps.asc.outputs.app_id }}
       build_number: ${{ steps.asc.outputs.build_number }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: apps/ios/Tools
           persist-credentials: false
@@ -111,7 +111,7 @@ jobs:
       APP_ID: ${{ needs.preflight.outputs.app_id }}
       BUILD_NUMBER: ${{ needs.preflight.outputs.build_number }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -149,7 +149,7 @@ jobs:
           if [ "${major:-0}" -lt 26 ]; then echo "::error::Xcode $major is selected; uploads need Xcode 26 or later"; exit 1; fi
 
       # npm and the Homebrew installs run before any signing material or key is on the runner.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
 
