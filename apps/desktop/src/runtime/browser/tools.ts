@@ -40,7 +40,7 @@ import { otherPcTabs } from './other-pc-tabs.ts';
 import { GLOBAL_SPACE } from '../../shared/api/workspace-browser.ts';
 
 const ACTIONS: BrowserAction[] = [
-  'click', 'double_click', 'right_click', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'hover', 'scroll_into_view', 'upload', 'scroll', 'back', 'forward', 'reload',
+  'click', 'double_click', 'right_click', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'hover', 'scroll_into_view', 'upload', 'scroll', 'back', 'forward', 'reload', 'drag',
 ];
 
 const STEP_PROPS = {
@@ -62,10 +62,13 @@ const STEP_PROPS = {
   // fb_1m7mtty0aszywt5y0 (17.11.2026): a point inside an element – an image CAPTCHA's tile in its iframe, a canvas, a map
   x: { type: 'number', minimum: 0, maximum: 20_000, description: 'With y: click or hover at this point, CSS px from the top-left of the element (an image tile, a canvas); without an element, in the visible page (the person’s browser).' },
   y: { type: 'number', minimum: 0, maximum: 20_000 },
+  toRef: { type: 'string', maxLength: 24, description: "For drag (the person's browser): the ref of the element where the mouse lets go; the start is ref, or x and y." },
+  toX: { type: 'number', minimum: 0, maximum: 20_000, description: 'For drag: with toY, the point in the visible page where the mouse lets go.' },
+  toY: { type: 'number', minimum: 0, maximum: 20_000 },
   submit: { type: 'boolean', description: 'true when it sends, posts, pays, books or signs in; journaled as an outside effect.' },
 };
 
-const MOTION_PROP = { type: 'string', enum: [...MOTION_STYLES], description: 'human (default, a hand-like move), glide (at most 300 ms) or instant.' };
+const MOTION_PROP = { type: 'string', enum: [...MOTION_STYLES], description: 'human (default: a hand-like curve in the style of the person recorded, its speed set by pointer.pace), glide (short and straight-ish) or instant.' };
 const FULL_PROP = { type: 'boolean', description: 'true: the whole snapshot instead of what changed.' };
 
 type ActArgs = StepArgs & BrowserTarget & { action: BrowserAction; submit?: boolean };
@@ -88,6 +91,9 @@ function ownStep(args: ActArgs): BatchStep {
   return { action: args.action, target: targetOf(args), ...(secretId ? { secretId } : { value: args.value }), values: args.values, key: args.key, files: args.files, amount: args.amount, ...offset };
 }
 
+/** The person's `pointer.pace` setting (undefined: each way's default). */
+const pointerPace = (ctx: ToolContext): number | undefined => { try { return ctx.services.settings.get().pointer?.pace; } catch { return undefined; } };
+
 /** Runs steps in either browser and answers like one call (browser.act is one step). */
 async function runSteps(browser: BrowserService, places: Places, ctx: ToolContext, args: On & { steps: ActArgs[]; motion?: MotionStyle; full?: boolean }, motion: MotionStyle): Promise<ToolOutput> {
   const place = places.use(ctx, args);
@@ -103,7 +109,7 @@ async function runSteps(browser: BrowserService, places: Places, ctx: ToolContex
     const on = sideOn(ctx, place, args);
     const steps: SideActStep[] = [];
     for (const step of args.steps) steps.push(await sideStep(ctx, on, step)); // a step named by its words: one find there
-    const result = await sideCall(ctx, { action: 'act', steps, motion: args.motion ?? motion, ...on }, true);
+    const result = await sideCall(ctx, { action: 'act', steps, motion: args.motion ?? motion, pace: pointerPace(ctx), ...on }, true);
     const done = result.done ?? (result.ok ? steps.length : 0);
     const page = sidePage(result);
     return {
@@ -113,7 +119,7 @@ async function runSteps(browser: BrowserService, places: Places, ctx: ToolContex
     };
   }
   const outcome: BatchOutcome = await browser.batch(ctx.agent.id, {
-    tab: args.tab, steps: args.steps.map(ownStep), motion: args.motion ?? motion, full: args.full, use: useOf(ctx),
+    tab: args.tab, steps: args.steps.map(ownStep), motion: args.motion ?? motion, pace: pointerPace(ctx), full: args.full, use: useOf(ctx),
     secret: (id, host) => ctx.services.secrets.use(id, ctx.agent.id, host),
   });
   const pointed = args.steps.slice(0, outcome.done).filter((step) => POINTER_ACTIONS.has(step.action) && hasTarget(step));

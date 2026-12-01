@@ -11,10 +11,17 @@
 // anything the model does not (no motion tuned to pass bot checks, B-055 Q12).
 
 import { planDrag } from '../../shared/model/hold-human.ts';
-import { dwellMs, planMotion, pressMs, thinSteps, type MotionStep, type MotionStyle, type Point } from '../../shared/model/pointer-motion.ts';
+import { planWheel } from '../../shared/model/scroll-human.ts';
+import { dwellMs, freshSeed, planMotion, pressMs, thinSteps, type MotionStep, type MotionStyle, type Point } from '../../shared/model/pointer-motion.ts';
 import { resolvePace } from '../../shared/model/pointer-pace.ts';
 
 export const MAX_PATH_STEPS = 600;
+/** The helper takes at most this many wheel impulses, each at most MAX_WHEEL_NOTCHES notches, over at most MAX_WHEEL_MS. */
+export const MAX_WHEEL_PULSES = 200;
+export const MAX_WHEEL_NOTCHES = 50;
+export const MAX_WHEEL_MS = 30_000;
+/** One native notch in the recorded model's units (CSS px): the model quantizes to it, so every impulse is whole notches. */
+const NATIVE_NOTCH_PX = 100;
 /** A beat between arriving and pressing even for a glide (apps take the hover first; the old jump click waited 30 ms). */
 const MIN_DWELL_MS = 20;
 const DRAG_DOWN_MS = 60;
@@ -38,6 +45,8 @@ export interface PathArgs {
   settleMs?: number;
   dx?: number;
   dy?: number;
+  /** end 'wheel': optional impulses, flat [t, dx, dy, …] in notches, t in ms after the dwell (never falling). Without it: one request of dx, dy. */
+  wheel?: number[];
 }
 
 /** A planned request: its args, the steps as planned (for the named pointers) and its length in ms. */
@@ -62,7 +71,7 @@ export function retime(steps: readonly MotionStep[], ms: number): MotionStep[] {
 }
 
 const fromArg = (from: Point | undefined): { from?: [number, number] } => (from ? { from: [Math.round(from.x), Math.round(from.y)] } : {});
-const seedOf = (from: Point | undefined, to: Point) => Math.round((from?.x ?? 0) * 31 + (from?.y ?? 0) * 17 + to.x * 7 + to.y);
+const seedOf = freshSeed;
 
 /** The pace a call gets: its own, else the person's setting, else computer use's default (human only; the other styles ignore it). */
 const paceOf = (pace: number | undefined) => resolvePace('computer', pace);
@@ -89,10 +98,39 @@ export function clickPath(from: Point | undefined, to: Point, style: MotionStyle
   return { args, path, ms: pathMs(path) + clickMs(args) };
 }
 
-/** Move, then turn the wheel (dy > 0 down, dx > 0 right; one step = one notch). */
+/**
+ * Move, then turn the wheel (dy > 0 down, dx > 0 right; one step = one notch). In the style 'human'
+ * a vertical turn becomes a recorded-style impulse series (shared/model/scroll-human.ts) of whole
+ * notches that sums to dy; its first impulse follows the arrival after the model's reaction time
+ * minus the approach already travelled. Horizontal turns and every other style stay one request.
+ */
 export function wheelPath(from: Point | undefined, to: Point, style: MotionStyle, dx: number, dy: number, pace?: number): PlannedPath {
   const path = approach(from, to, style, undefined, pace);
-  return { args: { steps: flatSteps(path), end: 'wheel', ...fromArg(from), dx, dy, dwellMs: MIN_DWELL_MS }, path, ms: pathMs(path) + MIN_DWELL_MS };
+  const approachMs = pathMs(path);
+  const args: PathArgs = { steps: flatSteps(path), end: 'wheel', ...fromArg(from), dx, dy, dwellMs: MIN_DWELL_MS };
+  const wheel = style === 'human' && dx === 0 ? wheelPulses(dy, approachMs, to, from, pace) : undefined;
+  if (!wheel) return { args, path, ms: approachMs + MIN_DWELL_MS };
+  args.wheel = wheel;
+  return { args, path, ms: approachMs + MIN_DWELL_MS + (wheel.at(-3) ?? 0) };
+}
+
+/** Impulses [t, 0, notches] after arrival, or undefined when one request does (nothing to plan, too long or too many). */
+function wheelPulses(dy: number, approachMs: number, to: Point, from: Point | undefined, pace: number | undefined): number[] | undefined {
+  const notches = Math.round(dy);
+  if (!Number.isFinite(dy) || notches === 0 || Math.abs(notches) > 5000) return undefined;
+  const steps = planWheel(notches * NATIVE_NOTCH_PX, { pace: paceOf(pace), seed: seedOf(from, to), notchPx: NATIVE_NOTCH_PX });
+  if (!steps.length) return undefined;
+  const lead = Math.max(0, steps[0]!.t - approachMs);
+  const out: number[] = [];
+  let last = 0;
+  for (const step of steps) {
+    const n = Math.round(step.dy / NATIVE_NOTCH_PX);
+    if (!n) continue;
+    last = Math.max(last, Math.round(lead + step.t - steps[0]!.t));
+    for (let left = Math.abs(n); left > 0; left -= MAX_WHEEL_NOTCHES) out.push(last, 0, Math.sign(n) * Math.min(left, MAX_WHEEL_NOTCHES));
+  }
+  if (!out.length || out.length / 3 > MAX_WHEEL_PULSES || (out.at(-3) ?? 0) > MAX_WHEEL_MS) return undefined;
+  return out;
 }
 
 /**

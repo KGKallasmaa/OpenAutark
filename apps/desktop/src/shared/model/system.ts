@@ -126,6 +126,8 @@ export interface Settings {
   devices: DeviceSettings;
   /** B-078: the public skill library; absent in settings read before it existed (then publish counts as on). */
   library?: LibrarySettings;
+  /** How fast the agent's pointer moves in the person's own style (shared/model/pointer-pace.ts); absent = each way's default. */
+  pointer?: { pace?: number };
   /** 25.11.2026: the anonymous usage count; absent in settings read before it existed (then it counts as on). */
   usage?: UsageSettings;
   /** The API connections, by id (shared/model/provider-entries.ts); absent while there are none. */

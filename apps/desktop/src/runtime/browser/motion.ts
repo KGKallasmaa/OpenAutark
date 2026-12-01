@@ -8,7 +8,7 @@
 // Owns: the move before a pointer action and the last mouse point per tab. Never: clicks itself
 // (page.ts perform does), or anything tuned to pass bot checks.
 
-import { DEFAULT_MOTION, dwellMs, planMotion, pressMs, type MotionStep, type MotionStyle, type Point } from '../../shared/model/pointer-motion.ts';
+import { DEFAULT_MOTION, dwellMs, freshSeed, planMotion, pressMs, type MotionStep, type MotionStyle, type Point } from '../../shared/model/pointer-motion.ts';
 import { resolvePace } from '../../shared/model/pointer-pace.ts';
 import type { BrowserAction, LocatorLike, PageLike } from './page.ts';
 
@@ -47,7 +47,7 @@ export async function moveTo(page: PageLike, element: LocatorLike, style: Motion
   if (!box || !(box.width > 0) || !(box.height > 0)) return undefined;
   const to = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
   const from = startOf(page);
-  const seed = Math.round(from.x * 31 + from.y * 17 + to.x * 7 + to.y);
+  const seed = freshSeed(from, to);
   const path = planMotion(from, to, { style, targetSize: Math.min(box.width, box.height), seed, ...(style === 'human' ? { pace: resolvePace('agent-browser', pace) } : {}) });
   const move = page.mouse.move?.bind(page.mouse);
   if (style !== 'instant' && move) {

@@ -102,7 +102,7 @@ export class BrowserService {
    * takes the browser over; answers with one change list (the whole snapshot for a new tab or `full`).
    */
   async batch(agentId: string, input: {
-    tab?: string; steps: BatchStep[]; motion?: MotionStyle; full?: boolean; use?: UseContext;
+    tab?: string; steps: BatchStep[]; motion?: MotionStyle; pace?: number; full?: boolean; use?: UseContext;
     /** A stored secret's value for the page's host (steps with `secretId`). */
     secret?: (id: string, host: string) => Promise<string>;
   }): Promise<BatchOutcome> {
@@ -111,7 +111,7 @@ export class BrowserService {
     const before = this.mark(session, page);
     takeHeld(session);
     const run = await runSteps(page, input.steps, {
-      tab, motion: input.motion ?? DEFAULT_MOTION, timeoutMs: this.timeout(), file: (file) => workspaceFile(this.deps.paths.workspace, file), secret: input.secret,
+      tab, motion: input.motion ?? DEFAULT_MOTION, pace: input.pace, timeoutMs: this.timeout(), file: (file) => workspaceFile(this.deps.paths.workspace, file), secret: input.secret,
       stop: () => (this.takeovers.active(agentId) ? PERSON_USING : undefined),
     });
     const reviewed = await this.review(session, page, before, input.full);

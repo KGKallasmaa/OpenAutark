@@ -15,7 +15,7 @@ export type SideAction = 'tabs' | 'open' | 'close' | 'snapshot' | 'find' | 'act'
 
 export type SideStepAction =
   | 'click' | 'double_click' | 'right_click' | 'hover' | 'fill' | 'type' | 'press' | 'select' | 'check' | 'uncheck'
-  | 'scroll' | 'scroll_into_view' | 'back' | 'forward' | 'reload';
+  | 'scroll' | 'scroll_into_view' | 'back' | 'forward' | 'reload' | 'drag';
 
 export interface SideActStep {
   action: SideStepAction;
@@ -29,6 +29,10 @@ export interface SideActStep {
   key?: string;
   dx?: number;
   dy?: number;
+  /** drag: where it lets go – an element's ref, or a point in the visible page (CSS px). The start is `ref` or `x`/`y`. */
+  toRef?: string;
+  toX?: number;
+  toY?: number;
 }
 
 export interface SideBrowserCall {
@@ -64,6 +68,8 @@ export interface SideBrowserCall {
   region?: { x: number; y: number; width: number; height: number };
   maxEdge?: number;
   motion?: MotionStyle;
+  /** The person's `pointer.pace` setting for a human move (pointer-pace.ts; undefined: the side browser's default). */
+  pace?: number;
   /**
    * 25.11.2026 (Secure mode with the web not open everywhere): the sites open without asking. With it, the tab this call
    * drives (open, act, eval) holds back every top-level move – a click, a form, the page's script, a redirect hop, a

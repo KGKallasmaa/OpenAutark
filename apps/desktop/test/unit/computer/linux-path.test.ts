@@ -54,6 +54,16 @@ test('Linux pointer paths: timing, presses, the person first, drags always let g
   assert.deepEqual(get('drag').guarded, [[[0, 0], [30, 0]]], 'both ends checked before the button goes down');
 
   assert.deepEqual(get('wheel at the end').events.at(-1)!.slice(0, 5), ['wheel', 20, 0, 0, 3]);
+  const pulses = get('wheel impulses');
+  assert.equal(pulses.ok, true);
+  assert.deepEqual(pulses.events.filter((event) => event[0] === 'wheel').map((event) => event.slice(1, 5)), [[20, 0, 0, 2], [20, 0, 0, 1], [20, 0, 0, -1]], 'every impulse at the end point, in order');
+  const turns = pulses.events.filter((event) => event[0] === 'wheel').map((event) => event[5] as number);
+  assert.ok(turns[2]! - turns[0]! >= 55, `the impulses keep their times (${turns.join(', ')} ms)`);
+  const wheelCut = get('wheel impulses cut by the person');
+  assert.equal(wheelCut.code, 'human_active', 'the person moving the mouse stops the series');
+  assert.equal(wheelCut.events.filter((event) => event[0] === 'wheel').length, 2, 'what was turned stays turned, the rest is not sent');
+  assert.deepEqual([get('wheel t falls').code, get('wheel too many notches').code, get('wheel too many impulses').code], ['bad_request', 'bad_request', 'bad_request']);
+  assert.equal(get('wheel too many impulses').events.length, 0, 'refused before the pointer moves');
   assert.equal(get('no pointer reads').ok, true, 'without pointer reads (no X11) the path just runs');
   assert.deepEqual([get('t falls').code, get('not numbers').code, get('bad end').code], ['bad_request', 'bad_request', 'bad_request']);
   assert.equal(get('t falls').events.length, 0);

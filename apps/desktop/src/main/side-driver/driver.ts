@@ -324,7 +324,7 @@ export class SideDriver {
     const style = call.motion ?? DEFAULT_MOTION; // like everywhere: a hand unless the call passes glide or instant
     const group = newStepGroup(); // this act's own object group, so a parallel act's release never frees these nodes
     const ctx: StepContext = {
-      tab, agentId: agent.id, style, group, now: () => this.now(), sleep: (ms) => this.sleep(ms),
+      tab, agentId: agent.id, style, ...(call.pace !== undefined ? { pace: call.pace } : {}), group, now: () => this.now(), sleep: (ms) => this.sleep(ms),
       moved: (path, action, ref) => this.agentMoved(tab, agent, path, action, ref),
     };
     const steps = call.steps!;

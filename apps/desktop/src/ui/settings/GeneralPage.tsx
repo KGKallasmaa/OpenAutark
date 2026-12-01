@@ -27,6 +27,7 @@ import { LABELS, labelPx, setSize, TEXT, textPx } from '../lib/text-size.ts';
 import { act, CLEAR, Group, PxField, Row, Segmented, TextField, Toggle } from './controls.tsx';
 
 const START_HINT = 'Opens the app when the PC starts and keeps agents working in the background';
+const PACES = [{ value: 'default', label: 'Default' }, { value: '0.5', label: 'Fast' }, { value: '0.7', label: 'Quick' }, { value: '1', label: 'Like you' }, { value: '1.5', label: 'Slow' }] as const;
 const THEMES = [{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }] as const;
 
 export function GeneralPage() {
@@ -110,6 +111,9 @@ export function GeneralPage() {
             <Toggle label="Keep this PC awake" checked={prefs.keepPcAwake} onChange={(keepPcAwake) => void setPrefs({ keepPcAwake })} />
           </Row>
         )}
+        <Row label="Pointer speed" hint={locked ? lockNote : onPc('How fast the agents move the mouse in your style: Like you = the speed of your recorded hand; Default: 1 in the browsers, 0.7 for this PC')}>
+          <Segmented label="Pointer speed" value={String(value.pointer?.pace ?? 'default')} options={[...PACES]} onChange={(next) => { if (!locked) void act(() => updateSettings({ pointer: { pace: next === 'default' ? CLEAR : Number(next) } }), 'Could not save'); }} />
+        </Row>
         {phoneAudio && ( // 28.11.2026 (task_ce8270pp): this phone's own switch, kept by the Android app (lib/phone-audio.ts)
           <Row label={phoneAudio.title} hint={phoneAudio.text} disabled={!phoneAudio.available}>
             <Toggle label={phoneAudio.title} checked={phoneAudio.on && phoneAudio.available} disabled={!phoneAudio.available} onChange={(on) => { setPhoneAudio(on); }} />

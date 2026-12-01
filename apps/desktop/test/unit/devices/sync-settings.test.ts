@@ -290,6 +290,7 @@ const SECTION_FORM: Record<string, string[]> = {
   lifecycle: ['retention'],
   feedback: ['includeDiagnostics'],
   library: ['publish'],
+  pointer: ['pace'], // owner 21.11.2026: the pointer's speed follows the person to their other PCs
   onboarding: ['completed', 'step'],
 };
 const LAYOUT_KEYS = ['sidebarOpen', 'sidebarWidth', 'workspaceOpen', 'workspaceWidth'];

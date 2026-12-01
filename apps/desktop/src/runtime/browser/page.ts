@@ -102,7 +102,7 @@ export interface BrowserTarget {
 
 export type BrowserAction =
   | 'click' | 'double_click' | 'right_click' | 'fill' | 'type' | 'press' | 'select' | 'check' | 'uncheck' | 'hover'
-  | 'scroll_into_view' | 'upload' | 'scroll' | 'back' | 'forward' | 'reload';
+  | 'scroll_into_view' | 'upload' | 'scroll' | 'back' | 'forward' | 'reload' | 'drag';
 
 /** Actions that need an element target (the rest work on the page). */
 export const ELEMENT_ACTIONS: ReadonlySet<BrowserAction> = new Set<BrowserAction>([
@@ -199,6 +199,8 @@ export interface PerformInput {
   timeoutMs: number;
   /** How the mouse travels to the element of a pointer action first (motion.ts); undefined: no move of ours. */
   motion?: MotionStyle;
+  /** The pace of that move (pointer-pace.ts). */
+  pace?: number;
 }
 
 /** Runs one action with Playwright's waiting and actionability checks; returns the pointer's move (pointer actions with a motion). */
@@ -207,7 +209,7 @@ export async function perform(page: PageLike, input: PerformInput): Promise<Poin
   const nav = { waitUntil: 'domcontentloaded' as const, timeout: Math.max(timeout, 15_000) };
   if (ELEMENT_ACTIONS.has(input.action) && !input.target) throw new WorkforceError('bad_request', `${input.action} needs a target element.`);
   const element = () => locate(page, input.target!);
-  const moved = input.motion && input.target && POINTER_ACTIONS.has(input.action) ? await moveTo(page, element(), input.motion, Math.min(timeout, 3000)) : undefined;
+  const moved = input.motion && input.target && POINTER_ACTIONS.has(input.action) ? await moveTo(page, element(), input.motion, Math.min(timeout, 3000), input.pace) : undefined;
   await act(page, input, element, timeout, nav, moved?.pressMs ?? 0);
   return moved;
 }
@@ -249,6 +251,7 @@ async function act(page: PageLike, input: PerformInput, element: () => LocatorLi
       if (input.target) await element().scrollIntoViewIfNeeded({ timeout });
       return page.mouse.wheel(0, amount);
     }
+    case 'drag': throw new WorkforceError('bad_request', "drag works in the person's browser (where: chat or global), not in my own.");
     case 'back': await page.goBack(nav); return;
     case 'forward': await page.goForward(nav); return;
     case 'reload': await page.reload(nav); return;

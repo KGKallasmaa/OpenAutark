@@ -109,7 +109,10 @@ function compile(layout: Layout, bubble: boolean): Script {
   const caption = (text: string) => { s.captions.push({ at: now, text }); };
   const chapter = (title: string) => { s.chapters.push({ at: now, title }); };
   const move = (to: Point, seed: number, options: { pace?: number; drag?: boolean; size?: number } = {}) => {
-    const steps = planMotion(at, to, { style: 'human', seed, pace: options.pace ?? PACE, targetSize: options.size ?? 28, correct: !options.drag });
+    // The scene is a recording made of code: a pen stroke is a steady line (the private lines must lie under it), the pointer
+    // never leaves the frame (a hand's overshoot would), whatever hand model the app moves by (owner 21.11.2026).
+    const raw = planMotion(at, to, { style: options.drag ? 'glide' : 'human', seed, pace: options.pace ?? PACE, targetSize: options.size ?? 28, correct: !options.drag });
+    const steps = raw.map((step) => ({ ...step, x: Math.min(layout.w, Math.max(0, step.x)), y: Math.min(layout.h, Math.max(0, step.y)) }));
     const end = now + (steps.at(-1)?.t ?? 0);
     s.moves.push({ start: now, end, from: at, steps });
     now = end;
