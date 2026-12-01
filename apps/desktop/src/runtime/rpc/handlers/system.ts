@@ -42,8 +42,8 @@ const SECURE_SETTINGS = { capability: 'settings', secure: true } as const;
 /** Settings sections a phone/browser with the 'settings' capability may change. */
 const DEVICE_SETTINGS: ReadonlySet<string> = new Set(['preferences', 'notifications']);
 /** B-084: the sections a 'settings' device on a secure transport (my phone app's tunnel) changes as well; 16.11.2026
- * 'calendar' (Settings › Calendar › Use your own Google app on the phone). */
-const SECURE_DEVICE_SETTINGS: ReadonlySet<string> = new Set(['routing', 'voice', 'devices', 'profile', 'day', 'calendar']);
+ * 'calendar' (Settings › Calendar › Use your own Google app on the phone); 21.11.2026 'pointer' (General › Pointer speed). */
+const SECURE_DEVICE_SETTINGS: ReadonlySet<string> = new Set(['routing', 'voice', 'devices', 'profile', 'day', 'calendar', 'pointer']);
 /** Preferences that change the PC itself (login item, updates). Owner 12.11.2026: my own securely paired
  * phone reaches all my settings, so a secure 'settings' device changes them too (main applies them on change); a plain-LAN
  * device or a colleague does not. */
