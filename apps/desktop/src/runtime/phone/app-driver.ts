@@ -54,7 +54,17 @@ export interface AppPhonesDeps {
 }
 
 interface Attached { model?: string; screen?: { width: number; height: number }; ready: boolean; sockets: number }
-interface Pending { deviceId: string; job?: string; resolve(value: unknown): void; reject(error: Error): void; timer: unknown; off?: () => void }
+interface Pending { deviceId: string; job?: string; drops: number; resolve(value: unknown): void; reject(error: Error): void; timer: unknown; off?: () => void }
+
+/** What I read when a step got no answer in `ms` (task_fcse84jh, S9 01.12.2026: the link dropped while the app was in
+ *  front and the screen on, yet the line guessed "closed by the system, or the screen locked"): a socket of that phone
+ *  that ended while the step waited is named as the likely cause; without one, the connection comes first among the guesses. */
+export function phoneLate(ms: number, dropped: boolean): string {
+  const s = Math.round(ms / 1000);
+  return dropped
+    ? `The phone did not answer within ${s} s: its connection to this PC dropped while the step waited, so the step may not have run. phone.devices shows whether it is back; phone.ui_tree then shows the screen as it is.`
+    : `The phone did not answer within ${s} s: its connection may have dropped, or the system closed the app, or the screen is locked. phone.devices shows whether it is still connected.`;
+}
 
 /** Without a phone step of its run for this long (and none waiting), the phone hears 'done' – the AI is thinking or finished (owner 24.11.2026). */
 export const PHONE_IDLE_MS = 15_000;
@@ -73,6 +83,8 @@ export class AppPhones implements PhoneDriver {
   /** Runs that sent a step, and the phones they used: each hears 'done' when its run ends. */
   private readonly jobs = new Map<string, Set<string>>();
   private readonly idle = new Map<string, unknown>();
+  /** How often a socket of each phone ended (task_fcse84jh): a step that sees the count change while it waits names the drop. */
+  private readonly drops = new Map<string, number>();
   private readonly offs: Array<() => void>;
 
   constructor(deps: AppPhonesDeps) {
@@ -197,8 +209,8 @@ export class AppPhones implements PhoneDriver {
     const ms = limitMs ?? this.deps.timeoutMs ?? APP_PHONE_TIMEOUT_MS;
     const by = step?.by?.replace(/\s+/g, ' ').trim().slice(0, 60);
     return new Promise((resolve, reject) => {
-      const entry: Pending = { deviceId, ...(step?.job ? { job: step.job } : {}), resolve, reject, timer: undefined };
-      entry.timer = timers.set(() => this.settle(id, entry, new WorkforceError('timeout', `The phone did not answer within ${Math.round(ms / 1000)} s (the app may be closed by the system, or the screen locked).`)), ms);
+      const entry: Pending = { deviceId, ...(step?.job ? { job: step.job } : {}), drops: this.drops.get(deviceId) ?? 0, resolve, reject, timer: undefined };
+      entry.timer = timers.set(() => this.settle(id, entry, new WorkforceError('timeout', phoneLate(ms, (this.drops.get(deviceId) ?? 0) !== entry.drops))), ms);
       if (step?.signal) {
         const cancel = () => this.settle(id, entry, new WorkforceError('cancelled', 'Cancelled.'));
         step.signal.addEventListener('abort', cancel, { once: true });
@@ -273,6 +285,7 @@ export class AppPhones implements PhoneDriver {
     if (!event.on) {
       if (!current) return;
       current.sockets--;
+      this.drops.set(event.deviceId, (this.drops.get(event.deviceId) ?? 0) + 1); // a waiting step's timeout names the drop
       if (current.sockets > 0) return;
       this.attached.delete(event.deviceId);
       for (const [id, entry] of [...this.pending]) if (entry.deviceId === event.deviceId) this.settle(id, entry, new WorkforceError('unavailable', 'The phone went offline.'));

@@ -14,7 +14,7 @@
 // 19.11.2026 (a call or recording goes on outside the app): the page's 'voice.live' {on, kind} – any voice capture of
 // the page started or ended, kind 'call' or 'dictation' – goes to the activity (Listener.voiceLive; KeepAlive), a page
 // that goes away ends it, and 'voice.stop' asks the page to end its voice (the voice notice's End). Owner 19.11.2026
-// (the way back to the to-do bubble): the page's 'bubble.pull' {x, y}, 'bubble.move' {x, y} and 'bubble.drop' {x, y}
+// (the way back to the to-do bubble): the page's 'bubble.pull' {x, y}, 'bubble.move' {x, y}, 'bubble.drop' {x, y} and 'bubble.park' {x, y} (dropped on the icon's own place: the bubble goes, as with the ✕)
 // (CSS px of the page; a pull without x is a press without a finger) go to phoneuse/BubblePull in screen px, and
 // 'bubble.state' {available, out} goes to every new page and on every change, so its header icon knows. STIMME 21.11.2026
 // (the phone hears dictation itself): the page's 'hear' {id, data (base64), mime, language} – a dictation piece – goes to
@@ -79,6 +79,7 @@ final class NativePort {
         void wake(String id, String key, String name);
         /** The page's voice capture went live (on) or ended; kind 'call', 'dictation' or null. */
         void voiceLive(boolean on, String kind);
+        void updateIdle(long request, boolean ready);
     }
 
     private static final String TAG = "AutarkPort";
@@ -214,6 +215,21 @@ final class NativePort {
         CrashReport.clear(activity); // handed over: the page keeps it in its report (and its outbox while the PC is away)
     }
 
+    /** Main thread. A stopped/crashed renderer that cannot answer is not idle. */
+    void askUpdateIdle(long id) {
+        if (port == null) return;
+        try { port.postMessage(new WebMessage(updateIdleMessage(id).toString())); }
+        catch (RuntimeException closed) { /* no valid reply, no silent commit */ }
+    }
+
+    /** update.idle {id} with id as a JSON number: the page answers only a safe positive integer (desktop.ts
+     *  `typeof id !== 'number'` → no reply, so a string id would never let a silent install pass). */
+    static JSONObject updateIdleMessage(long id) {
+        JSONObject out = message("update.idle");
+        try { out.put("id", id); } catch (JSONException ignored) { /* never for a long */ }
+        return out;
+    }
+
     /** App → page; false while the page has no port. Any thread. */
     boolean send(JSONObject message) {
         WebMessagePort target = port;
@@ -308,10 +324,13 @@ final class NativePort {
             case "usage": if (in.has("on")) UsageCount.set(activity, in.optBoolean("on")); sendUsage(); break;
             case "hear": hear(text(in, "id"), text(in, "data"), text(in, "mime"), text(in, "language")); break;
             case "voice.live": voice(in.optBoolean("on"), text(in, "kind")); break;
+            case "update.idle": listener.updateIdle(in.optLong("id"), Boolean.TRUE.equals(in.opt("ready"))); break;
             case "phoneAudio": if (in.has("on")) PhoneAudio.set(activity, in.optBoolean("on")); sendPhoneAudio(); break;
             case "mix.start": mixStart(text(in, "id")); break;
             case "mix.stop": mixStop(text(in, "id")); break;
             case "bubble.pull": { int[] at = onScreen(in); BubblePull.pull(activity, at == null ? -1 : at[0], at == null ? -1 : at[1]); break; }
+            case "bubble.park": BubblePull.park(); break;
+            case "bubble.home": { int[] at = onScreen(in); BubblePull.home(at == null ? -1 : at[0], at == null ? -1 : at[1]); break; }
             case "bubble.move": case "bubble.drop": { int[] at = onScreen(in); if (at != null) BubblePull.move(at[0], at[1], "bubble.drop".equals(in.optString("t"))); break; }
             default: Log.w(TAG, "unknown message " + in.optString("t"));
         }

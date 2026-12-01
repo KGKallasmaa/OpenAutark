@@ -69,7 +69,7 @@ final class BubbleChat {
         return (seconds / 60) + ":" + (rest < 10 ? "0" : "") + rest;
     }
 
-    /** ui.state's lastConversationId, or null. */
+    /** ui.state's lastConversationId, or null – since task_244tjyzf only the first seed of the phone's own target (BubbleTarget). */
     static String lastChatId(Object uiState) {
         if (!(uiState instanceof Map)) return null;
         Object id = ((Map<?, ?>) uiState).get("lastConversationId");

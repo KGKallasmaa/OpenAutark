@@ -94,6 +94,9 @@ public final class UseLink implements WebSocketClient.Listener {
     /** The PC this link goes to (its address, no secret): what a value read from the PC belongs to. */
     String origin() { return origin; }
 
+    /** This phone's device id in the paired company: the bubble keeps its recipient per company under it (BubbleTarget). */
+    String deviceId() { return deviceId; }
+
     /** The running link of the paired company, or null (not paired, or between two companies). */
     public static UseLink linked() { return linked; }
 
@@ -162,6 +165,21 @@ public final class UseLink implements WebSocketClient.Listener {
         if (error.get() != null) throw new Refused(error.get(), false);
         return result.get();
     }
+
+    /** task_7h78g0xj: "Forget this phone" – the PC ends this phone's own row and token (phone.forget, no params: a device
+     *  names nobody else). True only when the PC answered {ok: true} within `ms`; no socket, an error or no answer is false.
+     *  A thread of the caller's own, never the main one. */
+    public boolean forgetHere(long ms) throws InterruptedException {
+        try {
+            Object answer = request(FORGET_METHOD, Json.map(), ms);
+            return answer instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) answer).get("ok"));
+        } catch (Refused refused) {
+            return false;
+        }
+    }
+
+    /** The PC's method by which a paired phone removes itself (apps/desktop runtime/rpc/handlers/phone-use.ts). */
+    static final String FORGET_METHOD = "phone.forget";
 
     /** STIMME 21.11.2026: the phone's own dictation hearing (PlanHearing) with the plan login this PC hands to this phone
      *  (voice.planLogin, proven with the device key `seed` – only this native side has it; `fresh` after the plan refused
@@ -282,6 +300,8 @@ public final class UseLink implements WebSocketClient.Listener {
         if (Json.num(frame, "id", -1) == attachId && frame.get("result") instanceof Map) {
             @SuppressWarnings("unchecked") Map<String, Object> result = (Map<String, Object>) frame.get("result");
             answered = true;
+            UseService service = UseService.current();
+            if (service != null) service.link(deviceId, true); // back: the AI's bubble drops its "no connection"
             List<PhoneConnection.Pc> list = PhoneConnection.Paired.pcsOf(result.get("pcs"));
             if (!list.isEmpty()) pcs.changed(list);
         }
@@ -301,6 +321,7 @@ public final class UseLink implements WebSocketClient.Listener {
             reply = Json.map("id", id, "error", Json.map("code", "off", "message", offText(service != null)));
         } else {
             // StepDeadline: the step runs on its worker within its limit, so one app that hangs never holds the later steps
+            service.stepFrom(deviceId); // task_fcse84jh: this link's end is the one the AI's bubble says
             long limit = StepDeadline.limitMs(op, Boolean.TRUE.equals(params.get("ask")), UseService.ASK_MS, Json.num(params, "durationMs", 0));
             try { reply = Json.map("id", id, "result", deadline.run(() -> service.run(op, params, Json.str(request, "job"), Json.str(request, "by")), limit)); }
             catch (StepDeadline.Late late) { reply = Json.map("id", id, "error", Json.map("code", "timeout", "message", StepDeadline.lateMessage(op, late.ms))); }
@@ -346,6 +367,8 @@ public final class UseLink implements WebSocketClient.Listener {
         failCalls();
         Events ear = events;
         if (ear != null) ear.closed();
+        UseService service = UseService.current();
+        if (service != null) service.link(deviceId, false); // task_fcse84jh: the AI's bubble says the link is gone
     }
 
     private void pause(long ms) {

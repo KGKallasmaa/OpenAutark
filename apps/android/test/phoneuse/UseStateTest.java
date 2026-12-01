@@ -17,6 +17,7 @@ public final class UseStateTest {
 
     public static void main(String[] args) {
         explicitPauseThenContinue();
+        protectsPhoneJobsAcrossSteps();
         endStopsTheJobForGood();
         endWithoutJobIds();
         lateStepOfEndedJobAfterNewerJob();
@@ -24,6 +25,23 @@ public final class UseStateTest {
         agreedOpensTheJob();
         refusalsAreFacts();
         System.out.println("UseStateTest: " + assertions + " assertions passed");
+    }
+
+    private static void protectsPhoneJobsAcrossSteps() {
+        UseState s = new UseState();
+        check(!s.inSession(0), "idle until the first step");
+        s.step("job-one", 1);
+        s.step("job-two", 2);
+        s.finished("job-two");
+        check(s.inSession(UseState.SESSION_MS * 10), "an earlier named job still holds the phone");
+        s.finished("job-one");
+        check(!s.inSession(UseState.SESSION_MS * 10), "all named jobs sent done");
+        s.step("job-three", 3);
+        s.end();
+        check(!s.inSession(4), "the person's X ends this job");
+        s.step(null, 10);
+        check(s.inSession(10 + UseState.SESSION_MS), "legacy job gets the idle window");
+        check(!s.inSession(11 + UseState.SESSION_MS), "ancient legacy job without done can expire");
     }
 
     private static void personPauseHolds() {

@@ -7,6 +7,8 @@
 // data-keeps-popovers (the feedback cell, whose press snapshots the window as it is) leaves it open, so the snapshot
 // shows it; and Escape belongs to the layer that has the keyboard – a modal opened over the popover (the snapshot
 // overlay) takes it first.
+// 30.11.2026 (S9: the phone's Back with the profile menu open put the app in the background): every open popover is a
+// layer of the phone's Back (back-layers.ts), which closes it first.
 // 20.11.2026: a menu row may carry its own ⋯ (MenuItem.more) in a reserved slot at its end – shown on hover or keyboard
 // focus, always on touch; the arrows keep moving between the rows, Tab reaches it.
 // Owns: placement, dismissal, menu keyboard navigation. Never: holds business logic.
@@ -17,6 +19,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Icon } from './icons.tsx';
 import type { IconName } from './icons.tsx';
 import { showInTopLayer } from './top-layer.ts';
+import { addBackLayer } from './back-layers.ts';
 
 export type Placement = 'top-start' | 'top-end' | 'bottom-start' | 'bottom-end' | 'right-end' | 'right-start';
 
@@ -74,6 +77,10 @@ export function Popover(props: PopoverProps) {
     observer.observe(el);
     return () => observer.disconnect();
   }, [props.open]);
+
+  const close = useRef(props.onClose); // Back calls the newest one
+  close.current = props.onClose;
+  useEffect(() => (props.open ? addBackLayer({ open: () => true, close: () => close.current() }) : undefined), [props.open]);
 
   useEffect(() => {
     if (!props.open) { setPos(null); return; }

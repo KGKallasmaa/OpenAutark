@@ -117,6 +117,8 @@ try {
             $siteTree = Invoke-Native $aapt @('dump', 'xmltree', '--file', 'AndroidManifest.xml', $apkFile)
             if ($siteTree.code -ne 0) { throw "aapt2 could not read the manifest of $apkFile." }
             if (-not ($siteTree.output -match 'REQUEST_INSTALL_PACKAGES') -or -not ($siteTree.output -match 'UpdateReceiver')) { throw "$apkFile lacks its own updater (REQUEST_INSTALL_PACKAGES, UpdateReceiver)." }
+            # Without it Android 12+ asks the person at every update, whatever SelfUpdate requests.
+            if (-not ($siteTree.output -match 'UPDATE_PACKAGES_WITHOUT_USER_ACTION')) { throw "$apkFile lacks UPDATE_PACKAGES_WITHOUT_USER_ACTION: Android would ask at every update." }
             # The feedback video before pairing travels in the APK (IntroTour shows none without it).
             Add-Type -AssemblyName System.IO.Compression.FileSystem
             $zip = [IO.Compression.ZipFile]::OpenRead($apkFile)

@@ -5,7 +5,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextBack } from '../../../src/ui/pwa/back.ts';
+import { autarkBack, nextBack } from '../../../src/ui/pwa/back.ts';
+import { addBackLayer, backLayerOpen } from '../../../src/ui/lib/back-layers.ts';
 import { isAndroidApp } from '../../../src/ui/pwa/native.ts';
 import { EDGE_PX, OWNS_SIDEWAYS, SWIPED_MESSAGE, chatSwipe, swipeTurn } from '../../../src/ui/workspace/phone-swipe.ts';
 import { readFileSync } from 'node:fs';
@@ -29,6 +30,22 @@ test('Back closes layers first, then goes up, and is done on Tasks', () => {
   assert.deepEqual(nextBack({ view: 'team' }, none), { view: 'home' });
   assert.equal(nextBack({ view: 'home' }, none), false);
   assert.equal(nextBack({ view: 'tasks' }, none), false, 'the Tasks page is the tab root, like Home');
+});
+
+// 30.11.2026 (S9, 0.3.24): Back with the profile menu open on Tasks put the app in the background – popovers and menus
+// were no layer of Back.
+test('an open popover or menu is a layer of Back: one Back closes it, and gone it is no layer', () => {
+  let closed = 0;
+  let open = true;
+  const remove = addBackLayer({ open: () => open, close: () => { closed += 1; open = false; remove(); } });
+  let other = 0;
+  const removeOther = addBackLayer({ open: () => true, close: () => { other += 1; } });
+  assert.equal(autarkBack(), true, 'Back took it: the app stays in front');
+  assert.deepEqual([closed, other], [1, 1], 'every open one closes, also when closing takes one away');
+  removeOther();
+  assert.equal(backLayerOpen(), false);
+  const popover = readFileSync(new URL('../../../src/ui/lib/popover.tsx', import.meta.url), 'utf8');
+  assert.match(popover, /useEffect\(\(\) => \(props\.open \? addBackLayer\(\{ open: \(\) => true, close: \(\) => close\.current\(\) \}\) : undefined\), \[props\.open\]\);/, 'the shared popover – the profile menu\'s base – registers while open');
 });
 
 test('a swipe counts only away from the edges, clearly sideways and long enough', () => {

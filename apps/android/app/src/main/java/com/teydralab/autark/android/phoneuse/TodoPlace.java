@@ -19,6 +19,10 @@ final class TodoPlace {
     /** The value moved into 0 … room − size (0 when it does not fit at all). */
     static int clamp(int value, int size, int room) { return Math.max(0, Math.min(value, room - size)); }
 
+    /** task_244tjyzf: the open panel's top at `y`, but not above `floor` (the AI's bubble ends there; 0: none) while it fits
+     *  below it; whole on the screen first. */
+    static int below(int y, int size, int floor, int room) { return clamp(Math.max(y, floor), size, room); }
+
     /** The finger let go within `edge` px of the left or right side: the dot becomes the tab there. */
     static boolean droppedAtEdge(float fingerX, int screenWidth, int edge) { return fingerX <= edge || fingerX >= screenWidth - edge; }
 
@@ -36,6 +40,11 @@ final class TodoPlace {
         boolean right = dotX + dotSize / 2 < screenWidth / 2;
         int x = right ? dotX : dotX + dotSize - width;
         return new int[] { clamp(x, width, screenWidth), clamp(dotY, height, screenHeight) };
+    }
+
+    /** The open panel dragged by (dx, dy) from where the finger came down (FCMWUW6A 30.11.2026), whole on the screen. {x, y}. */
+    static int[] movePanel(int startX, int startY, float dx, float dy, int width, int height, int screenWidth, int screenHeight) {
+        return new int[] { clamp(startX + Math.round(dx), width, screenWidth), clamp(startY + Math.round(dy), height, screenHeight) };
     }
 
     /** While the person types: the panel's y with its bottom above the keyboard's likely top (unchanged when it already is). */

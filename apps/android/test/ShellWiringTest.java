@@ -99,6 +99,17 @@ public final class ShellWiringTest {
         check(pair.contains("if (level == CODE && !value.isEmpty() && host != null) keyboard().hideSoftInputFromWindow("), "a refusal on the code level puts the keyboard away");
         // rc2 on the S9: failed() rebuilt the code level, whose posted showSoftInput ran after the hide and opened it again.
         check(pair.contains("else if (from == CODE) code(false);") && codeLevel.contains("if (keyboardUp) field[0].post("), "a refusal rebuilds the code level without opening the keyboard");
+        // 30.11.2026 (emulator, font 2.0): Home and return brought the keyboard back over the refusal, the field kept the focus.
+        check(codeLevel.contains("View holder = keyboardUp ? field[0] : page;") && codeLevel.contains("holder.requestFocus();") && !codeLevel.contains("field[0].requestFocus()"), "after a refusal the code field takes no focus");
+        // 30.11.2026 (S9 density 640): "is sent." was cut inside the usage-count card – aligned by baseline, the sentence sat
+        // lower than the row was measured for.
+        String look = source("pair/PairLook.java");
+        int checkAt = look.indexOf("View check(String title");
+        String checkRow = checkAt < 0 ? "" : look.substring(checkAt, look.indexOf("\n    }", checkAt));
+        check(checkRow.contains("row.setBaselineAligned(false);") && checkRow.contains("new LinearLayout.LayoutParams(0, -2, 1)"), "the ticked row is as tall as its whole sentence");
+        // The update line on the same phone: two lines in a fixed row cut "Confirm the update in Android's dialog".
+        String bar = source("UpdateBar.java");
+        check(!bar.contains("setMaxLines(") && !bar.contains("LayoutParams(-1, px(density, 52))") && bar.contains("row.setMinimumHeight(px(density, 52));") && bar.contains("row.setBaselineAligned(false);"), "the update line shows its whole sentence and keeps 52 dp for short ones");
         String gradle = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "app/build.gradle")), StandardCharsets.UTF_8);
         String build = new String(Files.readAllBytes(Paths.get(System.getProperty("autark.android"), "build.ps1")), StandardCharsets.UTF_8);
         check(gradle.contains("assets.srcDir('build/generated/tour')") && build.contains("'app/build/generated/tour/tour.html'") && build.contains("apps/desktop/scripts/tour-page.mjs") && build.contains("'assets/tour.html'"), "build.ps1 bundles the page into the assets and a release checks it");
