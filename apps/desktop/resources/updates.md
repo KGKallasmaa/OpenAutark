@@ -5,6 +5,22 @@ PC, how it shows, how I check for it and how I fix it. With every new version th
 since the version its PC ran before, looks through its company and puts right what it finds. A release adds its section
 here before it ships (the release check looks for it).
 
+## 0.3.26
+
+Pointer: the pointer now moves like a hand by default, on paths derived from recorded hand movement, with drags held
+along the path and wheel turns as a series of impulses. Settings › General › Pointer speed (`pointer.pace`, 0.25–4)
+sets the tempo; unset, browsers run at 1.0 and computer use at 0.5. An act in the person's side browser starts no new
+step after 35 s and returns which steps ran (`timeUp`), and the runtime waits up to 120 s for it; once a submit step
+ran in a batch that stopped later, its effect is reported as unknown, not failed, so nothing is sent twice.
+
+Phones (Android): "Forget this phone" removes the company from the phone, asks its PC to take the phone's token back
+and clears the page storage; it finishes at the next start if the app ended half way, and forgets locally even when no
+PC answers. A download that broke off resumes where it stopped; a file that cannot be saved says so. Narrow screens
+(about 270 px) show the pairing, update and feedback-video lines whole; the bubble shows which chat a line goes to, and
+the phone-use bar is readable and honest about "Offline". The silent update only runs where Android allows it.
+
+Nothing needs repair on an older install. Check that a phone app on 0.3.26 reaches a PC on 0.3.25 over the relay.
+
 ## 0.3.25
 
 Chat blocks: text an agent wrote mid-turn that comes back only as the API's summary is told to the running turn, once
