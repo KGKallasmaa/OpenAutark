@@ -221,3 +221,16 @@ test('Android page: big button is Lite, small link to the full version; no page 
   const worker = readFileSync(join(root, 'worker/worker.mjs'), 'utf8');
   assert.ok(worker.includes("'android-lite': 'autark-android-lite.apk'") && worker.includes("android: 'autark-android-lite.apk'") && worker.includes("'android-full': 'autark-android.apk'"));
 });
+
+test('no page names "My day" or the old Work tab: the app has one Tasks page with the calendar (Quests round 20.11.2026, owner 26.11.2026)', async () => {
+  const { readdirSync } = await import('node:fs');
+  const files = [join(root, 'build.mjs'), join(root, 'src/assets/site.js')];
+  for (const d of ['src', 'src/data', 'src/pages']) for (const f of readdirSync(join(root, d))) if (f.endsWith('.mjs')) files.push(join(root, d, f));
+  for (const f of files) {
+    const t = readFileSync(f, 'utf8');
+    assert.ok(!/My day|my-day/i.test(t), `${f}: My day is gone from the app`);
+    assert.ok(!/\(Work\)|into Work\b|01 — Work|Work: one inbox|<h3>Work\$/.test(t), `${f}: the Work tab is gone from the app`);
+  }
+  const { groups } = await import('../src/data/features.mjs');
+  assert.ok(groups.some((g) => g.items.some((i) => i.id === 'calendar')), 'the calendar stays a feature');
+});

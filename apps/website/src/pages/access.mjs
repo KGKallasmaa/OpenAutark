@@ -106,7 +106,7 @@ ${pageHero({
           <li>signs in or uses a stored password;</li>
           <li>changes ${site.name}’s own setup.</li>
         </ul>
-        <p>You answer once, always for this setting, always for this place, or decline. The request also lands in My day and on your phone. A declined step does not run: the agent reads “BLOCKED – not executed”, and the chat shows a short “Blocked: …” line.</p>
+        <p>You answer once, always for this setting, always for this place, or decline. The request also reaches your phone. A declined step does not run: the agent reads “BLOCKED – not executed”, and the chat shows a short “Blocked: …” line.</p>
         <p>Closed whatever a switch says: spending money (the app refuses stored cards and its spending tools), ${site.name}’s own window, its security settings, and the Windows lock screen and Windows prompts. Linking another PC is left to you in Settings › Devices.</p>
         <p><strong>What Secure mode does not cover:</strong></p>
         <ul>
