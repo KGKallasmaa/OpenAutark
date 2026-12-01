@@ -1,4 +1,4 @@
-// Owns: the small see-through bubble at the screen's top edge while the AI uses the phone (an accessibility overlay: no
+// Owns: the small opaque bubble at the screen's top edge while the AI uses the phone (an accessibility overlay: no
 // extra permission, shown above every app). A pill of fixed width – the Autark mark, the line, then the cells on the
 // right – and, under it, the AI's bigger buttons as bubbles of their own (owner 19.11.2026). Looks: active – "<agent> is
 // using this phone" (or the AI's own short status line, phone.say) with Pause and ✕; paused by the person's Pause –
@@ -89,6 +89,8 @@ final class UseBubble {
     private List<String> choices = Collections.emptyList();
     private Consumer<String> answer;
     private boolean shownBeforeQuestion;
+    /** The link to the PC whose AI uses the phone is gone (main thread; UseService.linkEnded/linkBack). */
+    private boolean lost;
 
     UseBubble(AccessibilityService service, Person person) {
         this.service = service;
@@ -109,12 +111,16 @@ final class UseBubble {
     void said(String text) { said = text; main.post(this::render); }
 
     /** Active, visible; it goes HIDE_AFTER_MS after the last call. */
-    void active() { main.post(() -> { show(Look.ACTIVE); main.removeCallbacks(hide); main.postDelayed(hide, HIDE_AFTER_MS); }); }
+    void active() { main.post(() -> { lost = false; show(Look.ACTIVE); main.removeCallbacks(hide); main.postDelayed(hide, HIDE_AFTER_MS); }); }
 
     /** Paused by the person's Pause: stays until Continue, ✓ or ✕. */
     void held() { main.post(() -> { show(Look.HELD); main.removeCallbacks(hide); }); }
 
     void close() { main.post(() -> { main.removeCallbacks(hide); remove(); }); }
+
+    /** task_fcse84jh: the link to the PC that sent the steps ended (true) or is back (false), any thread – the active line
+     *  says so instead of "is using this phone"; the next step brings the active line back anyway. */
+    void linkLost(boolean gone) { main.post(() -> { if (lost == gone) return; lost = gone; render(); }); }
 
     /** The PC's run `forJob` is over (any thread): the short done, then gone – unless it shows another job, or a
      *  question still waits for its answer. */
@@ -123,7 +129,7 @@ final class UseBubble {
     /** An end (main thread; forJob null: HIDE_AFTER_MS without a step) as EndSignal decides it. */
     private void end(String forJob) {
         if (look == Look.DONE && view != null) return; // already saying it
-        EndSignal.Outcome outcome = EndSignal.on(forJob, job, question != null, view != null);
+        EndSignal.Outcome outcome = EndSignal.on(forJob, job, question != null, view != null, lost);
         if (outcome == EndSignal.Outcome.IGNORE) return;
         said = null;
         main.removeCallbacks(hide);
@@ -248,7 +254,8 @@ final class UseBubble {
             case HELD: set(german ? "Pausiert · das Handy gehört dir" : "Paused · the phone is yours", german ? "Weiter" : "Continue"); break;
             default: {
                 String who = by == null ? "Autark" : by;
-                set(said != null ? said : german ? who + " bedient dieses Handy" : who + " is using this phone", "Pause");
+                if (lost) set(EndSignal.lost(german, by), "Pause"); // the link to the PC is gone: never "is using" then
+                else set(said != null ? said : german ? who + " bedient dieses Handy" : who + " is using this phone", "Pause");
             }
         }
     }
@@ -307,7 +314,7 @@ final class UseBubble {
 
     private GradientDrawable pillBackground() {
         GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.argb(235, 32, 36, 34));
+        background.setColor(Color.rgb(32, 36, 34));
         background.setCornerRadius(20 * density);
         return background;
     }
@@ -318,7 +325,7 @@ final class UseBubble {
         int dp4 = Math.round(4 * density);
         view = new LinearLayout(service);
         view.setOrientation(LinearLayout.VERTICAL);
-        view.setAlpha(0.85f); // see-through: the app below stays readable
+        // opaque (task_fcse84jh, S9: the app's text ran through "… is using this phone" and its Pause and ✕)
         LinearLayout pill = new LinearLayout(service);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);

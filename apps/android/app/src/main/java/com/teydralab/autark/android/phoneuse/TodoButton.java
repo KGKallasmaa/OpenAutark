@@ -110,8 +110,12 @@ final class TodoButton {
     private enum Look { DOT, TAB, PANEL }
 
     private static final int DOT_DP = 40;
-    private static final int TAB_W_DP = 10;
-    private static final int TAB_H_DP = 36;
+    /** The tab's touch area (task_fcse84jh, S9: 10 × 36 dp at 60 % was hard to find and to hit); a transparent area wider
+     *  than this at the edge would swallow the app's own taps there. The strip that shows in it: TAB_BAR_…. */
+    private static final int TAB_W_DP = 24;
+    private static final int TAB_H_DP = 56;
+    private static final int TAB_BAR_W_DP = 12;
+    private static final int TAB_BAR_H_DP = 48;
     private static final int PANEL_DP = 264;
     private static final int ICON_DP = 36;
     private static final int THUMB_DP = 34;
@@ -180,6 +184,8 @@ final class TodoButton {
     private Look look = Look.DOT;
     private View dot;
     private View tab;
+    /** The tab's visible strip inside its touch area (task_fcse84jh): at the screen's edge on the tab's side. */
+    private View tabBar;
     private LinearLayout panel;
     private EditText field;
     private LinearLayout strip;
@@ -527,6 +533,12 @@ final class TodoButton {
         if (next == Look.TAB) {
             boolean left = tabLeft(screen);
             params.x = TodoPlace.sideX(left, dp(TAB_W_DP), screen[0]);
+            View bar = tabBar;
+            if (bar != null) { // the strip at the screen's edge of its touch area
+                FrameLayout.LayoutParams at = (FrameLayout.LayoutParams) bar.getLayoutParams();
+                int side = (left ? Gravity.START : Gravity.END) | Gravity.CENTER_VERTICAL;
+                if (at.gravity != side) { at.gravity = side; bar.setLayoutParams(at); }
+            }
             params.y = TodoPlace.clamp(place.getInt("y", screen[1] / 3), dp(TAB_H_DP), screen[1]);
         } else if (next == Look.DOT) {
             params.x = TodoPlace.clamp(place.getInt("x", screen[0] - dp(DOT_DP + 8)), dp(DOT_DP), screen[0]);
@@ -783,13 +795,24 @@ final class TodoButton {
         };
     }
 
+    /** task_fcse84jh: the tab – a transparent touch area (TAB_W_DP × TAB_H_DP) with an opaque strip at the screen's edge,
+     *  dark with a light rim and a light grip, so it shows on a dark home screen and a dark app as on a light one. */
     private View makeTab() {
-        View view = new View(service);
+        FrameLayout view = new FrameLayout(service);
+        FrameLayout bar = new FrameLayout(service);
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(BG);
-        shape.setCornerRadius(dp(5));
-        view.setBackground(shape);
-        view.setAlpha(0.6f);
+        shape.setColor(PANEL_BG);
+        shape.setStroke(Math.max(1, dp(1)), Color.argb(200, 255, 255, 255));
+        shape.setCornerRadius(dp(6));
+        bar.setBackground(shape);
+        View grip = new View(service);
+        GradientDrawable gripShape = new GradientDrawable();
+        gripShape.setColor(Color.argb(220, 255, 255, 255));
+        gripShape.setCornerRadius(dp(1));
+        grip.setBackground(gripShape);
+        bar.addView(grip, new FrameLayout.LayoutParams(Math.max(2, dp(2)), dp(20), Gravity.CENTER));
+        view.addView(bar, new FrameLayout.LayoutParams(dp(TAB_BAR_W_DP), dp(TAB_BAR_H_DP), Gravity.END | Gravity.CENTER_VERTICAL));
+        tabBar = bar;
         view.setContentDescription(german ? "Autark-Aufgabe zeigen" : "Show Autark to-do");
         view.setOnClickListener((v) -> {
             if (dodging) { dodgeTouched = true; show(Look.DOT); return; } // the app's dodge: the dot comes back and stays this visit, nothing stored

@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AppPhones, FIELD_MAX, OLD_APP_OPEN, OLD_APP_SAY, PHONE_USE_OFF, safeNode } from '../../../src/runtime/phone/app-driver.ts';
+import { AppPhones, FIELD_MAX, OLD_APP_OPEN, OLD_APP_SAY, PHONE_USE_OFF, phoneLate, safeNode } from '../../../src/runtime/phone/app-driver.ts';
 import { mergedPhones } from '../../../src/runtime/phone/drivers.ts';
 import type { PhoneUseRequest } from '../../../src/shared/api/methods-phone.ts';
 import { WorkforceError } from '../../../src/shared/errors.ts';
@@ -69,6 +69,23 @@ test('phone use off, a pause on the phone, the timeout and the run\'s cancel eac
   const cancelled = phones.swipe(undefined, { x: 1, y: 2 }, { x: 3, y: 4 }, 300, { signal: abort.signal });
   abort.abort();
   await assert.rejects(cancelled, (error: unknown) => error instanceof WorkforceError && error.code === 'cancelled');
+});
+
+test('a timeout names a connection that dropped while the step waited, else puts the connection first (task_fcse84jh)', async () => {
+  const { bus, phones, timers } = rig(1_000_000);
+  bus.emit('phoneUse.attached', { deviceId: 'dev_phone0000001', on: true, ready: true }); // a second socket of the same phone
+  const lost = phones.uiTree();
+  await tick();
+  bus.emit('phoneUse.attached', { deviceId: 'dev_phone0000001', on: false }); // one of the two ends: the phone stays listed
+  timers.fire(20_000);
+  await assert.rejects(lost, (error: unknown) => error instanceof WorkforceError && error.code === 'timeout'
+    && /within 20 s: its connection to this PC dropped while the step waited/.test(error.message) && !/screen is locked/.test(error.message));
+  const quiet = phones.uiTree();
+  await tick();
+  timers.fire(20_000);
+  await assert.rejects(quiet, (error: unknown) => error instanceof WorkforceError && /its connection may have dropped, or the system closed the app, or the screen is locked/.test(error.message)
+    && !/closed by the system, or the screen locked\)/.test(error.message));
+  assert.equal(phoneLate(6_000, false).startsWith('The phone did not answer within 6 s'), true);
 });
 
 test('a phone that goes offline ends its open steps and leaves the list', async () => {
