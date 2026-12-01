@@ -250,11 +250,20 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
     /** "Forget this phone" (the profile menu: autark-app:forget or the port's 'forget') – the current company only. */
     @Override public void confirmForget() {
         new AlertDialog.Builder(this)
-                .setMessage("Sign this phone out of this company and remove its pairing here? On the PC, remove it under Settings › Devices too.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Forget", (dialog, which) -> forgetCurrent()).show();
+                .setMessage(FORGET_TEXT)
+                .setNegativeButton("Cancel", null).setPositiveButton("Forget", (dialog, which) -> {
+                    String company = companies.currentId();
+                    PhoneWeb.wipePage(web, origin, () -> { if (company != null && company.equals(companies.currentId())) forgetCurrent(); });
+                }).show();
     }
 
+    /** task_7h78g0xj: the confirm says before what goes with the pairing – nothing unsent is deleted unsaid. */
+    static final String FORGET_TEXT = "Sign this phone out of this company and remove its pairing here? Messages not sent yet, drafts "
+            + "(the bubble's too) and everything this company's app kept on this phone are deleted too. On the PC, remove it under Settings › Devices too.";
+
+    /** After the page wiped its own storage (PhoneWeb.wipePage): the pairing, the origin's remaining storage and the bubble's draft go – this company's only. */
     private void forgetCurrent() {
+        if (isDestroyed()) return;
         String gone = origin;
         teardown();
         leaveWeb();
@@ -263,6 +272,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         origin = null;
         ShareIn.clear();
         pendingShare = null;
+        com.teydralab.autark.android.phoneuse.UseService.forgetDraft(); // written for this company: never to go out to the next one
         PhoneConnection.Paired next = companies.remove(companies.currentId()) == null ? null : companies.current();
         if (next != null) { open(next); return; }
         KeepAlive.stop(this);

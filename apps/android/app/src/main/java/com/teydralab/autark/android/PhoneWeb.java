@@ -56,6 +56,39 @@ final class PhoneWeb {
         cookies.flush();
     }
 
+    /** How long Forget waits for the page's own wipe before it goes on anyway. */
+    static final long WIPE_WAIT_MS = 1_500;
+
+    /**
+     * task_7h78g0xj (30.11.2026): WebStorage.deleteOrigin empties only the origin's IndexedDB and file systems (Chromium's
+     * AwQuotaManagerBridge::DeleteOriginFramework), not its localStorage – the company's token, drafts, chat state – nor its
+     * Cache Storage or service worker, and Android offers no other call for one origin. So the page empties its own origin
+     * and then writes nothing more (a pagehide flush must not put a copy back). Only this origin: the script runs in it.
+     */
+    static final String WIPE_PAGE = "(function(){var n=0;"
+            + "try{n=localStorage.length;localStorage.clear();}catch(e){}"
+            + "try{sessionStorage.clear();}catch(e){}"
+            + "try{Storage.prototype.setItem=function(){};}catch(e){}"
+            + "try{var f=indexedDB;['workforce-pwa','autark-hosted'].forEach(function(d){f.deleteDatabase(d);});"
+            + "if(f.databases)f.databases().then(function(l){l.forEach(function(d){f.deleteDatabase(d.name);});});"
+            + "IDBFactory.prototype.open=function(){throw new DOMException('This company was forgotten.','InvalidStateError');};}catch(e){}"
+            + "try{caches.keys().then(function(k){k.forEach(function(c){caches.delete(c);});});}catch(e){}"
+            + "try{navigator.serviceWorker.getRegistrations().then(function(r){r.forEach(function(x){x.unregister();});});}catch(e){}"
+            + "return n;})()";
+
+    /** Forget, step one: the page on `origin` empties its own storage (WIPE_PAGE); `done` runs once on the main thread after
+     *  that, after WIPE_WAIT_MS, or at once when no page of `origin` is loaded (forgetOrigin still deletes its IndexedDB). */
+    static void wipePage(WebView web, String origin, Runnable done) {
+        Runnable once = new Runnable() {
+            private boolean ran;
+            @Override public void run() { if (ran) return; ran = true; done.run(); }
+        };
+        String url = web.getUrl();
+        if (origin == null || url == null || !url.startsWith(origin + "/")) { once.run(); return; }
+        web.evaluateJavascript(WIPE_PAGE, (result) -> once.run());
+        web.postDelayed(once, WIPE_WAIT_MS);
+    }
+
     /** "Forget this phone" for one company: its origin's web storage and gate cookie go, and the WebView's cache and history. */
     static void forgetOrigin(WebView web, String origin) {
         web.clearCache(true);

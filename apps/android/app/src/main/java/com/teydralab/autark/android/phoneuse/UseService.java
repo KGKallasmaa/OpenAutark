@@ -104,6 +104,14 @@ public final class UseService extends AccessibilityService {
 
     static boolean appFront() { return appFront; }
 
+    /** task_7h78g0xj – "Forget this phone" (MainActivity, main thread): the to-do bubble's draft was written for the company
+     *  the phone forgets; it goes with it (the Forget dialog says so) instead of going out to the next company's PC. */
+    public static void forgetDraft() {
+        UseService service = current;
+        TodoButton button = service == null ? null : service.todo;
+        if (button != null) button.forgetDraft();
+    }
+
     /** The AI's bubble or its question is on the screen (main thread). */
     boolean agentShows() { return (bubble != null && bubble.showing()) || asking != null; }
 

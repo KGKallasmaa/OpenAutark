@@ -2016,6 +2016,15 @@ final class TodoButton {
         main.postDelayed(() -> { setBusy(false); say(null); if (look == Look.PANEL) collapse(); }, DONE_MS);
     }
 
+    /** task_7h78g0xj (main thread): the phone forgot the company this draft was for – a running take or recording ends
+     *  unkept, and the words, shots and files go (their copies too), so nothing of it reaches the next company. */
+    void forgetDraft() {
+        stopAudio(false);
+        dropDictation();
+        dropHold();
+        draftSent();
+    }
+
     /** The draft went out: no text, no shots, no files (their copies on the phone go too) – the next opening starts a new draft. */
     private void draftSent() {
         for (TodoPost.Item item : post.files()) new File(item.path).delete();
