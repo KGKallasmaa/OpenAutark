@@ -65,6 +65,16 @@ final class UseBubble {
 
     /** Whether the AI's bubble is on the screen now (main thread): the to-do dot keeps its place then (DotDodge). */
     boolean showing() { return view != null; }
+
+    /** task_244tjyzf (S9 B1: the pill lay over the bubble panel's lock-screen question and its "Off"): the screen y where this
+     *  bubble ends, 0 while it is not there (main thread); before its first layout its top plus one pill's height. */
+    int bottomOnScreen() {
+        if (view == null || params == null) return 0;
+        if (view.getHeight() <= 0) return params.y + Math.round(56 * view.getResources().getDisplayMetrics().density);
+        int[] at = new int[2];
+        view.getLocationOnScreen(at);
+        return at[1] + view.getHeight();
+    }
     private WindowManager.LayoutParams params;
     private TextView line;
     private LinearLayout row;

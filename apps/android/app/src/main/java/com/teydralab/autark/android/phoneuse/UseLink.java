@@ -94,6 +94,9 @@ public final class UseLink implements WebSocketClient.Listener {
     /** The PC this link goes to (its address, no secret): what a value read from the PC belongs to. */
     String origin() { return origin; }
 
+    /** This phone's device id in the paired company: the bubble keeps its recipient per company under it (BubbleTarget). */
+    String deviceId() { return deviceId; }
+
     /** The running link of the paired company, or null (not paired, or between two companies). */
     public static UseLink linked() { return linked; }
 

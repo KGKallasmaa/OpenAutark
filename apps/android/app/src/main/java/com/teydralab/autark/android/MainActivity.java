@@ -392,6 +392,11 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         com.teydralab.autark.android.phoneuse.UseService.forgetDraft(); // written for this company: never to go out to the next one
         CaptureFiles.clear(context); // camera files the page or bubble asked for, not uploaded yet
         AppNotices.clear(context); // its message notices and a ringing call's notice
+        // task_244tjyzf: the bubble's recipients (chat ids and titles) are the companies' own – none stays after a Forget
+        SharedPreferences bubble = context.getSharedPreferences(com.teydralab.autark.android.phoneuse.BubbleTarget.PREFS, android.content.Context.MODE_PRIVATE);
+        SharedPreferences.Editor drop = bubble.edit();
+        for (String key : bubble.getAll().keySet()) if (com.teydralab.autark.android.phoneuse.BubbleTarget.isTargetKey(key)) drop.remove(key);
+        drop.apply();
     }
 
     /**
@@ -496,6 +501,20 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         pendingRoute = place;
         PhoneConnection.Paired paired = companies.current();
         if (paired != null) open(paired); else showPair(null, false);
+    }
+
+    /** task_244tjyzf: a chat opened on this phone's page becomes the bubble's target for this company (BubbleTarget; the
+     *  bubble's head shows it). Its title is looked up by the bubble; the PC's own last chat never moves it. */
+    @Override public void visited(String url) {
+        if (setup) return;
+        String chat = com.teydralab.autark.android.phoneuse.BubbleTarget.openedChat(url);
+        PhoneConnection.Paired paired = chat == null || companies == null ? null : companies.current();
+        String key = paired == null ? null : com.teydralab.autark.android.phoneuse.BubbleTarget.idKey(paired.deviceId);
+        if (key == null) return;
+        SharedPreferences bubble = getSharedPreferences(com.teydralab.autark.android.phoneuse.BubbleTarget.PREFS, MODE_PRIVATE);
+        if (!chat.equals(bubble.getString(key, null))) {
+            bubble.edit().putString(key, chat).remove(com.teydralab.autark.android.phoneuse.BubbleTarget.nameKey(paired.deviceId)).apply();
+        }
     }
 
     @Override public void card(String name, String avatar) { companies.setCard(name, avatar); sendCompanies(); }

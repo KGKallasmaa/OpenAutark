@@ -23,6 +23,8 @@ final class PhoneNavigation extends WebViewClient {
         void pageReady(WebView view, String url, boolean newDocument);
         /** The renderer is gone: drop this WebView and open a new one on the same place. */
         void rendererGone(WebView view);
+        /** task_244tjyzf: the page's address changed (an in-page route too) – the bubble's target follows a chat opened here. */
+        void visited(String url);
     }
 
     static final String FORGET = "autark-app:forget";
@@ -55,6 +57,11 @@ final class PhoneNavigation extends WebViewClient {
         boolean fresh = newDocument;
         newDocument = false;
         host.pageReady(view, url, fresh);
+    }
+
+    /** Every main-frame address the page reaches, hash routes included (the router's pushState and hashchange). */
+    @Override public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+        if (host.sameOrigin(url)) host.visited(url);
     }
 
     @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
