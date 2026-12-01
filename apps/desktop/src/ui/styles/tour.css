@@ -74,6 +74,14 @@
   .tour-controls { flex-wrap: wrap; justify-content: center; height: auto; }
   .tour-scrubber { order: -1; flex-basis: calc(100% - 14px); }
 }
+/* the end card there: the phone's screen in the stage is only ~135 px wide, so the sentence's start and both buttons were
+   cut off – the card takes the stage's whole room, and what still does not fit (a larger text size) scrolls */
+@media (max-width: 339px) {
+  .tour-stage-box:has(.tour-end) { width: 100cqw; height: 100cqh; }
+  .tour-end { justify-content: flex-start; gap: 12px; padding: 12px; overflow-y: auto; }
+  .tour-end > :first-child { margin-top: auto; }
+  .tour-end > :last-child { margin-bottom: auto; }
+}
 
 /* the replay dialog: one size, centred; on the phone a bottom sheet as tall as its content */
 dialog.dialog.tour-dialog { width: min(1040px, calc(100vw - 32px)); height: min(740px, calc(100vh - 32px)); max-height: none; margin: auto; }
