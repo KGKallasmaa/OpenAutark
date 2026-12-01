@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """One-time setup helper, run by a person, never by a workflow: checks the existing signing material offline and, only with
---apply, writes the nine repository secrets of testflight.yml through the GitHub API – no value goes through a clipboard or a
-shell history and none is printed. It never talks to Apple.
+--apply, writes the nine secrets of testflight.yml into the GitHub environment ios-release through the GitHub API – no value
+goes through a clipboard or a shell history and none is printed. It never talks to Apple.
 
-Needs `cryptography` and OpenSSL 3 ($OPENSSL_BIN, else openssl); for --apply also `pynacl` and a token that may write Actions
-secrets of the repo ($GITHUB_TOKEN, else `git credential fill` for github.com).
+The secrets live in the environment, not in the repository: an environment whose deployment branches are limited to main
+gives them to workflow runs on main only, while repository secrets reach a workflow on any branch someone with write access
+pushes. With --apply the helper first makes sure the environment exists with exactly that branch rule (main only, no
+reviewer – the workflow starts by hand anyway), then writes the secrets.
+
+Needs `cryptography` and OpenSSL 3 ($OPENSSL_BIN, else openssl); for --apply also `pynacl` and a token that may administer
+environments and write their secrets ($GITHUB_TOKEN, else `git credential fill` for github.com; fine-grained: Administration
+and Secrets, both write).
 
 usage:  APPLE_TEAM_ID=... ASC_KEY_ID=... ASC_ISSUER_ID=... python3 set_repo_secrets.py --p8 AuthKey_XXXX.p8 \\
             --p12 distribution.p12 --app-profile app.mobileprovision --widget-profile widgets.mobileprovision \\
-            --share-profile share.mobileprovision [--apply] [--repo teydra/OpenAutark]
+            --share-profile share.mobileprovision [--apply] [--repo teydra/OpenAutark] [--environment ios-release]
         The password of the .p12 comes from $IOS_DISTRIBUTION_P12_PASSWORD, else it is asked for without echo.
         python3 set_repo_secrets.py --selftest      (encrypts and decrypts with a throw-away key, touches nothing)
 """
@@ -61,6 +67,20 @@ def call(method: str, url: str, tok: str, body: dict | None = None) -> dict:
         return json.loads(raw) if raw else {}
 
 
+def ensure_environment(repo: str, environment: str, tok: str) -> None:
+    """The environment exists and only the branch main may deploy to it (custom branch policy "main")."""
+    env_url = f"https://api.github.com/repos/{repo}/environments/{environment}"
+    call("PUT", env_url, tok, {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}})
+    policies = call("GET", env_url + "/deployment-branch-policies", tok).get("branch_policies", [])
+    names = {(p.get("name"), p.get("type", "branch")) for p in policies}
+    if ("main", "branch") not in names:
+        call("POST", env_url + "/deployment-branch-policies", tok, {"name": "main", "type": "branch"})
+    extra = sorted(name for name, _ in names if name != "main")
+    if extra:
+        raise SystemExit(f"not written: environment {environment} also allows {', '.join(extra)} – remove that first")
+    print(f"environment {environment}: deployments from main only")
+
+
 def selftest() -> int:
     from nacl import public
     private = public.PrivateKey.generate()
@@ -82,6 +102,7 @@ def collect(args, environ, ask=getpass.getpass) -> dict[str, str]:
 def main(argv: list[str], validate=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repo", default="teydra/OpenAutark")
+    parser.add_argument("--environment", default="ios-release")
     for option in FILES:
         parser.add_argument("--" + option.replace("_", "-"))
     parser.add_argument("--apply", action="store_true", help="write the secrets (without it: check only)")
@@ -100,10 +121,11 @@ def main(argv: list[str], validate=None) -> int:
         raise SystemExit(f"not written: {error}") from None
     print("checked: the nine values fit together")
     if not args.apply:
-        print("nothing written (add --apply to set the repository secrets)")
+        print(f"nothing written (add --apply to set the secrets of the environment {args.environment})")
         return 0
     tok = token()
-    base = f"https://api.github.com/repos/{args.repo}/actions/secrets"
+    ensure_environment(args.repo, args.environment, tok)
+    base = f"https://api.github.com/repos/{args.repo}/environments/{args.environment}/secrets"
     key = call("GET", base + "/public-key", tok)
     for name, value in values.items():
         call("PUT", f"{base}/{name}", tok, {"encrypted_value": seal(key["key"], value), "key_id": key["key_id"]})

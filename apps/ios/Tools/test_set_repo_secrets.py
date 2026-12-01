@@ -45,9 +45,36 @@ class Setup(unittest.TestCase):
     def test_apply_writes_each_secret_once(self):
         code, call, out = self.run_main(["--apply"])
         self.assertEqual(code, 0)
-        written = [c.args[1].rsplit("/", 1)[1] for c in call.call_args_list if c.args[0] == "PUT"]
-        self.assertEqual(sorted(written), sorted(REQUIRED))
+        secret_puts = [c.args[1] for c in call.call_args_list if c.args[0] == "PUT" and "/secrets/" in c.args[1]]
+        self.assertEqual(sorted(url.rsplit("/", 1)[1] for url in secret_puts), sorted(REQUIRED))
+        for url in secret_puts:  # into the environment, never the repository's Actions secrets
+            self.assertTrue(url.startswith("https://api.github.com/repos/teydra/OpenAutark/environments/ios-release/secrets/"), url)
         self.assertNotIn("canary", out)
+
+    def test_apply_limits_the_environment_to_main_before_any_secret(self):
+        code, call, _ = self.run_main(["--apply"])
+        self.assertEqual(code, 0)
+        calls = [(c.args[0], c.args[1]) for c in call.call_args_list]
+        env_url = "https://api.github.com/repos/teydra/OpenAutark/environments/ios-release"
+        self.assertEqual(calls[0], ("PUT", env_url))
+        self.assertEqual(call.call_args_list[0].args[3],
+                         {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}})
+        posts = [c for c in call.call_args_list if c.args[0] == "POST"]
+        self.assertEqual([(c.args[1], c.args[3]) for c in posts],
+                         [(env_url + "/deployment-branch-policies", {"name": "main", "type": "branch"})])
+        first_secret = next(i for i, (_, url) in enumerate(calls) if "/secrets/" in url)
+        self.assertLess(calls.index(("POST", env_url + "/deployment-branch-policies")), first_secret)
+
+    def test_an_environment_open_to_other_branches_gets_no_secret(self):
+        out = io.StringIO()
+        with mock.patch.object(s, "call") as call, mock.patch.object(s, "token", return_value="canary-token"), \
+                mock.patch.object(s, "seal", return_value="sealed"), redirect_stdout(out), \
+                self.assertRaisesRegex(SystemExit, "also allows feature/x"):
+            call.side_effect = lambda method, url, tok, body=None: (
+                {"branch_policies": [{"name": "main", "type": "branch"}, {"name": "feature/x", "type": "branch"}]}
+                if url.endswith("/deployment-branch-policies") and method == "GET" else {})
+            s.main([*self.argv, "--apply"], validate=lambda values: None)
+        self.assertFalse(any("/secrets/" in c.args[1] for c in call.call_args_list))
 
     def test_failed_check_writes_nothing(self):
         def refuse(values):

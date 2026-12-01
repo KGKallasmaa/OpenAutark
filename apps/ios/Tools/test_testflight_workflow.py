@@ -89,6 +89,9 @@ def violations(workflow, scripts):
         found.append(f"App Store Connect paths beyond apps and builds: {sorted(paths - {'/v1/apps', '/v1/builds'})}")
 
     for job_name, job in jobs.items():
+        # Both jobs read the secrets, and they exist only in the environment that main alone may use.
+        if job.get("environment") != "ios-release":
+            found.append(f"job {job_name} must run in environment ios-release")
         for key in ("if", "continue-on-error", "permissions"):
             if key in job:
                 found.append(f"job {job_name} has {key}")
@@ -286,6 +289,11 @@ class RulesCatch(unittest.TestCase):
         self.caught("contents: read", lambda w: w.update(permissions={"contents": "write"}))
         self.caught("not on the list", lambda w: w["jobs"]["testflight"]["steps"].insert(0, {"uses": "someone/action@v1"}))
         self.caught("keeps credentials", lambda w: w["jobs"]["testflight"]["steps"][0]["with"].pop("persist-credentials"))
+
+    def test_both_jobs_stay_in_the_main_only_environment(self):
+        for job in ("preflight", "testflight"):
+            self.caught("must run in environment ios-release", lambda w, job=job: w["jobs"][job].pop("environment"))
+            self.caught("must run in environment ios-release", lambda w, job=job: w["jobs"][job].update(environment="other"))
 
 
 if __name__ == "__main__":

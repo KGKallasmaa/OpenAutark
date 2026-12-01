@@ -1,7 +1,8 @@
 # The Autark iPhone app (apps/ios) to TestFlight: build with signing material that already exists, upload, done.
 # Started by hand only (Actions > iOS TestFlight > Run workflow). What has to exist first – the Apple Developer Program account,
-# the app record, a distribution certificate, three App Store profiles, an App Store Connect API key and nine repository
-# secrets – is set up once by people, apart from this workflow: apps/ios/SIGNING.md.
+# the app record, a distribution certificate, three App Store profiles, an App Store Connect API key and nine secrets in the
+# GitHub environment ios-release (deployment branch: main only) – is set up once by people, apart from this workflow:
+# apps/ios/SIGNING.md.
 #
 # This workflow creates, changes, revokes and deletes NOTHING at Apple. It only reads the app record and the build numbers and
 # uploads one build. Signing is manual: the distribution identity goes into a temporary keychain, the three profiles are
@@ -43,6 +44,8 @@ jobs:
   preflight:
     name: Preflight (signing material, key, app record, build number)
     runs-on: ubuntu-24.04
+    # The nine secrets live in the environment ios-release, which only the branch main may use – not in the repository.
+    environment: ios-release
     timeout-minutes: 5
     outputs:
       app_id: ${{ steps.asc.outputs.app_id }}
@@ -95,6 +98,7 @@ jobs:
     name: Archive, sign, upload (Release)
     needs: preflight
     runs-on: macos-15
+    environment: ios-release
     timeout-minutes: 30
     defaults:
       run:

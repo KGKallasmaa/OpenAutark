@@ -54,9 +54,13 @@ create only what is missing.
    active yet, the Account Holder requests it. Team Keys > Generate: name `Autark upload`, role **Developer** – no Admin key is
    stored for CI. Download `AuthKey_<KEYID>.p8` (**only once**), note Key ID and Issuer ID.
    ([App Store Connect API](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api))
-8. **Check and store the nine repository secrets** with `Tools/set_repo_secrets.py`: it runs the same offline check as the
-   workflow and writes only with `--apply`. Needs `cryptography`, OpenSSL 3 and for writing `pynacl` plus a GitHub token that may
-   write Actions secrets. On Windows run it in WSL (or point `OPENSSL_BIN` at an OpenSSL 3).
+8. **Check and store the nine secrets in the environment `ios-release`** with `Tools/set_repo_secrets.py`: it runs the same
+   offline check as the workflow and writes only with `--apply`. With `--apply` it first creates or updates the GitHub
+   environment `ios-release` so that only the branch `main` may use it (no reviewer – the workflow starts by hand anyway), and
+   refuses if the environment allows any other branch; then it writes the secrets there, not as repository secrets, so a
+   workflow on another branch never sees them. Both jobs of `testflight.yml` name `environment: ios-release`. Needs
+   `cryptography`, OpenSSL 3 and for writing `pynacl` plus a GitHub token that may administer the repository's environments and
+   write their secrets. On Windows run it in WSL (or point `OPENSSL_BIN` at an OpenSSL 3).
 
    ```bash
    export APPLE_TEAM_ID=... ASC_KEY_ID=... ASC_ISSUER_ID=...
