@@ -24,7 +24,7 @@ const node = (n) => `<div class="node${n.human ? ' node--human' : ''}" data-node
   <div class="node__name">${n.name}<span class="node__role">${n.role}</span></div>
 </div>`;
 
-const tiles = ['work-inbox', 'wake', 'my-day', 'chats', 'apps', 'email', 'computer', 'vault', 'phone', 'remote', 'vectors', 'voice'];
+const tiles = ['work-inbox', 'wake', 'calendar', 'chats', 'apps', 'email', 'computer', 'vault', 'phone', 'remote', 'vectors', 'voice'];
 
 // The open system: why this app, beyond the company idea.
 const openTiles = ['short-start', 'browser-spaces', 'providers-file', 'skills-files', 'memory-files', 'own-connections'];
@@ -186,9 +186,9 @@ export default function home(rel) {
           <div class="split__say">${icon('mic')}<span data-split-text></span></div>
           <div class="split__task"><span class="av">I</span>Research the three closest competitors<em>Ivo</em></div>
           <div class="split__task"><span class="av">L</span>Draft the newsletter for Friday<em>Lena</em></div>
-          <div class="split__task"><span class="av av--me">Y</span>Call the printer about the flyers<em>My day</em></div>
+          <div class="split__task"><span class="av av--me">Y</span>Call the printer about the flyers<em>You</em></div>
         </div></div>
-        <div class="step__txt"><span class="step__n">01 — Work</span><h3 class="h3">Say it once.</h3><p class="body">Type or dictate into one inbox. Your manager can split a long sentence into separate tasks, each with the right owner: an agent, or your own My day.</p></div>
+        <div class="step__txt"><span class="step__n">01 — Task</span><h3 class="h3">Say it once.</h3><p class="body">Type or dictate into one inbox. Your manager can split a long sentence into separate tasks, each with the right owner: an agent, or you.</p></div>
       </article>
       <article class="step" data-reveal style="--d:1">
         <div class="step__demo" aria-hidden="true"><div class="log" data-log></div></div>
@@ -224,7 +224,7 @@ export default function home(rel) {
         <div class="brief__top"><span>Morning briefing</span><span data-brief-t>07:30</span></div>
         <div class="brief__h" data-brief-h>Good morning. Here is what happened while you slept.</div>
         <div class="brief__stats"><div><b data-brief-done>6</b><span>Tasks done</span></div><div><b data-brief-ask>1</b><span>Needs you</span></div><div><b>0</b><span>Problems</span></div></div>
-        <p data-brief-p>Noa has a question about the €640 invoice. Everything else is in My day.</p>
+        <p data-brief-p>Noa has a question about the €640 invoice. Everything else is on your task list.</p>
       </div>
     </div>
     <div class="wrap night__foot">

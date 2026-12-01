@@ -114,7 +114,7 @@ export function softwareLd(rel) {
       'AI company per person: manager, specialist agents, private secretary',
       'Proactive agents that wake on schedules, messages, tasks and events',
       'Runs on existing ChatGPT plans (OpenAI Codex) and paid Claude plans (Claude Code)',
-      'Chats, group chats, one task inbox (Work), My day, Team',
+      'Chats, group chats, one task inbox, Calendar, Team',
       'Two security modes: Trust AI (agents work with the user\'s rights, text steers them) and Secure (the app asks before commands and outside its own folders; declined steps are not executed; spending closed)',
       'Open files: settings, skills and memory are plain files the person and the AI can change',
       'Connected apps via MCP, any REST API, email over IMAP/SMTP; the AI can build its own connections',
