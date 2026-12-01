@@ -217,8 +217,16 @@ final class NativePort {
     /** Main thread. A stopped/crashed renderer that cannot answer is not idle. */
     void askUpdateIdle(long id) {
         if (port == null) return;
-        try { port.postMessage(new WebMessage(message("update.idle", "id", id).toString())); }
+        try { port.postMessage(new WebMessage(updateIdleMessage(id).toString())); }
         catch (RuntimeException closed) { /* no valid reply, no silent commit */ }
+    }
+
+    /** update.idle {id} with id as a JSON number: the page answers only a safe positive integer (desktop.ts
+     *  `typeof id !== 'number'` → no reply, so a string id would never let a silent install pass). */
+    static JSONObject updateIdleMessage(long id) {
+        JSONObject out = message("update.idle");
+        try { out.put("id", id); } catch (JSONException ignored) { /* never for a long */ }
+        return out;
     }
 
     /** App → page; false while the page has no port. Any thread. */

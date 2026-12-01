@@ -23,6 +23,7 @@ public final class UpdateIdleTest {
         check(idle.allow(4, 21_001, true, true), "later quiet retry");
         check(!idle.allow(4, 21_002, true, true), "no reuse of the reply");
         checkPhoneRace();
+        checkIdleMessage();
         System.out.println("UpdateIdleTest: " + assertions + " assertions passed");
     }
 
@@ -50,6 +51,35 @@ public final class UpdateIdleTest {
         } finally { UpdatePhoneGate.finishInstall(); }
         check(UpdatePhoneGate.beginStep(), "phone available again after dialog or failure");
         UpdatePhoneGate.endStep();
+    }
+
+    /** The app's update.idle question carries its id as a JSON number – the page (desktop.ts) answers no other – and the
+     *  page's reply is read as a long (org.json is Android's, so this reads the sources). */
+    private static void checkIdleMessage() {
+        String port = read("app/src/main/java/com/teydralab/autark/android/NativePort.java");
+        String page = read("../desktop/src/ui/boot/desktop.ts");
+        String ask = between(port, "void askUpdateIdle(long id)", "static JSONObject updateIdleMessage(");
+        check(ask.contains("updateIdleMessage(id)") && !ask.contains("message(\"update.idle\", \"id\""), "the question goes through updateIdleMessage, never as string pairs");
+        String build = between(port, "static JSONObject updateIdleMessage(long id)", "\n    }\n");
+        check(build.contains("message(\"update.idle\")") && build.contains("out.put(\"id\", id);"), "id is put as a long (a JSON number)");
+        check(port.contains("case \"update.idle\": listener.updateIdle(in.optLong(\"id\")"), "the page's reply id is read as a long");
+        check(page.contains("onNative('update.idle', ({ id }) => {") && page.contains("typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return;"), "the page answers only a number id (the contract the app keeps)");
+        check(page.contains("sendNative({ t: 'update.idle', id, ready });"), "the page echoes the same id");
+    }
+
+    private static String read(String path) {
+        try {
+            java.nio.file.Path file = java.nio.file.Paths.get(System.getProperty("autark.android", "."), path);
+            return new String(java.nio.file.Files.readAllBytes(file), java.nio.charset.StandardCharsets.UTF_8).replace("\r\n", "\n");
+        } catch (java.io.IOException error) { throw new AssertionError("missing " + path); }
+    }
+
+    private static String between(String text, String from, String to) {
+        int start = text.indexOf(from);
+        if (start < 0) throw new AssertionError("missing: " + from);
+        int end = text.indexOf(to, start + from.length());
+        if (end < 0) throw new AssertionError("missing after " + from + ": " + to);
+        return text.substring(start, end);
     }
 
     private static void check(boolean ok, String what) {
