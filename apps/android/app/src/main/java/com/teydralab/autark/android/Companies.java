@@ -18,6 +18,12 @@ final class Companies {
     interface Store {
         String get(String key);
         void put(String key, String value);
+        /** Writes all of `values` in one step and at once (SharedPreferences.commit); true once they are on the disk.
+         *  A map in host tests writes at once. */
+        default boolean putNow(Map<String, String> values) {
+            for (Map.Entry<String, String> entry : values.entrySet()) put(entry.getKey(), entry.getValue());
+            return true;
+        }
     }
 
     static final int FIRST_PORT = 47920;
@@ -131,6 +137,15 @@ final class Companies {
         return current;
     }
 
+    /** "Forget this phone": removes one company like remove(), and the list is on the disk before this returns – true once
+     *  it is; false leaves the removal in memory only, and the Forget's journal open for the next start (B2). */
+    boolean removeNow(String id) {
+        Map<String, Object> row = byId(id);
+        if (row != null) list.remove(row);
+        if (id != null && id.equals(current)) current = list.isEmpty() ? null : (String) list.get(0).get("id");
+        return store.putNow(saved());
+    }
+
     /** What the page shows: [{id, name, avatar?, current, pc?}] – pc (the PC tunnelled to) only on the current one. */
     String listJson(String pcName) {
         List<Object> out = new ArrayList<>();
@@ -181,9 +196,15 @@ final class Companies {
     }
 
     private void save() {
-        store.put("list", Json.write(list));
-        store.put("current", current);
-        store.put("next", String.valueOf(next));
+        for (Map.Entry<String, String> entry : saved().entrySet()) store.put(entry.getKey(), entry.getValue());
+    }
+
+    private Map<String, String> saved() {
+        Map<String, String> out = new LinkedHashMap<>();
+        out.put("list", Json.write(list));
+        out.put("current", current);
+        out.put("next", String.valueOf(next));
+        return out;
     }
 
     @SuppressWarnings("unchecked")

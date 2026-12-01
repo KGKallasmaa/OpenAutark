@@ -22,6 +22,7 @@ import com.teydralab.autark.android.relay.UiFiles;
 import com.teydralab.autark.android.relay.WebRtc;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 final class CompanyLink {
     /** What the link reports (any thread). */
@@ -58,6 +59,13 @@ final class CompanyLink {
         return new Companies.Store() {
             @Override public String get(String key) { return prefs.getString(key, null); }
             @Override public void put(String key, String value) { if (value == null) prefs.edit().remove(key).apply(); else prefs.edit().putString(key, value).apply(); }
+            @Override public boolean putNow(Map<String, String> values) { // a Forget's removal: on the disk before its journal ends (B2)
+                SharedPreferences.Editor edit = prefs.edit();
+                for (Map.Entry<String, String> entry : values.entrySet()) {
+                    if (entry.getValue() == null) edit.remove(entry.getKey()); else edit.putString(entry.getKey(), entry.getValue());
+                }
+                return edit.commit();
+            }
         };
     }
 

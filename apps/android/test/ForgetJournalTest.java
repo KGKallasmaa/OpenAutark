@@ -93,6 +93,41 @@ public final class ForgetJournalTest {
         companies.remove(first);
         check(companies.ports().equals(Collections.singletonList(Companies.FIRST_PORT + 1)), "a forgotten company's port is no longer live");
 
+        // B2: the pairing leaves the disk before the journal ends. A store like SharedPreferences: put = apply (in memory, on
+        // the disk later – lost when the process ends first), putNow = commit (on the disk, or false).
+        Prefs disk = new Prefs();
+        Companies paired = new Companies(disk, store(new HashMap<>()));
+        String keep = paired.add(new PhoneConnection.Paired("wss://relay", "seed1", "dev1", "tok1", pcs1));
+        String drop = paired.add(new PhoneConnection.Paired("wss://relay", "seed2", "dev2", "tok2", pcs2));
+        disk.flush();
+        paired.remove(drop);
+        disk.die();
+        check(new Companies(disk, store(new HashMap<>())).portOf(drop) > 0, "remove (apply) alone: a process ending right after brings the company back – why Forget does not use it");
+        Companies again2 = new Companies(disk, store(new HashMap<>()));
+        Map<String, String> owed = new HashMap<>();
+        ForgetJournal forget = new ForgetJournal(store(owed));
+        forget.begin(drop, b);
+        boolean saved = again2.removeNow(drop);
+        if (saved) forget.ended(drop, b, true, true);
+        disk.die();
+        Companies afterCrash = new Companies(disk, store(new HashMap<>()));
+        check(saved && afterCrash.portOf(drop) == -1 && afterCrash.portOf(keep) == Companies.FIRST_PORT, "removeNow: the forgotten company is off the disk before the journal ends, the other one stays");
+        check(forget.leftover() == null, "and then the journal ends");
+        check(again2.size() == 1, "one company left: the shared gate cookie stays (B1)");
+
+        // A commit that fails: the removal is in memory only, the journal stays open – the next start finishes the Forget.
+        disk.failing = true;
+        forget.begin(keep, a);
+        boolean written = afterCrash.removeNow(keep);
+        if (written) forget.ended(keep, a, true, true);
+        check(!written && afterCrash.size() == 0, "a failed commit says so; in memory the company is gone (no company left: the gate cookie goes)");
+        disk.die();
+        check(new Companies(disk, store(new HashMap<>())).portOf(keep) == Companies.FIRST_PORT && keep.equals(forget.leftover()) && a.equals(forget.leftoverOrigin()),
+                "after the process ends the company is still on the disk and the journal still names it: the next start forgets it again");
+        disk.failing = false;
+        Companies restart = new Companies(disk, store(new HashMap<>()));
+        check(restart.removeNow(forget.leftover()) && restart.size() == 0, "the next start's removeNow writes it");
+
         System.out.println("ForgetJournalTest: " + checks + " checks passed");
     }
 
@@ -103,6 +138,25 @@ public final class ForgetJournalTest {
             @Override public String get(String key) { return map.get(key); }
             @Override public void put(String key, String value) { if (value == null) map.remove(key); else map.put(key, value); }
         };
+    }
+
+    /** SharedPreferences as Forget meets it: apply writes memory now and the disk later; commit writes both (or fails). */
+    private static final class Prefs implements Companies.Store {
+        final Map<String, String> memory = new HashMap<>(), disk = new HashMap<>();
+        boolean failing;
+        @Override public String get(String key) { return memory.get(key); }
+        @Override public void put(String key, String value) { set(memory, key, value); }
+        @Override public boolean putNow(Map<String, String> values) {
+            for (Map.Entry<String, String> entry : values.entrySet()) set(memory, entry.getKey(), entry.getValue());
+            if (failing) return false;
+            disk.clear();
+            disk.putAll(memory);
+            return true;
+        }
+        void flush() { disk.clear(); disk.putAll(memory); }
+        /** The process ends: what only apply wrote is gone, the next process reads the disk. */
+        void die() { memory.clear(); memory.putAll(disk); }
+        private static void set(Map<String, String> map, String key, String value) { if (value == null) map.remove(key); else map.put(key, value); }
     }
 
     private static void check(boolean ok, String what) {

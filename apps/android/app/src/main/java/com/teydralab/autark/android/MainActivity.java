@@ -366,12 +366,13 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         teardown();
         leaveWeb();
         port.dispose();
-        companies.remove(company);
+        boolean saved = companies.removeNow(company); // B2: the pairing is off the disk before the journal ends
         PhoneWeb.forgetOrigin(web, gone, companies.size() == 0); // B1: the shared gate cookie only with the last company
         origin = null;
         pendingShare = null;
         forgetKept(this);
-        journal(this).ended(company, gone, revoked, wiped);
+        if (saved) journal(this).ended(company, gone, revoked, wiped);
+        else Log.w("Autark", "forget: the company list was not written; the next start finishes the Forget");
         forgetting = null;
         forgettingOrigin = null;
         reopen();
@@ -410,9 +411,10 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         forgetKept(app);
         SharedPreferences pairing = app.getSharedPreferences("pairing", android.content.Context.MODE_PRIVATE);
         Companies rows = list != null ? list : CompanyLink.companies(app, pairing);
-        rows.remove(company);
+        boolean saved = rows.removeNow(company); // B2: the pairing is off the disk before the journal ends
         PhoneWeb.forgetOriginStorage(gone, rows.size() == 0); // B1: another company's living page keeps the shared gate cookie
-        journal(app).ended(company, gone, revoked, wiped);
+        if (saved) journal(app).ended(company, gone, revoked, wiped);
+        else Log.w("Autark", "forget: the company list was not written; the next start finishes the Forget"); // the journal still names it
         if (company.equals(forgetting)) { forgetting = null; forgettingOrigin = null; }
         if (link == null) optional(() -> KeepAlive.stop(app));
         if (rows.size() == 0) pairing.edit().remove("gate").apply();

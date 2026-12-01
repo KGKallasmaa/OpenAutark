@@ -102,10 +102,11 @@ public final class ForgetWipeTest {
 
         String forget = between(main, "private void forgetCurrent(", "private void reopen()");
         check(forget.contains("PhoneWeb.forgetOrigin(web, gone, companies.size() == 0)") && forget.indexOf("leaveWeb()") < forget.indexOf("PhoneWeb.forgetOrigin("), "the origin's IndexedDB still goes natively, after the page left");
-        check(forget.contains("forgetKept(this)") && forget.contains("companies.remove(company)"), "what it kept and the pairing go");
-        check(forget.indexOf("companies.remove(") < forget.indexOf("PhoneWeb.forgetOrigin("), "B1: the gate cookie decision is taken on the list without the forgotten company");
-        check(forget.contains("journal(this).ended(company, gone, revoked, wiped)") && forget.indexOf("companies.remove(") < forget.indexOf("journal(this).ended("), "the journal ends after the pairing went");
-        check(forget.contains("forgetting = null;"), "the next Forget may run");
+        check(forget.contains("forgetKept(this)") && forget.contains("boolean saved = companies.removeNow(company);"), "what it kept and the pairing go");
+        check(!forget.contains("companies.remove(company)"), "B2: the pairing goes with removeNow (commit), never remove (apply) – a process ending between would bring the company back");
+        check(forget.indexOf("companies.removeNow(") < forget.indexOf("PhoneWeb.forgetOrigin("), "B1: the gate cookie decision is taken on the list without the forgotten company");
+        check(forget.contains("if (saved) journal(this).ended(company, gone, revoked, wiped);") && forget.indexOf("companies.removeNow(") < forget.indexOf("journal(this).ended("), "B2: the journal ends only once the removal is on the disk");
+        check(forget.contains("forgetting = null;"), "the next Forget may run (also when the list was not written: the journal finishes it at the next start)");
 
         String kept = between(main, "private static void forgetKept(", "private static void forgetNative(");
         check(kept.contains("UseService.forgetDraft()"), "the bubble's draft goes with the company");
@@ -114,9 +115,10 @@ public final class ForgetWipeTest {
 
         String detached = between(main, "private static void forgetNative(", "private void forgetNote()");
         check(detached.contains("company.equals(link.company)) { link.stop(app); link = null; }"), "without a screen: the company's link ends");
-        check(detached.contains("forgetKept(app)") && detached.contains("rows.remove(company)"), "without a screen: what it kept and its pairing go");
-        check(detached.contains("PhoneWeb.forgetOriginStorage(gone, rows.size() == 0)") && detached.indexOf("rows.remove(") < detached.indexOf("PhoneWeb.forgetOriginStorage("), "B1 without a screen: its IndexedDB goes, the shared gate cookie only when no company is left");
-        check(detached.contains("journal(app).ended(company, gone, revoked, wiped)"), "without a screen: the unproven page storage stays in the journal");
+        check(detached.contains("forgetKept(app)") && detached.contains("boolean saved = rows.removeNow(company);"), "without a screen: what it kept and its pairing go");
+        check(!detached.contains("rows.remove(company)"), "B2 without a screen: removeNow (commit), never remove (apply)");
+        check(detached.contains("PhoneWeb.forgetOriginStorage(gone, rows.size() == 0)") && detached.indexOf("rows.removeNow(") < detached.indexOf("PhoneWeb.forgetOriginStorage("), "B1 without a screen: its IndexedDB goes, the shared gate cookie only when no company is left");
+        check(detached.contains("if (saved) journal(app).ended(company, gone, revoked, wiped);") && detached.indexOf("rows.removeNow(") < detached.indexOf("journal(app).ended("), "B2 without a screen: the journal ends only once the removal is on the disk; the unproven page storage stays in it");
         check(detached.indexOf("rows.size() == 0) pairing.edit().remove(\"gate\")") > 0, "the gate itself goes with the last company – the same moment as its cookie");
         String storage = between(web, "static void forgetOriginStorage(", "}\n");
         check(storage.contains("WebStorage.getInstance().deleteOrigin(origin)"), "deleteOrigin needs no WebView");
