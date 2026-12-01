@@ -9,7 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clickPath, dragPath, flatSteps, MAX_PATH_STEPS, MAX_WHEEL_MS, MAX_WHEEL_NOTCHES, MAX_WHEEL_PULSES, movePath, pathTimeout, retime, wheelPath } from '../../../src/runtime/computer/motion.ts';
+import { clickPath, dragPath, flatSteps, MAX_PATH_STEPS, MAX_WHEEL_MS, MAX_WHEEL_NOTCHES, MAX_WHEEL_PAUSE_MS, MAX_WHEEL_PULSES, movePath, pathTimeout, retime, wheelPath } from '../../../src/runtime/computer/motion.ts';
 import { ComputerService } from '../../../src/runtime/computer/service.ts';
 import { computerTools } from '../../../src/runtime/computer/tools.ts';
 import { isPresenceRefusal } from '../../../src/runtime/computer/presence.ts';
@@ -106,6 +106,8 @@ test('human wheel: whole-notch impulses that sum to dy, on time, within the help
     assert.equal(pulses.reduce((sum, [, , n]) => sum + n!, 0), 12, 'the notches add up');
     assert.ok(pulses.every(([, dx, n], i) => dx === 0 && Number.isInteger(n) && Math.abs(n!) <= MAX_WHEEL_NOTCHES && (i === 0 || pulses[i - 1]![0]! <= pulses[i]![0]!)));
     assert.ok(pulses.at(-1)![0]! <= MAX_WHEEL_MS);
+    // Rounded times: a gap may exceed the cap by the rounding of its two ends.
+    assert.ok(pulses.every(([time], i) => time! - (i ? pulses[i - 1]![0]! : 0) <= MAX_WHEEL_PAUSE_MS + 1), 'no reading pause is replayed');
     assert.ok(planned.ms >= pulses.at(-1)![0]! + triples(planned.args.steps).at(-1)![2]!, 'the helper timeout covers the series');
     series.add(JSON.stringify(pulses));
   }

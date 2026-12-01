@@ -20,6 +20,8 @@ export const MAX_PATH_STEPS = 600;
 export const MAX_WHEEL_PULSES = 200;
 export const MAX_WHEEL_NOTCHES = 50;
 export const MAX_WHEEL_MS = 30_000;
+/** The longest pause in a human wheel series at pace 1, the lead included: the recorded hand also stops to read, an agent's turn need not. */
+export const MAX_WHEEL_PAUSE_MS = 150;
 /** One native notch in the recorded model's units (CSS px): the model quantizes to it, so every impulse is whole notches. */
 const NATIVE_NOTCH_PX = 100;
 /** A beat between arriving and pressing even for a glide (apps take the hover first; the old jump click waited 30 ms). */
@@ -102,7 +104,8 @@ export function clickPath(from: Point | undefined, to: Point, style: MotionStyle
  * Move, then turn the wheel (dy > 0 down, dx > 0 right; one step = one notch). In the style 'human'
  * a vertical turn becomes a recorded-style impulse series (shared/model/scroll-human.ts) of whole
  * notches that sums to dy; its first impulse follows the arrival after the model's reaction time
- * minus the approach already travelled. Horizontal turns and every other style stay one request.
+ * minus the approach already travelled; no pause is longer than MAX_WHEEL_PAUSE_MS × pace. Horizontal
+ * turns and every other style stay one request.
  */
 export function wheelPath(from: Point | undefined, to: Point, style: MotionStyle, dx: number, dy: number, pace?: number): PlannedPath {
   const path = approach(from, to, style, undefined, pace);
@@ -120,13 +123,17 @@ function wheelPulses(dy: number, approachMs: number, to: Point, from: Point | un
   if (!Number.isFinite(dy) || notches === 0 || Math.abs(notches) > 5000) return undefined;
   const steps = planWheel(notches * NATIVE_NOTCH_PX, { pace: paceOf(pace), seed: seedOf(from, to), notchPx: NATIVE_NOTCH_PX });
   if (!steps.length) return undefined;
-  const lead = Math.max(0, steps[0]!.t - approachMs);
+  const pause = MAX_WHEEL_PAUSE_MS * paceOf(pace);
   const out: number[] = [];
+  let at = Math.min(pause, Math.max(0, steps[0]!.t - approachMs));
+  let previous = steps[0]!.t;
   let last = 0;
   for (const step of steps) {
     const n = Math.round(step.dy / NATIVE_NOTCH_PX);
     if (!n) continue;
-    last = Math.max(last, Math.round(lead + step.t - steps[0]!.t));
+    at += Math.min(pause, Math.max(0, step.t - previous));
+    previous = step.t;
+    last = Math.max(last, Math.round(at));
     for (let left = Math.abs(n); left > 0; left -= MAX_WHEEL_NOTCHES) out.push(last, 0, Math.sign(n) * Math.min(left, MAX_WHEEL_NOTCHES));
   }
   if (!out.length || out.length / 3 > MAX_WHEEL_PULSES || (out.at(-3) ?? 0) > MAX_WHEEL_MS) return undefined;
