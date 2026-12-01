@@ -41,8 +41,10 @@ def require(condition, reason):
 
 
 def _openssl(binary, *args):
+    # OpenSSL gets none of the caller's secrets, and no OPENSSL_* or SSL_CERT_* setting that could widen what it trusts.
+    env = {name: os.environ[name] for name in ('PATH', 'HOME', 'TMPDIR', 'SYSTEMROOT') if name in os.environ}
     try:
-        return subprocess.run([binary, *args], capture_output=True, timeout=60, check=False)
+        return subprocess.run([binary, *args], capture_output=True, timeout=60, check=False, env=env)
     except (OSError, subprocess.TimeoutExpired):
         raise ValueError('OpenSSL could not be run') from None
 

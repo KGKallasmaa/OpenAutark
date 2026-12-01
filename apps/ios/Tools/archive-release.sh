@@ -17,8 +17,14 @@ MODE=${1:?unsigned|manual}; ARCHIVE=${2:?archive path}; DD=${3:?derived data pat
 LOG_DIR=$(dirname "$ARCHIVE")
 common=(-project Autark.xcodeproj -scheme Autark -configuration Release -destination 'generic/platform=iOS'
         -derivedDataPath "$DD" CURRENT_PROJECT_VERSION="$BUILD" MARKETING_VERSION="$VERSION")
-if ! command -v xcbeautify >/dev/null 2>&1; then brew install xcbeautify >/dev/null 2>&1 || true; fi
-pretty() { if command -v xcbeautify >/dev/null 2>&1; then xcbeautify --renderer github-actions; else cat; fi; }
+if [ "$MODE" = manual ]; then
+  # The signing keychain is open: no third-party tool beside xcodebuild. Shown are errors, warnings and the result; the
+  # whole log stays in $LOG_DIR.
+  pretty() { grep -E '(^|: )(error|warning): |^\*\* ' || true; }
+else
+  if ! command -v xcbeautify >/dev/null 2>&1; then brew install xcbeautify >/dev/null 2>&1 || true; fi
+  pretty() { if command -v xcbeautify >/dev/null 2>&1; then xcbeautify --renderer github-actions; else cat; fi; }
+fi
 rm -rf "$ARCHIVE"
 case "$MODE" in
   unsigned)

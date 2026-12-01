@@ -87,9 +87,10 @@ existing build. The macOS minutes count tenfold in a private repository (budget 
    and team, each profile's CMS signature against the pinned **Apple Root CA** with Apple's profile signer, then team, bundle ID,
    certificate, App Group, Push `production`, App Store type, expiry); then read-only the app record and the next build number
    (`Tools/asc_preflight.py`). Anything wrong ends the run before a macOS minute.
-2. **macOS:** the offline check again, before anything is built; npm and Homebrew run while no secret is in the environment or on
-   disk; `Tools/testflight_signing.py install` makes a temporary keychain, imports the identity, requires that macOS accepts it
-   for code signing, installs the three profiles and writes `ExportOptions.plist` (`app-store-connect`, manual, profile names).
+2. **macOS:** the offline check again, before anything is built; npm and the Homebrew installs run before any signing material
+   is on the runner; `Tools/testflight_signing.py install` makes a temporary keychain, imports the identity, requires that macOS
+   accepts it for code signing, installs the three profiles and writes `ExportOptions.plist` (`app-store-connect`, manual,
+   profile names).
 3. Archive, verify, export; **then keychain and profiles are removed** (also after any failure); only then the upload key is
    written, `altool` uploads, and the key is deleted. Only altool's success message counts as success.
 4. No artifact is uploaded. The run summary shows bundle IDs, versions, signing authority, entitlements and the TestFlight link.

@@ -144,7 +144,7 @@ jobs:
           major=$(xcodebuild -version | awk 'NR==1 {split($2, v, "."); print v[1]}')
           if [ "${major:-0}" -lt 26 ]; then echo "::error::Xcode $major is selected; uploads need Xcode 26 or later"; exit 1; fi
 
-      # Third-party code (npm, Homebrew) runs while no secret is in the environment or on disk.
+      # npm and the Homebrew installs run before any signing material or key is on the runner.
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -156,7 +156,7 @@ jobs:
 
       - name: Install XcodeGen and generate the project
         run: |
-          brew install xcodegen xcbeautify
+          brew install xcodegen
           xcodegen --version
           xcodegen generate
 
