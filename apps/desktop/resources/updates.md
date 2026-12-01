@@ -35,6 +35,12 @@ A native provider may bill extra usage even on the first call if the quota readi
 progress may cross onto extra usage before Autark receives new quota data. This switch cannot guarantee a spending cap; set spending or overage limits with the provider.
 To avoid all paid extra usage, turn off Usage credits at claude.ai → Settings → Usage (web only). For ChatGPT/Codex, turn off auto-reload and buy no credits in Settings → Usage (Usage & Billing in Codex); existing credits are used automatically after the plan allowance. Business/Enterprise admins can set the overage limit to 0 in Admin Console → Billing.
 
+Session rebuild checks no longer look up every hidden tool call one at a time; a trim that cannot pay does not assemble
+the notice. The optional warm trim reads a long ledger on a separate read-only connection, so it no longer holds up
+the runtime at a turn's start; any write meanwhile drops that read and the trim waits for a later turn (`runtime.log`:
+"ledger trim deferred"). Cold turns after an hour's rest, a window overflow and an engine switch still read
+synchronously. No schema change, nothing to repair.
+
 ## 0.3.26
 
 Pointer: the pointer now moves like a hand by default, on paths derived from recorded hand movement, with drags held

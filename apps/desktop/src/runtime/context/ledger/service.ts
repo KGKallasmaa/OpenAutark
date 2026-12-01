@@ -21,8 +21,9 @@
 // Never: posts, routes or rebuilds sessions itself; treats ledger text as instructions; lets a capture
 // failure reach the journal or the turn.
 
+import { legacyNativeShell } from '../../engines/rebuild-text.ts';
 import type { ContextLedger, LedgerRun, RebuildNeed, RuntimeServices } from '../../contracts.ts';
-import '../../contracts/ledger.ts';
+import type { TrimReplay } from '../../contracts/ledger.ts';
 import {
   estimateTokens, ledgerTitle, liveTokens, PIN_TURNS, type LedgerItem, type LedgerKind, type LedgerMark, type LedgerView, type LedgerViewItem, type NewLedgerItem,
 } from '../../../shared/model/context-ledger.ts';
@@ -30,10 +31,11 @@ import type { Message } from '../../../shared/model/chat.ts';
 import { renderContext } from '../delta.ts';
 import { redactText, renderMessages } from '../render.ts';
 import { LedgerCapture } from './capture.ts';
-import { callArgsOf, originalOf, withheldTool } from './originals.ts';
+import { callArgsOf, journalFromRows, originalOf, readJournal, withheldTool, type JournalRows } from './originals.ts';
 import { forgetChat, prune, pruneAll, type RetentionDeps } from './retention.ts';
 import { forgetInLedger, type LedgerForget } from './forget.ts';
-import { LedgerStore, toItem, type LedgerRow } from './store.ts';
+import { LedgerStore, toItem, type LedgerRow, type ReplayChange } from './store.ts';
+import { readTrimRows, trimFence } from './trim-reader.ts';
 import { goneWithScript, viewItem, type ViewDeps } from './view.ts';
 import { FOLD_REASON, foldHides } from './window.ts';
 
@@ -62,6 +64,13 @@ export interface LedgerOptions {
 }
 
 export class ContextLedgerService implements ContextLedger {
+  private readonly trimDeferrals = new Map<string, number>();
+
+  private deferTrim(agentId: string, reason: string): void {
+    const consecutive = (this.trimDeferrals.get(agentId) ?? 0) + 1;
+    this.trimDeferrals.set(agentId, consecutive);
+    this.s.log.info('ledger trim deferred', { agentId, reason, consecutive });
+  }
   private readonly options: LedgerOptions;
   private storeCache: LedgerStore | undefined;
   private captureCache: LedgerCapture | undefined;
@@ -132,6 +141,22 @@ export class ContextLedgerService implements ContextLedger {
     return this.store.rows(agentId, conversationId, opts.since, opts.kinds).map((row) => this.item(row, turns));
   }
 
+  /** A notice never reads titles or condensed text. Check provenance only where it can make a hidden row unrestorable. */
+  noticeMarks(agentId: string, conversationId: string): Array<Pick<LedgerItem, 'itemId' | 'state'>> {
+    const rows = this.store.noticeRows(agentId, conversationId);
+    const needsCheck = rows.filter((row) => row.state === 'hidden'
+      && (row.kind === 'tool' || row.kind === 'skill' || row.kind === 'file')
+      && (!row.result_name || legacyNativeShell({ name: row.result_name }, row.origin_engine ?? undefined)));
+    const db = this.s.db;
+    const journal = readJournal(db, needsCheck);
+    const omitted = new Set(needsCheck.filter((row) => withheldTool({ db, journal }, row)).map((row) => row.item_id));
+    return rows.filter((row) => !omitted.has(row.item_id)).map((row) => ({ itemId: row.item_id, state: row.state }));
+  }
+
+  pinnedIds(agentId: string, conversationId: string, since: number): string[] {
+    return this.store.pinnedIds(agentId, conversationId, since, this.turns(agentId, conversationId));
+  }
+
   mark(agentId: string, conversationId: string, marks: LedgerMark[]): void {
     if (!marks.length) return;
     const now = this.s.clock.now();
@@ -164,7 +189,11 @@ export class ContextLedgerService implements ContextLedger {
   }
 
   /** The thread's chat lines in order: the others' lines and the agent's own words it posted in a chat (they share one reach). */
-  lines(agentId: string, conversationId: string): LedgerItem[] {
+  lines(agentId: string, conversationId: string, options?: { visibleOnly?: boolean }): LedgerItem[] {
+    if (options?.visibleOnly) {
+      const turns = this.turns(agentId, conversationId);
+      return this.store.visibleLineRows(agentId, conversationId).map((row) => this.item(row, turns));
+    }
     const posted = this.store.postedItems(agentId, conversationId);
     const turns = this.turns(agentId, conversationId);
     return this.store.rows(agentId, conversationId, undefined, ['message', 'assistant'])
@@ -214,9 +243,43 @@ export class ContextLedgerService implements ContextLedger {
   }
 
   view(agentId: string, conversationId: string): LedgerView {
+    return this.renderView(agentId, conversationId, this.store.viewRows(agentId, conversationId));
+  }
+
+  /** Undefined: an in-memory/non-file DB uses the synchronous implementation. Null: retry on another warm turn. */
+  prepareTrim(agentId: string, conversationId: string): Promise<TrimReplay | null> | undefined {
+    const db = this.s.db;
+    const path = db.raw.location();
+    if (!path) return undefined;
+    const current = trimFence(db);
+    return readTrimRows(db, path, agentId, conversationId).then((rows) => {
+      if (!rows) { this.deferTrim(agentId, 'reader_busy'); return null; }
+      if (!current()) { this.deferTrim(agentId, 'fence_changed'); return null; }
+      let reported = false;
+      const checked = () => {
+        const valid = current();
+        if (!valid && !reported) { reported = true; this.deferTrim(agentId, 'fence_changed'); }
+        return valid;
+      };
+      const turns = this.turns(agentId, conversationId);
+      return {
+        current: checked,
+        accept: () => { if (!checked()) return false; this.trimDeferrals.delete(agentId); return true; },
+        need: this.rebuildNeed(rows.changed),
+        view: this.renderView(agentId, conversationId, rows.view, rows.journal),
+        lines: rows.lines.map((row) => this.item(row, turns)),
+      };
+    }).catch((error: unknown) => {
+      this.deferTrim(agentId, 'reader_error');
+      throw error;
+    });
+  }
+
+  private renderView(agentId: string, conversationId: string, rows: LedgerRow[], journal?: JournalRows): LedgerView {
     const deps = this.viewDeps();
     const out: LedgerViewItem[] = [];
-    const rows = this.store.rows(agentId, conversationId);
+    deps.journal = journal ? journalFromRows(journal) : readJournal(deps.db, rows.filter((row) =>
+      row.state !== 'hidden' || (row.kind === 'tool' && !Number(row.nested))));
     const gone = goneWithScript(deps, rows);
     for (const row of rows) {
       if (gone.has(row.item_id)) continue;
@@ -238,7 +301,10 @@ export class ContextLedgerService implements ContextLedger {
   needsRebuild(agentId: string, conversationId: string, from = 0): RebuildNeed | undefined {
     // B-049 F9: a nested row (a call inside a code-mode script) is never in the native session – its mark changes nothing there.
     // B-080: nor does a row before the part the session holds (window.ts): its mark waited there for good (628 refused rebuilds, live 05.–08.11.).
-    const changed = this.store.changed(agentId, conversationId).filter((row) => !Number(row.nested) && Number(row.order) >= from);
+    return this.rebuildNeed(this.store.changed(agentId, conversationId, from));
+  }
+
+  private rebuildNeed(changed: readonly ReplayChange[]): RebuildNeed | undefined {
     if (!changed.length) return undefined;
     const count = { condensed: 0, hidden: 0, restored: 0 };
     let saves = 0;

@@ -33,11 +33,27 @@ export interface RebuildNeed {
   saves: number;
 }
 
+export interface TrimReplay {
+  view: LedgerView;
+  lines: LedgerItem[];
+  need?: RebuildNeed;
+  /** Check again before using this view if the caller has yielded to other runtime work. */
+  current(): boolean;
+  /** Accept a still-current snapshot when the trim completes or first uses it. */
+  accept(): boolean;
+}
+
 export interface ContextLedger {
+  /** Warm trim: use a fenced asynchronous snapshot when supported. Null defers the optional trim. */
+  prepareTrim?(agentId: string, conversationId: string): Promise<TrimReplay | null> | undefined;
   /** Capture: a new item, or – same ref, or an m item's seq again – the existing row (title, tokens and bytes refreshed). */
   record(agentId: string, conversationId: string, item: NewLedgerItem): LedgerItem;
   /** In order; `since`: items whose order is ≥ since (inclusive); `kinds`: only these. */
   items(agentId: string, conversationId: string, opts?: { since?: number; kinds?: LedgerKind[] }): LedgerItem[];
+  /** Mark ids named in the rebuild notice, newest first; hidden, unrestorable originals are not named. */
+  noticeMarks?(agentId: string, conversationId: string): Array<Pick<LedgerItem, 'itemId' | 'state'>>;
+  /** Active pins at or after the given order; no need to read the originals. */
+  pinnedIds?(agentId: string, conversationId: string, since: number): string[];
   /** Unknown ids are skipped; the subconscious never marks a pinned item; 'restore' pins for PIN_TURNS turns, or for good with keep (KEEP_PIN, within KEEP_TOKENS per agent and chat); keep: false ends a pin for good; a plain restore never shortens a longer pin. */
   mark(agentId: string, conversationId: string, marks: LedgerMark[]): void;
   /**
@@ -51,7 +67,7 @@ export interface ContextLedger {
    * Addition (KI-Runde 17.11.2026): the thread's chat lines in order – the others' lines and the agent's own words it posted in
    * a chat; they share one reach (context/ledger/window.ts oldChatLines).
    */
-  lines?(agentId: string, conversationId: string): LedgerItem[];
+  lines?(agentId: string, conversationId: string, options?: { visibleOnly?: boolean }): LedgerItem[];
   /** The full original (undefined: no such item). `pruned`: the original is gone – `text` is what is left (condensed text or title). */
   original(agentId: string, conversationId: string, itemId: string): { text: string; pruned: boolean; args?: string; withheld?: 'blocked' | 'unverified' } | undefined;
   /** Items in order with the marks applied – what the next native rebuild contains (hidden items left out). */
