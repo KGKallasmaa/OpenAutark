@@ -56,9 +56,12 @@ create only what is missing.
    ([App Store Connect API](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api))
 8. **Check and store the nine secrets in the environment `ios-release`** with `Tools/set_repo_secrets.py`: it runs the same
    offline check as the workflow and writes only with `--apply`. With `--apply` it first creates or updates the GitHub
-   environment `ios-release` so that only the branch `main` may use it (no reviewer – the workflow starts by hand anyway), and
-   refuses if the environment allows any other branch; then it writes the secrets there, not as repository secrets, so a
-   workflow on another branch never sees them. Both jobs of `testflight.yml` name `environment: ios-release`. Needs
+   environment `ios-release` with the same protection as `android-release`: only the branch `main` may use it, every run waits
+   for the required reviewer `teydra`, and admins cannot bypass that. It reads the environment back and refuses if it allows any
+   other branch, has another reviewer set or lets admins bypass; only then does it write the secrets there, not as repository
+   secrets, so a workflow on another branch never sees them. Both jobs of `testflight.yml` name `environment: ios-release`.
+   **Approving a run:** Juri or Felix clicks "Review deployments" → approve in the run, through the teydra login in the
+   browser – never Stanislaus. Needs
    `cryptography`, OpenSSL 3 and for writing `pynacl` plus a GitHub token that may administer the repository's environments and
    write their secrets. On Windows run it in WSL (or point `OPENSSL_BIN` at an OpenSSL 3).
 
@@ -76,7 +79,7 @@ create only what is missing.
    | `IOS_DISTRIBUTION_P12_BASE64`, `IOS_DISTRIBUTION_P12_PASSWORD` | step 5 |
    | `IOS_APP_PROFILE_BASE64`, `IOS_WIDGET_PROFILE_BASE64`, `IOS_SHARE_PROFILE_BASE64` | step 6 |
 
-   Private keys live only in the secrets catalog and in Actions secrets – never in the repository, a chat, a log or an artifact.
+   Private keys live only in the secrets catalog and in the secrets of the environment `ios-release` – never in the repository, a chat, a log or an artifact.
 
 **Later:** a profile lasts about a year, the certificate too. The check names the input that is expired or does not fit; repeat the
 step for exactly that one and run the helper again.

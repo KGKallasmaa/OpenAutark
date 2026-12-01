@@ -5,8 +5,10 @@ goes through a clipboard or a shell history and none is printed. It never talks 
 
 The secrets live in the environment, not in the repository: an environment whose deployment branches are limited to main
 gives them to workflow runs on main only, while repository secrets reach a workflow on any branch someone with write access
-pushes. With --apply the helper first makes sure the environment exists with exactly that branch rule (main only, no
-reviewer – the workflow starts by hand anyway), then writes the secrets.
+pushes. With --apply the helper first makes sure the environment exists with exactly the protection of android-release:
+deployments from main only, the required reviewer teydra (so every run that gets the Apple key waits for one click), and
+no admin bypass. Only when GitHub reports exactly that does it write the secrets. The click is made by Juri or Felix
+through the teydra login in the browser, never by Stanislaus.
 
 Needs `cryptography` and OpenSSL 3 ($OPENSSL_BIN, else openssl); for --apply also `pynacl` and a token that may administer
 environments and write their secrets ($GITHUB_TOKEN, else `git credential fill` for github.com; fine-grained: Administration
@@ -14,7 +16,8 @@ and Secrets, both write).
 
 usage:  APPLE_TEAM_ID=... ASC_KEY_ID=... ASC_ISSUER_ID=... python3 set_repo_secrets.py --p8 AuthKey_XXXX.p8 \\
             --p12 distribution.p12 --app-profile app.mobileprovision --widget-profile widgets.mobileprovision \\
-            --share-profile share.mobileprovision [--apply] [--repo teydra/OpenAutark] [--environment ios-release]
+            --share-profile share.mobileprovision [--apply] [--repo teydra/OpenAutark] [--environment ios-release] \\
+            [--reviewer teydra]
         The password of the .p12 comes from $IOS_DISTRIBUTION_P12_PASSWORD, else it is asked for without echo.
         python3 set_repo_secrets.py --selftest      (encrypts and decrypts with a throw-away key, touches nothing)
 """
@@ -67,10 +70,18 @@ def call(method: str, url: str, tok: str, body: dict | None = None) -> dict:
         return json.loads(raw) if raw else {}
 
 
-def ensure_environment(repo: str, environment: str, tok: str) -> None:
-    """The environment exists and only the branch main may deploy to it (custom branch policy "main")."""
+def ensure_environment(repo: str, environment: str, tok: str, reviewer: str = "teydra") -> None:
+    """The environment exists, only the branch main may deploy to it (custom branch policy "main"), and every run waits for
+    the required reviewer, with no admin bypass – the same protection as android-release."""
     env_url = f"https://api.github.com/repos/{repo}/environments/{environment}"
-    call("PUT", env_url, tok, {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}})
+    reviewer_id = call("GET", f"https://api.github.com/users/{reviewer}", tok)["id"]
+    call("PUT", env_url, tok, {
+        "reviewers": [{"type": "User", "id": reviewer_id}],
+        # The reviewer is also the account that starts the run by hand, so approving one's own run must stay possible.
+        "prevent_self_review": False,
+        "can_admins_bypass": False,
+        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+    })
     policies = call("GET", env_url + "/deployment-branch-policies", tok).get("branch_policies", [])
     names = {(p.get("name"), p.get("type", "branch")) for p in policies}
     if ("main", "branch") not in names:
@@ -78,7 +89,18 @@ def ensure_environment(repo: str, environment: str, tok: str) -> None:
     extra = sorted(name for name, _ in names if name != "main")
     if extra:
         raise SystemExit(f"not written: environment {environment} also allows {', '.join(extra)} – remove that first")
-    print(f"environment {environment}: deployments from main only")
+    state = call("GET", env_url, tok)
+    reviewers = {(r.get("type"), (r.get("reviewer") or {}).get("id"))
+                 for rule in state.get("protection_rules", []) if rule.get("type") == "required_reviewers"
+                 for r in rule.get("reviewers", [])}
+    if reviewers != {("User", reviewer_id)}:
+        raise SystemExit(f"not written: environment {environment} does not require exactly {reviewer} as reviewer")
+    if state.get("can_admins_bypass") is not False:
+        # can_admins_bypass is not part of the documented PUT body, so a new environment may keep GitHub's default (true).
+        raise SystemExit(f"not written: admins can still bypass the protection of environment {environment} – untick "
+                         f"'Allow administrators to bypass configured protection rules' in Settings → Environments → "
+                         f"{environment}, then run again")
+    print(f"environment {environment}: deployments from main only, each run waits for {reviewer}, no admin bypass")
 
 
 def selftest() -> int:
@@ -103,6 +125,7 @@ def main(argv: list[str], validate=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repo", default="teydra/OpenAutark")
     parser.add_argument("--environment", default="ios-release")
+    parser.add_argument("--reviewer", default="teydra", help="GitHub user who must approve each run")
     for option in FILES:
         parser.add_argument("--" + option.replace("_", "-"))
     parser.add_argument("--apply", action="store_true", help="write the secrets (without it: check only)")
@@ -124,7 +147,7 @@ def main(argv: list[str], validate=None) -> int:
         print(f"nothing written (add --apply to set the secrets of the environment {args.environment})")
         return 0
     tok = token()
-    ensure_environment(args.repo, args.environment, tok)
+    ensure_environment(args.repo, args.environment, tok, args.reviewer)
     base = f"https://api.github.com/repos/{args.repo}/environments/{args.environment}/secrets"
     key = call("GET", base + "/public-key", tok)
     for name, value in values.items():
