@@ -4,7 +4,8 @@
 // that stop at the first failure, debugs with console, network and eval, and waits on page events. Its mouse moves along
 // the shared motion model and travels here like a hand unless the call passes glide or instant (21.11.2026), so the
 // person sees where it goes – and its named cursor (shared/model/agent-cursor.ts, leaning) is drawn in the page.
-// The person goes first: a step within 2 s of their input in that tab is refused (personActive); a page showing a human check says so (humanCheck). A tab an agent opens
+// The person goes first: a step within 2 s of their input in that tab is refused (personActive); a page showing a human check says so (humanCheck).
+// 01.12.2026 (B1): an act starts no step after SIDE_ACT_BUDGET_MS and answers with the steps done (timeUp). A tab an agent opens
 // carries the agent and its chat; without newTab it is the agent's preview tab there until the person's click or key in
 // it keeps it (sideKeep). The person's pointer and every agent move go to the runtime's pointer hub
 // (deps.pointer: host bridge message 'pointer', surface side:<tabId>). A call without a tab means its space's tab
@@ -19,7 +20,7 @@ import { GLOBAL_SPACE, browserUrl } from '../../shared/api/workspace-browser.ts'
 import { cursorColor, tilted } from '../../shared/model/agent-cursor.ts';
 import { DEFAULT_MOTION, thinSteps, type MotionStep } from '../../shared/model/pointer-motion.ts';
 import { POINTER_PATH_MAX, surfaceKey, type PointerAction } from '../../shared/model/pointers.ts';
-import type { SideBrowserCall, SideBrowserResult, SideWeb } from '../../shared/model/side-browser.ts';
+import { SIDE_ACT_BUDGET_MS, type SideBrowserCall, type SideBrowserResult, type SideWeb } from '../../shared/model/side-browser.ts';
 import { siteOfUrl } from '../../shared/model/security-settings.ts';
 import type { PageOpener } from '../../shared/api/workspace-browser.ts';
 import { SideError, type ContentsLike } from './cdp.ts';
@@ -39,6 +40,11 @@ const BUSY = 'The person is using this tab right now – wait a moment, then try
 /** 25.11.2026: the calls that move or change a tab – Secure mode's guard goes on with them (guard.ts). */
 const DRIVES: ReadonlySet<SideBrowserCall['action']> = new Set(['open', 'act', 'eval']);
 const NO_BROWSER = 'The side browser is not available right now.';
+/** 'step 3' or 'steps 3–20'. */
+const stepsText = (from: number, to: number): string => (from === to ? `step ${from}` : `steps ${from}–${to}`);
+/** B1: an act that stopped itself before step `done + 1` – what ran, what did not start and what to send again. */
+const timeUpText = (done: number, total: number): string =>
+  `The time for one call was up, so ${stepsText(done + 1, total)} did not start – ${stepsText(1, done)} ran; send only ${stepsText(done + 1, total)} again.`;
 
 export class SideDriver {
   private readonly deps: SideDriverDeps;
@@ -324,15 +330,19 @@ export class SideDriver {
     const style = call.motion ?? DEFAULT_MOTION; // like everywhere: a hand unless the call passes glide or instant
     const group = newStepGroup(); // this act's own object group, so a parallel act's release never frees these nodes
     const ctx: StepContext = {
-      tab, agentId: agent.id, style, group, now: () => this.now(), sleep: (ms) => this.sleep(ms),
+      tab, agentId: agent.id, style, ...(call.pace !== undefined ? { pace: call.pace } : {}), group, now: () => this.now(), sleep: (ms) => this.sleep(ms),
       moved: (path, action, ref) => this.agentMoved(tab, agent, path, action, ref),
     };
     const steps = call.steps!;
     let done = 0;
     let failure: SideError | undefined;
+    let timeUp = false;
+    const started = this.now();
     try {
       await tab.holdPicking(true); // B-081: my clicks and keys reach the page, never the person's Pin picker there
       for (const step of steps) {
+        // 01.12.2026 (B1): no new step after the act's budget, so the runtime's wait (SIDE_CALL_MAX_MS) never ends while steps go on
+        if (done > 0 && this.now() - started >= SIDE_ACT_BUDGET_MS) { timeUp = true; break; }
         if (tab.personActive(PERSON_PRIORITY_MS)) { failure = new SideError(BUSY, { personActive: true }); break; }
         try { await runStep(ctx, step); } catch (error) {
           failure = error instanceof SideError ? error : new SideError(`Step ${done + 1} (${step.action}) failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`);
@@ -343,7 +353,10 @@ export class SideDriver {
       }
     } finally { release(tab, group); void tab.holdPicking(false); }
     if (failure && done > 0 && !/^Step \d/.test(failure.message)) failure = new SideError(`Step ${done + 1} (${steps[done]!.action}): ${failure.message}`, failure);
-    const result: SideBrowserResult = { ok: !failure, ...this.where(tab), done, ...(failure ? { error: failure.message } : {}), ...(failure?.personActive ? { personActive: true } : {}) };
+    const result: SideBrowserResult = {
+      ok: !failure && !timeUp, ...this.where(tab), done, ...(failure ? { error: failure.message } : {}), ...(failure?.personActive ? { personActive: true } : {}),
+      ...(timeUp ? { error: timeUpText(done, steps.length), timeUp: true } : {}),
+    };
     // A page dialog blocks the page: it is the change (the page itself cannot be read until it is answered).
     if (tab.dialog) { result.changes = `Dialog: ${tab.dialog.type} ${JSON.stringify(tab.dialog.message)} – press Enter to accept or Escape to dismiss it.`; return result; }
     if (done === 0) return result;

@@ -152,7 +152,7 @@ test('an older single settings stamp counts for every section; then a change sta
   edit(a, { voice: { realtime: 'auto' } });
   assert.ok(a.stamps.get('settings/voice')!.at > 5000, 'the changed section is stamped now');
   assert.equal(a.stamps.get('settings/profile')?.at, 5000, 'the others keep theirs');
-  assert.deepEqual(Object.keys(a.sync.current().sections).sort(), ['profile', 'profile.notes', 'routing', 'voice', 'voice.localTtsSteps'], 'the link-up sends every section (and the units profile.notes, voice.localTtsSteps)');
+  assert.deepEqual(Object.keys(a.sync.current().sections).sort(), ['pointer.pace', 'profile', 'profile.notes', 'routing', 'voice', 'voice.localTtsSteps'], 'the link-up sends every section (and the units pointer.pace, profile.notes, voice.localTtsSteps)');
   off();
 });
 
@@ -180,7 +180,7 @@ test('B-078 with a 0.3.x PC: profile.notes travels as its own unit – the profi
   assert.deepEqual(copy.sections.profile.value, { name: 'Alex' });
   assert.equal(copy.sections.profile.h, hashOf({ name: 'Alex' }), 'the older PC sees no change of its own');
   assert.equal(copy.sections['profile.notes']!.value, 'German at work, du');
-  assert.deepEqual(Object.keys(copy.sections).sort(), ['library', 'profile', 'profile.notes', 'routing'], '0.3.x skips library and the units (no settings sections there)');
+  assert.deepEqual(Object.keys(copy.sections).sort(), ['library', 'pointer.pace', 'profile', 'profile.notes', 'routing'], '0.3.x skips library and the units (no settings sections there)');
   // The older PC's message: its profile without notes, stamped later – the name follows, the notes stay.
   const old: SettingsMessage = { sections: { profile: { at: 9_000_000, h: hashOf({ name: 'Stan' }), value: { name: 'Stan' } } } };
   a.sync.receive(old, 'dev_old', false);
@@ -273,6 +273,28 @@ test('22.11.2026: a kept unit this PC knows now (a later version) moves into set
   assert.deepEqual(new KvRepo(a.s.db).list('sync.settings'), [], 'no longer kept');
   assert.deepEqual(a.stamps.get('settings/profile.notes'), { at: 7_000, h: hashOf('du') }, 'the same stamp: no change of its own');
   off();
+});
+
+test('the pointer speed follows to the other PC, and "Default" (the section gone again) clears it there too', () => {
+  const [a, b] = makePcs({ profile: { name: 'Alex' } }, { profile: { name: 'Alex' } });
+  const offs = [a.sync.attach(), b.sync.attach()];
+  const paceOn = (pc: typeof a) => pc.store.current.pointer?.pace ?? undefined;
+  edit(a, { pointer: { pace: 0.5 } });
+  assert.equal(paceOn(b), 0.5);
+  delete a.store.current.pointer; // the store drops an optional section once nothing in it is set (settings/read.ts)
+  a.s.bus.emit('settings.updated', a.store.current);
+  assert.equal(paceOn(b), undefined, 'cleared there');
+  assert.equal(paceOn(a), undefined, 'and the old speed does not come back');
+  for (const off of offs) off();
+});
+
+test('a joining PC keeps a pointer speed only it had', () => {
+  const [a, b] = makePcs({ profile: { name: 'Alex' } }, { profile: { name: 'Alex' }, pointer: { pace: 0.7 } });
+  const offs = [a.sync.attach(), b.sync.attach()];
+  b.sync.receive(a.sync.current(), a.id, true);
+  assert.equal(b.store.current.pointer?.pace, 0.7, 'the joiner keeps it');
+  assert.equal(a.store.current.pointer?.pace, 0.7, 'and it travels back');
+  for (const off of offs) off();
 });
 
 /**

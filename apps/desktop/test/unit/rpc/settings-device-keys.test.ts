@@ -62,6 +62,8 @@ test('B-084: a secure settings device (my phone app) may write routing, voice an
   assert.equal(other.error?.code, 'forbidden', 'unlisted sections stay the PC’s');
   assert.equal((await phone.call<Settings>('settings.update', { preferences: { openAtLogin: true } })).preferences.openAtLogin, true, 'the secure phone sets the PC login item');
   assert.equal((await lan.request('settings.update', { preferences: { openAtLogin: false } })).error?.code, 'forbidden', 'plain LAN does not');
+  assert.equal((await phone.call<Settings>('settings.update', { pointer: { pace: 0.5 } })).pointer?.pace, 0.5, 'the secure phone sets the pointer speed (Settings › General)');
+  assert.equal((await lan.request('settings.update', { pointer: { pace: 2 } })).error?.code, 'forbidden', 'plain LAN does not set the pointer speed');
 });
 
 test('mobile owner settings: secure settings device edits profile/day, other callers do not acquire owner authority', async (t) => {
