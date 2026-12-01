@@ -19,6 +19,10 @@ final class TodoPlace {
     /** The value moved into 0 … room − size (0 when it does not fit at all). */
     static int clamp(int value, int size, int room) { return Math.max(0, Math.min(value, room - size)); }
 
+    /** task_244tjyzf: the open panel's top at `y`, but not above `floor` (the AI's bubble ends there; 0: none) while it fits
+     *  below it; whole on the screen first. */
+    static int below(int y, int size, int floor, int room) { return clamp(Math.max(y, floor), size, room); }
+
     /** The finger let go within `edge` px of the left or right side: the dot becomes the tab there. */
     static boolean droppedAtEdge(float fingerX, int screenWidth, int edge) { return fingerX <= edge || fingerX >= screenWidth - edge; }
 

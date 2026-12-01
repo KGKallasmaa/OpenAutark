@@ -36,7 +36,29 @@ public final class EndSignalTest {
         check(bubble.contains("void finished(String forJob) { main.post(() -> end(forJob)); }"), "the PC's end goes the done way");
         check(bubble.contains("private final Runnable hide = () -> end(null);"), "the 2-minute end goes the same way");
         check(bubble.contains("void close() { main.post(() -> { main.removeCallbacks(hide); remove(); }); }"), "✕ closes at once, silently");
-        check(bubble.contains("EndSignal.on(forJob, job, question != null, view != null)"), "UseBubble asks EndSignal");
+        check(bubble.contains("EndSignal.on(forJob, job, question != null, view != null, lost)"), "UseBubble asks EndSignal");
+
+        // task_fcse84jh (S9 01.12.2026): the bubble is opaque, says when the link to the PC is gone, and its quiet end
+        // then says no "done"
+        check(EndSignal.on(null, "j1", false, true, true) == EndSignal.Outcome.GONE, "link gone: the quiet end says no done");
+        check(EndSignal.on("j1", "j1", false, true, true) == EndSignal.Outcome.DONE, "the PC's own end still says done");
+        check(EndSignal.on(null, "j1", false, true, false) == EndSignal.Outcome.DONE && EndSignal.on(null, "j1", true, true, true) == EndSignal.Outcome.IGNORE, "else as before");
+        check("Keine Verbindung zum PC – Mika kann gerade nichts tun".equals(EndSignal.lost(true, "Mika")), "German lost line");
+        check("No connection to your PC – the AI can't do anything right now".equals(EndSignal.lost(false, " ")), "English lost line without a name");
+        check(!bubble.contains("setAlpha(0.85f)") && bubble.contains("background.setColor(Color.rgb(32, 36, 34));") && !bubble.contains("Color.argb(235"), "opaque bubble");
+        check(bubble.contains("if (lost) set(EndSignal.lost(german, by), \"Pause\");"), "the active line says the link is gone");
+        check(bubble.contains("void active() { main.post(() -> { lost = false;"), "a step means the link is there");
+        String link = source("app/src/main/java/com/teydralab/autark/android/phoneuse/UseLink.java");
+        String closed = link.substring(link.indexOf("@Override public void closed(String reason)"));
+        check(closed.contains("service.link(deviceId, false)"), "the socket's end tells the bubble");
+        check(link.contains("answered = true;\n            UseService service = UseService.current();\n            if (service != null) service.link(deviceId, true);"), "an attach answer tells it the link is back");
+        check(link.indexOf("service.stepFrom(deviceId);") > 0 && link.indexOf("service.stepFrom(deviceId);") < link.indexOf("deadline.run("), "a step names its PC first");
+        String service = source("app/src/main/java/com/teydralab/autark/android/phoneuse/UseService.java");
+        check(service.contains("if (shown != null && device != null && device.equals(stepDevice)) shown.linkLost(!up);"), "only the PC that used the phone");
+        // the tab: an opaque strip with a light rim in a 24 × 56 dp touch area
+        String button = source("app/src/main/java/com/teydralab/autark/android/phoneuse/TodoButton.java");
+        String tab = button.substring(button.indexOf("private View makeTab()"), button.indexOf("private void toTab("));
+        check(button.contains("TAB_W_DP = 24;") && button.contains("TAB_H_DP = 56;") && tab.contains("shape.setStroke(") && tab.contains("shape.setColor(PANEL_BG);") && !tab.contains("setAlpha("), "visible tab");
         check(bubble.contains("main.postDelayed(gone, EndSignal.SHOW_MS)"), "the done line goes after SHOW_MS");
         int done = bubble.indexOf("if (look == Look.DONE) { // only the line");
         check(done > 0 && bubble.indexOf("close.setVisibility(View.GONE)", done) > done

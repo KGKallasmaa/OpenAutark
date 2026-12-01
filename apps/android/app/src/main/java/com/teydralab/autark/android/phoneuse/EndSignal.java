@@ -23,6 +23,21 @@ final class EndSignal {
         return visible ? Outcome.DONE : Outcome.GONE;
     }
 
+    /** task_fcse84jh (S9: the app said "Offline" while the bubble still said "is using this phone"): the line while the link
+     *  to the PC that sent the steps is gone – honest that nothing comes now, the person's Pause and ✕ stay. */
+    static String lost(boolean german, String by) {
+        String name = by == null || by.trim().isEmpty() ? null : by.trim();
+        if (german) return "Keine Verbindung zum PC – " + (name == null ? "die KI" : name) + " kann gerade nichts tun";
+        return "No connection to your PC – " + (name == null ? "the AI" : name) + " can't do anything right now";
+    }
+
+    /** An end while the link is gone (`lost`): the quiet end (forJob null) says no "done" – nobody knows that it is done –
+     *  and the bubble just goes; the PC's own end still says it. */
+    static Outcome on(String forJob, String job, boolean asking, boolean visible, boolean lost) {
+        Outcome outcome = on(forJob, job, asking, visible);
+        return outcome == Outcome.DONE && lost && forJob == null ? Outcome.GONE : outcome;
+    }
+
     /** "✓ Mika ist fertig mit dem Handy" / "✓ Mika is done with your phone"; without a name the AI. */
     static String line(boolean german, String by) {
         String name = by == null || by.trim().isEmpty() ? null : by.trim();

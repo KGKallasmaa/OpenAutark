@@ -94,6 +94,9 @@ public final class UseLink implements WebSocketClient.Listener {
     /** The PC this link goes to (its address, no secret): what a value read from the PC belongs to. */
     String origin() { return origin; }
 
+    /** This phone's device id in the paired company: the bubble keeps its recipient per company under it (BubbleTarget). */
+    String deviceId() { return deviceId; }
+
     /** The running link of the paired company, or null (not paired, or between two companies). */
     public static UseLink linked() { return linked; }
 
@@ -297,6 +300,8 @@ public final class UseLink implements WebSocketClient.Listener {
         if (Json.num(frame, "id", -1) == attachId && frame.get("result") instanceof Map) {
             @SuppressWarnings("unchecked") Map<String, Object> result = (Map<String, Object>) frame.get("result");
             answered = true;
+            UseService service = UseService.current();
+            if (service != null) service.link(deviceId, true); // back: the AI's bubble drops its "no connection"
             List<PhoneConnection.Pc> list = PhoneConnection.Paired.pcsOf(result.get("pcs"));
             if (!list.isEmpty()) pcs.changed(list);
         }
@@ -316,6 +321,7 @@ public final class UseLink implements WebSocketClient.Listener {
             reply = Json.map("id", id, "error", Json.map("code", "off", "message", offText(service != null)));
         } else {
             // StepDeadline: the step runs on its worker within its limit, so one app that hangs never holds the later steps
+            service.stepFrom(deviceId); // task_fcse84jh: this link's end is the one the AI's bubble says
             long limit = StepDeadline.limitMs(op, Boolean.TRUE.equals(params.get("ask")), UseService.ASK_MS, Json.num(params, "durationMs", 0));
             try { reply = Json.map("id", id, "result", deadline.run(() -> service.run(op, params, Json.str(request, "job"), Json.str(request, "by")), limit)); }
             catch (StepDeadline.Late late) { reply = Json.map("id", id, "error", Json.map("code", "timeout", "message", StepDeadline.lateMessage(op, late.ms))); }
@@ -361,6 +367,8 @@ public final class UseLink implements WebSocketClient.Listener {
         failCalls();
         Events ear = events;
         if (ear != null) ear.closed();
+        UseService service = UseService.current();
+        if (service != null) service.link(deviceId, false); // task_fcse84jh: the AI's bubble says the link is gone
     }
 
     private void pause(long ms) {

@@ -115,6 +115,22 @@ public final class UseService extends AccessibilityService {
     /** The AI's bubble or its question is on the screen (main thread). */
     boolean agentShows() { return (bubble != null && bubble.showing()) || asking != null; }
 
+    /** The paired PC (its deviceId at UseLink) whose step ran last: its link's end is the one the AI's bubble says. */
+    private volatile String stepDevice;
+
+    /** UseLink: a step from the PC of `device` begins (its step thread). */
+    void stepFrom(String device) { stepDevice = device; }
+
+    /** task_fcse84jh (S9: the app showed "Offline", the bubble still "is using this phone"): the link to `device` ended
+     *  (false) or answered its attach again (true), any thread – the AI's bubble says it when that PC is the one using the phone. */
+    void link(String device, boolean up) {
+        UseBubble shown = bubble;
+        if (shown != null && device != null && device.equals(stepDevice)) shown.linkLost(!up);
+    }
+
+    /** task_244tjyzf (S9 B1): where the AI's bubble ends on the screen (0: none), so the person's open panel lies below it (main thread). */
+    int agentBottom() { return bubble == null ? 0 : bubble.bottomOnScreen(); }
+
     /** The person's to-do button while the service is on (BubblePull: the app's pull brings it out). Main thread. */
     TodoButton todo() { return todo; }
 
@@ -201,6 +217,8 @@ public final class UseService extends AccessibilityService {
         if (refused != null) { show(); throw new UseError(refused.code, refused.message); }
         bubble.who(by, job);
         show();
+        TodoButton button = todo;
+        if (button != null) button.clearAgent(); // an open panel moves below the AI's bubble (it would cover its buttons)
         try {
             switch (op) {
                 case "ui_tree": return tree(job);
@@ -547,7 +565,7 @@ public final class UseService extends AccessibilityService {
         AccessibilityNodeInfo front = front(); // an app already in front brings no new window: its own window counts
         String now = front == null ? null : str(front.getPackageName());
         if (pkg.equals(now) || pkg.equals(cameUp)) return;
-        throw new UseError("conflict", AppNames.notInFront(shown, pkg, now != null && !now.isEmpty() ? now : cameUp, OPEN_WAIT_MS));
+        throw new UseError("conflict", AppNames.notInFront(shown, pkg, now != null && !now.isEmpty() ? now : cameUp, OPEN_WAIT_MS, Build.VERSION.SDK_INT >= 30));
     }
 
     /** StepDeadline gave up on this step (its worker was interrupted): no tap, text or app start may follow late. */
