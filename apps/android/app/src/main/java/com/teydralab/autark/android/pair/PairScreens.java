@@ -66,6 +66,11 @@ public final class PairScreens {
     /** Optional: what "How feedback works" on level 1 plays (MainActivity: the feedback video); null shows no link. */
     public static void tour(Runnable play) { tour = play; }
 
+    /** No entered code, camera or outstanding pairing. */
+    public static boolean updateIdle(Activity owner) {
+        return owner == activity && level == START && !cancelable && typed.isEmpty();
+    }
+
     /** Back: one level up; true when the screens took it. */
     public static boolean back() {
         if (activity == null) return false;

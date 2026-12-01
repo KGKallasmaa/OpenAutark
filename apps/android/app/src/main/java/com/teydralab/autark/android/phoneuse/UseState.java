@@ -39,9 +39,26 @@ final class UseState {
     private String job;
     private final Set<String> endedJobs = new LinkedHashSet<>();
     private boolean endedWithoutJob;
-    private long lastStep = Long.MIN_VALUE / 2;
+    private static final long NO_STEP = Long.MIN_VALUE / 2;
+    private long lastStep = NO_STEP;
+    // The shown bubble names the latest agent; previous agents can still have outstanding phone jobs.
+    private final Set<String> updateJobs = new LinkedHashSet<>();
+    private long legacyUpdateAt = NO_STEP;
 
     synchronized Mode mode() { return mode; }
+
+    /** A run between two steps (including Pause) is not idle. Old clients can go quiet without sending done. */
+    synchronized boolean inSession(long now) { return !updateJobs.isEmpty() || now - legacyUpdateAt <= SESSION_MS; }
+
+    private void updateJobStarted(String key, long now) {
+        if (key == null) legacyUpdateAt = now;
+        else updateJobs.add(key);
+    }
+
+    private void updateJobFinished(String key) {
+        if (key == null) legacyUpdateAt = NO_STEP;
+        else updateJobs.remove(key);
+    }
 
     /** Before each step: null lets it run; else why not. `job` may be null (a PC without job ids). */
     synchronized Refusal step(String job, long now) {
@@ -54,6 +71,7 @@ final class UseState {
         this.job = key;
         lastStep = now;
         if (mode == Mode.PAUSED) return new Refusal("paused", PAUSED_PERSON);
+        updateJobStarted(key, now);
         return null;
     }
 
@@ -71,13 +89,15 @@ final class UseState {
         this.job = key;
         mode = Mode.ACTIVE;
         lastStep = now;
+        updateJobStarted(key, now);
     }
 
     /** The PC's run `job` is over (owner 19.11.2026): its session ends; the person's own Pause and ✕ stay as they are. */
     synchronized void finished(String job) {
         String key = job != null && !job.isEmpty() ? job : null;
+        updateJobFinished(key);
         if (key != null && this.job != null && !key.equals(this.job)) return;
-        lastStep = Long.MIN_VALUE / 2;
+        lastStep = NO_STEP;
     }
 
     /** The person's Continue: the AI may go on with the same job. */
@@ -91,6 +111,7 @@ final class UseState {
     synchronized boolean end() {
         if (mode == Mode.ENDED) return false;
         mode = Mode.ENDED;
+        updateJobFinished(job);
         if (job == null) endedWithoutJob = true;
         else {
             endedJobs.add(job);

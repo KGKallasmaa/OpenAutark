@@ -86,6 +86,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
     /** Volume up + down together on the page: the feedback cell's press; its wait runs on `keys`. */
     private final VolumePair volume = new VolumePair();
     private final Handler keys = new Handler(Looper.getMainLooper());
+    private long stoppedAt = -1;
     private boolean voiceLive, paused; // the page's voice is live (it runs on while paused); the activity is paused
 
     @Override public void onCreate(Bundle state) {
@@ -351,6 +352,21 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         optional(() -> KeepAlive.voice(this, on, kind));
         if (!on && paused && web != null) web.onPause();
     }
+
+    @Override public void updateIdle(long request, boolean ready) { SelfUpdate.pageIdle(this, request, ready); }
+
+    /** The Activity has really left the screen, not just lost focus to a dialog. Main thread only. */
+    boolean updateIdleNow(long now) {
+        return !isFinishing() && !isDestroyed() && UpdateIdle.quiet(stoppedAt, now) && !voiceLive && pairing == null
+                && tour == null && pendingShare == null && (chrome == null || !chrome.updateBusy())
+                && (setup ? PairScreens.updateIdle(this) : pageUp && web != null && web.getProgress() == 100);
+    }
+
+    boolean updateNeedsPage() { return !setup; }
+    void askUpdateIdle(long request) { if (port != null) port.askUpdateIdle(request); }
+
+    @Override protected void onStart() { stoppedAt = -1; super.onStart(); }
+    @Override protected void onStop() { super.onStop(); stoppedAt = android.os.SystemClock.elapsedRealtime(); }
 
     /** The voice notice's End (KeepAlive): the page ends its voice; false without a page to ask. */
     boolean voiceStop() { return !isDestroyed() && port != null && port.voiceStop(); }

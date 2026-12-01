@@ -78,6 +78,7 @@ final class NativePort {
         void wake(String id, String key, String name);
         /** The page's voice capture went live (on) or ended; kind 'call', 'dictation' or null. */
         void voiceLive(boolean on, String kind);
+        void updateIdle(long request, boolean ready);
     }
 
     private static final String TAG = "AutarkPort";
@@ -213,6 +214,13 @@ final class NativePort {
         CrashReport.clear(activity); // handed over: the page keeps it in its report (and its outbox while the PC is away)
     }
 
+    /** Main thread. A stopped/crashed renderer that cannot answer is not idle. */
+    void askUpdateIdle(long id) {
+        if (port == null) return;
+        try { port.postMessage(new WebMessage(message("update.idle", "id", id).toString())); }
+        catch (RuntimeException closed) { /* no valid reply, no silent commit */ }
+    }
+
     /** App → page; false while the page has no port. Any thread. */
     boolean send(JSONObject message) {
         WebMessagePort target = port;
@@ -306,6 +314,7 @@ final class NativePort {
             case "usage": if (in.has("on")) UsageCount.set(activity, in.optBoolean("on")); sendUsage(); break;
             case "hear": hear(text(in, "id"), text(in, "data"), text(in, "mime"), text(in, "language")); break;
             case "voice.live": voice(in.optBoolean("on"), text(in, "kind")); break;
+            case "update.idle": listener.updateIdle(in.optLong("id"), Boolean.TRUE.equals(in.opt("ready"))); break;
             case "phoneAudio": if (in.has("on")) PhoneAudio.set(activity, in.optBoolean("on")); sendPhoneAudio(); break;
             case "mix.start": mixStart(text(in, "id")); break;
             case "mix.stop": mixStop(text(in, "id")); break;

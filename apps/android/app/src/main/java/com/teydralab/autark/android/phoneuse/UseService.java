@@ -52,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import com.teydralab.autark.android.UpdatePhoneGate;
 import com.teydralab.autark.android.relay.Json;
 
 public final class UseService extends AccessibilityService {
@@ -82,6 +83,13 @@ public final class UseService extends AccessibilityService {
 
     /** The service while it is on (Accessibility settings), else null. */
     public static UseService current() { return current; }
+
+    /** Main thread: protect the AI's run/question and the person's bubble (including a hidden draft). */
+    public static boolean updateBusy() {
+        UseService service = current;
+        return service != null && (service.asking != null || service.state.inSession(android.os.SystemClock.elapsedRealtime())
+                || service.todo != null && service.todo.updateBusy());
+    }
 
     /** The Autark app's main screen is in front (MainActivity tells; the main thread): read when the to-do button appears. */
     private static volatile boolean appFront;
@@ -166,11 +174,18 @@ public final class UseService extends AccessibilityService {
     /** One step (off the main thread) of the PC's run `job` (null from an older PC) for the agent `by` (null: unnamed);
      *  the result as phoneUse.reply's `result`. */
     public Object run(String op, Map<String, Object> args, String job, String by) throws UseError {
+        if (!UpdatePhoneGate.beginStep())
+            throw new UseError("unavailable", "Autark is installing its update. Try again when the phone reconnects.");
+        try { return runStep(op, args, job, by); }
+        finally { UpdatePhoneGate.endStep(); }
+    }
+
+    private Object runStep(String op, Map<String, Object> args, String job, String by) throws UseError {
         Awake hold = awake;
         if ("done".equals(op)) { state.finished(job); bubble.finished(job); if (hold != null) hold.done(); return Json.map(); } // no step: nothing is touched
         if (!UseConsent.agreed(this)) throw new UseError("off", "The person has not yet agreed to the phone-use disclosure in the app.");
         if (hold != null) hold.step();
-        UseState.Refusal refused = state.step(job, System.currentTimeMillis());
+        UseState.Refusal refused = state.step(job, android.os.SystemClock.elapsedRealtime());
         if ("say".equals(op)) {
             boolean ask = Boolean.TRUE.equals(args.get("ask"));
             return say(job, by, Json.str(args, "text"), SayChoices.of(args.get("buttons"), ask), SayChoices.asks(args.get("buttons"), ask), refused);
@@ -222,7 +237,7 @@ public final class UseService extends AccessibilityService {
         AskNotice.show(this, line, buttons);
         try { await(done, ASK_MS); }
         finally { asking = null; AskNotice.cancel(this); answer.compareAndSet(null, "none"); bubble.askDone("yes".equals(answer.get())); }
-        if ("yes".equals(answer.get())) { state.agreed(job, System.currentTimeMillis()); show(); }
+        if ("yes".equals(answer.get())) { state.agreed(job, android.os.SystemClock.elapsedRealtime()); show(); }
         return Json.map("answer", answer.get());
     }
 

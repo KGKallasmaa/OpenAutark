@@ -216,6 +216,13 @@ final class TodoButton {
     /** The text while the window is gone (the link paused); never stored anywhere else. */
     private String draft = "";
     private boolean closed;
+
+    /** Main thread: none of these states may disappear in a silent self-update, even with the panel hidden. */
+    boolean updateBusy() {
+        return look == Look.PANEL || calling != null || shooting || recording != null || dictation != null
+                || transcribing || asking || hold.active() || holdTake != null || holdAudio != null || busy
+                || !draft.isEmpty() || field != null && field.length() != 0 || !post.bare();
+    }
     /** The panel's y before the keyboard moved it up (-1: not moved); whether the person types in it now (BubbleTyping). */
     private int yBeforeKeyboard = -1;
     private boolean typing;
