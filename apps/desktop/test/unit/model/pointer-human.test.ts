@@ -1,18 +1,17 @@
 // Contract of the human pointer model and its wiring: duration from the person's fitted Fitts line, the path contract
 // (t grows whole ms, last step exactly on the target, same seed same path), pace, robustness, the pace defaults per way
-// and the computer helper's drag request. MODEL=<path> runs the model tests against another planner (the old one, to
-// show they fail without the fit): MODEL=../src/shared/model/pointer-motion.baseline.ts node --test ...
+// and the computer helper's drag request.
+// Owns: these checks. Never: Electron, the helpers or a real desktop.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_PACE, resolvePace } from '../src/shared/model/pointer-pace.ts';
-import { clickPath, dragPath, flatSteps, wheelPath } from '../src/runtime/computer/motion.ts';
+import { planMotion, type MotionOptions, type MotionStep } from '../../../src/shared/model/pointer-motion.ts';
+import { DEFAULT_PACE, resolvePace } from '../../../src/shared/model/pointer-pace.ts';
+import { clickPath, dragPath, flatSteps, wheelPath } from '../../../src/runtime/computer/motion.ts';
 
-const M = await import(process.env.MODEL ?? '../src/shared/model/pointer-motion.ts');
-const { planMotion } = M;
-const median = (values) => [...values].sort((a, b) => a - b)[values.length >> 1];
+const median = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1]!;
 const from = { x: 100, y: 100 };
-const human = (D, W, extra = {}) => planMotion(from, { x: 100 + D, y: 100 }, { style: 'human', targetSize: W, ...extra });
-const total = (steps) => steps.at(-1).t;
+const human = (D: number, W: number, extra: Partial<MotionOptions> = {}) => planMotion(from, { x: 100 + D, y: 100 }, { style: 'human', targetSize: W, ...extra });
+const total = (steps: readonly MotionStep[]) => steps.at(-1)!.t;
 
 test('duration follows the recorded hand: ~1.2 s for 300 px to a 24 px target, ~0.55 s for 60 px; a larger target is quicker', () => {
   const seeds = Array.from({ length: 101 }, (_, i) => i + 1);
@@ -25,7 +24,7 @@ test('duration follows the recorded hand: ~1.2 s for 300 px to a 24 px target, ~
 });
 
 test('pace multiplies the duration (0.5 = twice as fast) and stays inside 0.25-4', () => {
-  const at = (pace) => median(Array.from({ length: 41 }, (_, i) => total(human(300, 24, { seed: i + 1, pace }))));
+  const at = (pace: number) => median(Array.from({ length: 41 }, (_, i) => total(human(300, 24, { seed: i + 1, pace }))));
   const one = at(1);
   assert.ok(Math.abs(at(0.5) / one - 0.5) < 0.06, `${at(0.5)} vs ${one}`);
   assert.ok(Math.abs(at(0.7) / one - 0.7) < 0.06);
@@ -37,7 +36,7 @@ test('path contract: whole growing ms, last step exactly on the target, same see
   const to = { x: 523, y: 241 };
   for (let seed = 1; seed <= 40; seed++) {
     const steps = planMotion(from, to, { style: 'human', targetSize: 30, seed });
-    assert.deepEqual({ x: steps.at(-1).x, y: steps.at(-1).y }, to);
+    assert.deepEqual({ x: steps.at(-1)!.x, y: steps.at(-1)!.y }, to);
     assert.ok(steps.every((s, i) => Number.isFinite(s.x) && Number.isFinite(s.y) && Number.isInteger(s.t) && s.t > (steps[i - 1]?.t ?? 0)), `seed ${seed}`);
   }
   const a = planMotion(from, to, { style: 'human', targetSize: 30, seed: 9 });
@@ -48,7 +47,7 @@ test('path contract: whole growing ms, last step exactly on the target, same see
 test('edge cases: no distance, a tiny move, unknown start, bad pace and size never give NaN; a bad target throws', () => {
   assert.deepEqual(planMotion(from, from, { style: 'human' }), [{ x: 100, y: 100, t: 0 }]);
   const tiny = planMotion(from, { x: 102, y: 100 }, { style: 'human', seed: 3 });
-  assert.deepEqual({ x: tiny.at(-1).x, y: tiny.at(-1).y }, { x: 102, y: 100 });
+  assert.deepEqual({ x: tiny.at(-1)!.x, y: tiny.at(-1)!.y }, { x: 102, y: 100 });
   assert.ok(total(tiny) < 400, `a 2 px move does not take the aiming intercept: ${total(tiny)} ms`);
   assert.deepEqual(planMotion({ x: NaN, y: 5 }, { x: 9, y: 9 }, { style: 'human' }), [{ x: 9, y: 9, t: 0 }]);
   const odd = planMotion(from, { x: 400, y: 300 }, { style: 'human', pace: NaN, targetSize: -5, stepMs: NaN, seed: NaN });
@@ -70,7 +69,7 @@ test('pace defaults: side browser and agent browser 1.0, computer 0.7; call beat
 });
 
 test('computer use is faster than the recorded hand by default, the same call at pace 1 takes longer', () => {
-  const at = (extra) => median(Array.from({ length: 41 }, (_, i) => clickPath({ x: 100, y: 100 + i }, { x: 400, y: 100 + i }, 'human', { targetSize: 24, ...extra }).ms));
+  const at = (extra: { pace?: number }) => median(Array.from({ length: 41 }, (_, i) => clickPath({ x: 100, y: 100 + i }, { x: 400, y: 100 + i }, 'human', { targetSize: 24, ...extra }).ms));
   const byDefault = at({});
   const recorded = at({ pace: 1 });
   assert.ok(byDefault < recorded * 0.85, `${byDefault} vs ${recorded}`);
@@ -90,19 +89,19 @@ test('human drag request: held part from the recorded hand, helper pauses 0, end
   assert.equal(planned.args.end, 'drag');
   assert.equal(planned.args.downMs, 0);
   assert.equal(planned.args.settleMs, 0);
-  const held = planned.args.drag;
+  const held = planned.args.drag!;
   assert.equal(held.length % 3, 0);
   assert.deepEqual(held.slice(-3, -1), [700, 360]);
-  for (let i = 5; i < held.length; i += 3) assert.ok(held[i] >= held[i - 3], 'wire time never falls');
-  const holdMs = held.at(-1);
+  for (let i = 5; i < held.length; i += 3) assert.ok(held[i]! >= held[i - 3]!, 'wire time never falls');
+  const holdMs = held.at(-1)!;
   assert.ok(holdMs > 700 && holdMs < 3500, `press to release ${holdMs} ms`);
-  assert.equal(planned.ms, Math.round(planned.path.at(-1).t));
+  assert.equal(planned.ms, Math.round(planned.path.at(-1)!.t));
   // never beyond the drop point along the drag direction
   const ux = 400, uy = 160, len = Math.hypot(ux, uy);
-  for (let i = 0; i < held.length; i += 3) assert.ok(((held[i] - 300) * ux + (held[i + 1] - 200) * uy) / len <= len + 1);
+  for (let i = 0; i < held.length; i += 3) assert.ok(((held[i]! - 300) * ux + (held[i + 1]! - 200) * uy) / len <= len + 1);
   // an explicit duration stretches the held part to that length
   const fixed = dragPath({ x: 50, y: 50 }, { x: 300, y: 200 }, { x: 700, y: 360 }, 'human', { durationMs: 900 });
-  assert.equal(fixed.args.drag.at(-1), 900);
+  assert.equal(fixed.args.drag!.at(-1), 900);
 });
 
 test('wheel and flat wire steps keep their contract with a human approach', () => {

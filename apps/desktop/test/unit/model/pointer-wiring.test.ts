@@ -1,6 +1,6 @@
 // The human pointer motion as the app's default and its speed setting (owner 21.11.2026): `human` is the style a call
 // without `motion` gets, `pointer.pace` is stored, validated and reaches the planners, and the same start and target
-// never give the same path twice. Planner shapes are in pointer-human*.test.ts; this file is the wiring only.
+// never give the same path twice. Planner shapes are in the *-human.test.ts files beside it; this file is the wiring only.
 // Owns: these assertions. Never: Electron, the helpers or a real browser (those are checked in the installed candidate).
 
 import { test } from 'node:test';

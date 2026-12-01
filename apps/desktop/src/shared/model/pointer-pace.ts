@@ -1,5 +1,5 @@
 // How fast the agent's pointer moves in the person's own style: one factor, `pace`, that multiplies every duration of
-// the human motion model (pointer-motion.ts, hold-human.ts, trace-human.ts, scroll-human.ts). 1 = as fast as the
+// the human motion model (pointer-motion.ts, hold-human.ts, scroll-human.ts). 1 = as fast as the
 // recorded hand; 0.5 = twice as fast; clamped to 0.25–4 like the planners do.
 // The factor comes from, in this order: the call itself, the person's setting `pointer.pace`, the default of the way
 // the pointer travels. The ways differ because the person watches them differently: the side browser is a shared view

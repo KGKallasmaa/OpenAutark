@@ -1,6 +1,7 @@
 // Fit visible held mouse gestures from recordings, not to pass bot checks.
 // Pure planner: no device, I/O or timing calls. Clock zero is button down;
 // release at the last step's timestamp, which includes any settling pause.
+// Owns: the held paths of a drag and a swipe. Never: timers, input, DOM or I/O (B-055 Q12).
 import { DRAG, SWIPE } from './hold-human-data.ts';
 import type { HoldModel, HoldTemplate } from './hold-human-data.ts';
 import type { Pt, Step } from './pointer-human.ts';

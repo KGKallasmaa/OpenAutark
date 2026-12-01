@@ -1,8 +1,10 @@
+// The wheel schedule of the recorded hand: seeded, whole notches that add up to the distance, pace scales only the time.
+// Owns: these checks. Never: input, a page or the helpers.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planWheel, planWheelWithModel, wheelNotches } from '../src/shared/model/scroll-human.ts';
+import { planWheel, planWheelWithModel, wheelNotches, type WheelStep } from '../../../src/shared/model/scroll-human.ts';
 
-const sum = (p) => p.reduce((s, x) => s + x.dy, 0);
+const sum = (p: readonly WheelStep[]) => p.reduce((s, x) => s + x.dy, 0);
 
 test('seeded schedule repeats; a different seed changes the schedule', () => {
   const a = planWheel(420, { seed: 52 });
@@ -28,7 +30,8 @@ test('signed sum and notch multiples, even with alternate quanta', () => {
 test('pace scales all timestamps, even the initial lead-in, but not amounts', () => {
   const p = planWheel(600, { seed: 583 });
   assert.deepEqual(planWheel(600, { seed: 583, pace: .5 }), p.map(s => ({ ...s, t: s.t * .5 })));
-  for (const [pace, clamped] of [[0, .25], [-20, .25], [5, 4], [NaN, 1], [Infinity, 1]]) {
+  const paces: [number, number][] = [[0, .25], [-20, .25], [5, 4], [NaN, 1], [Infinity, 1]];
+  for (const [pace, clamped] of paces) {
     assert.deepEqual(planWheel(600, { seed: 583, pace }), p.map(s => ({ ...s, t: s.t * clamped })));
   }
 });

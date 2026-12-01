@@ -1,6 +1,7 @@
 // Visible wheel timing in the style of the recorded hand. No timers, DOM, I/O or bot-check tuning.
 // A browser pulse is not a physical detent: output dy is in CSS pixels, quantized to notchPx.
 // Schedule time is relative to the task start (includes cue-to-first-wheel delay, including approach).
+// Owns: the wheel schedule (times and amounts). Never: timers, DOM, input or I/O (B-055 Q12).
 import { SCROLL } from './scroll-human-data.ts';
 
 export interface WheelOptions {

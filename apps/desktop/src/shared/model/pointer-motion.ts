@@ -42,7 +42,6 @@ export function isMotionStyle(value: unknown): value is MotionStyle {
   return typeof value === 'string' && (MOTION_STYLES as readonly string[]).includes(value);
 }
 
-/** Seeded PRNG (mulberry32): deterministic, fast, good enough for motion noise. */
 /**
  * The seed of one move: the same start and target never give the same path twice (owner 21.11.2026: "from exactly the same
  * coordinate to the same target every run takes another way"). The coordinates only stir the number; the rest is chance.
@@ -52,6 +51,7 @@ export function freshSeed(from: Point | undefined, to: Point): number {
   return (mix + Math.floor(Math.random() * 0x7fffffff)) >>> 0;
 }
 
+/** Seeded PRNG (mulberry32): deterministic, fast, good enough for motion noise. */
 export function seededRandom(seed: number): () => number {
   let a = (Math.floor(seed) >>> 0) || 0x9e3779b9;
   return () => {

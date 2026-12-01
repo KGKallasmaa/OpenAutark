@@ -109,7 +109,7 @@ test('overshoot and correction only on long human moves, never with correct:fals
   const near = { x: 280, y: 300 }; // ~206 px
   const far = { x: 1100, y: 700 }; // ~1118 px
   for (let seed = 1; seed <= 30; seed += 1) {
-        assert.ok(overshoot(planMotion(A, far, { style: 'human', seed, correct: false }), A, far) < 1.5, `correct:false ${seed} (drags)`);
+    assert.ok(overshoot(planMotion(A, far, { style: 'human', seed, correct: false }), A, far) < 1.5, `correct:false ${seed} (drags)`);
     assert.ok(overshoot(planMotion(A, far, { style: 'glide', seed }), A, far) < 0.5, `glide ${seed}`);
   }
   const shortOver = Array.from({ length: 30 }, (_v, i) => overshoot(planMotion(A, near, { style: 'human', seed: i + 1 }), A, near)).filter((value) => value > 5).length;
