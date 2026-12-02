@@ -27,7 +27,7 @@ const facts = {
     needs: ['macOS on Apple silicon or Intel.', 'At least one AI: a ChatGPT plan, a paid Claude plan, an API key or a local model.'],
     // Shown only on this page, not in install.mjs: /access shares that file and stays unchanged.
     after: 'After setup, macOS asks <em>Allow “Autark” to find devices on local networks?</em> Choose <em>Allow</em>: that is how Autark finds your phone and your other PCs in the same network. If you choose <em>Don’t Allow</em>, they still connect through the meeting server, only slower.',
-    check: `shasum -a 256 ${files.macZip}`,
+    check: `shasum -a 256 ${release.macDownload.file}`,
     update: 'The app is built to replace itself at an update where macOS allows it; that path has not run on a real Mac yet, and otherwise the update icon leads to the download.',
   },
   linux: {
@@ -44,7 +44,7 @@ const facts = {
     lead: `Your company in your pocket. The app joins your whole company, not one PC: the same chats, tasks and notifications as every PC you linked. Agents and data stay on your PCs.`,
     needs: ['Android 8 or newer.', `${site.name} running on at least one of your PCs. The phone finds it by its Remote ID, in any network.`],
     check: `sha256sum ${files.android}`,
-    update: 'When a new version exists, a line at the top of the app says so. Update downloads it in the app with its progress, checks it against the published SHA-256, and Android installs it over the old one after you confirm. From 0.3.26 on, a later update may also install by itself, without a dialog, while the app is idle (Android 12 or newer, once installs from Autark are allowed; Android can still ask). Most changes need no new APK at all, because the interface comes from your PC.',
+    update: 'When a new version exists, a line at the top of the app says so. Update downloads it in the app with its progress, checks it against the published SHA-256, and Android installs it over the old one after you confirm. A later update may also install by itself, without a dialog, while the app is idle (Android 12 or newer, once installs from Autark are allowed; Android can still ask). Most changes need no new APK at all, because the interface comes from your PC.',
     note: 'This is a preview, signed with our own key and installed from outside the Play Store. The big button is the Lite version, without phone control by agents. Tell us what breaks on your phone.',
   },
   iphone: {
@@ -79,7 +79,7 @@ function fileFacts(p, rel) {
     ${rel.sums?.[p.file] ? `<div><dt>SHA-256</dt><dd><code class="plat-hash">${esc(rel.sums[p.file])}</code></dd></div>` : ''}
   </dl>
   ${p.versionNote ? `<p class="small" style="margin:12px 0 0"><strong>${esc(p.versionNote)}</strong></p>` : ''}
-  ${p.id === 'linux' ? '' : `<p class="small muted" style="margin:14px 0 0">The button downloads <code>${esc(p.file)}</code>${p.id === 'mac' ? '. A DMG of the same app comes back later.' : ` ${p.id === 'windows' ? 'directly ' : ''}from this site.${rel.sums?.[p.file] ? ' Compare it with the SHA-256 above.' : ''}`}</p>`}`;
+  ${p.id === 'linux' ? '' : `<p class="small muted" style="margin:14px 0 0">The button downloads <code>${esc(p.file)}</code>${p.id === 'mac' ? (p.file === p.alt.file ? '. A DMG of the same app comes back later.' : `; the ZIP button downloads the same app as <code>${esc(p.alt.file)}</code>. Both files are listed in <a href="${site.url}/get/checksums" rel="nofollow">SHA256SUMS.txt</a>.`) : ` ${p.id === 'windows' ? 'directly ' : ''}from this site.${rel.sums?.[p.file] ? ' Compare it with the SHA-256 above.' : ''}`}</p>`}`;
 }
 
 function platformPage(p, rel) {

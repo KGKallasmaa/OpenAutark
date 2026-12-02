@@ -5,7 +5,7 @@
 // Android phone here to re-check the wording on (README.md, "Beim Release").
 import { appUrl, release, site } from '../config.mjs';
 
-const { files, app } = release;
+const { files, app, macDownload } = release;
 const quarantine = `xattr -dr com.apple.quarantine "/Applications/${app.macBundle}"`;
 
 export const installSteps = {
@@ -18,7 +18,7 @@ export const installSteps = {
     <p><strong>If Windows blocks installation:</strong> stop and contact us. Smart App Control usually lets signed files through, but that is no promise. Do not turn off Smart App Control or other Windows protection to install this build. Organisation-managed PCs may require your IT administrator.</p>`,
   mac: () => `
     <ol>
-      <li><strong>Download</strong> the ZIP and open it. Drag the app into <em>Applications</em>${release.renamed ? '' : `. It appears as <em>${app.name}</em>, the working name, until the rename release`}.</li>
+      <li><strong>Download</strong> the ${macDownload.label} and open it. Drag the app into <em>Applications</em>${release.renamed ? '' : `. It appears as <em>${app.name}</em>, the working name, until the rename release`}.${macDownload.file === files.macZip ? '' : ' Eject the DMG and open the app from <em>Applications</em>, not from the DMG window. If you chose the ZIP instead, open it and drag the app into <em>Applications</em> the same way.'}</li>
       <li><strong>Open it.</strong> macOS refuses the first time and says Apple could not check it for malware. Close that box with <em>Done</em>, not <em>Move to Trash</em>.</li>
       <li><strong>macOS 15 and newer:</strong> open <em>System Settings → Privacy &amp; Security</em>, scroll down to <em>Security</em>, choose <em>Open Anyway</em> next to the app’s name and confirm with your password or Touch ID. <strong>macOS 14 and older:</strong> Control-click the app in Applications, choose <em>Open</em>, then <em>Open</em> again.</li>
       <li><strong>If macOS says the app “is damaged”,</strong> or still will not open it, the cause is the quarantine mark macOS puts on downloaded files. Check the file first (below), then remove the mark in Terminal:
@@ -37,7 +37,7 @@ export const installSteps = {
       <li><strong>Connect it to your company.</strong> Open ${site.name} on the phone and type your PC’s <em>Remote ID</em> (on the PC: Settings → Devices), or scan the QR code shown there. Both screens show the same short code. Choose <em>Accept</em> on the PC.</li>
       <li><strong>Done.</strong> The phone now belongs to your company, not to one PC: the same chats, tasks and notifications as on every PC you linked. Read on one device, read everywhere.</li>
     </ol>
-    <p><strong>Updates come inside the app:</strong> a line at the top says when a new version exists. <em>Update</em> downloads it with its progress, checks it against the published SHA-256 and hands it to Android; the first time Android asks you to allow installs from ${site.name}, then you confirm the update. From 0.3.26 on, a later update may also install by itself, without a dialog, while the app is idle (Android 12 or newer; Android can still ask).</p>
+    <p><strong>Updates come inside the app:</strong> a line at the top says when a new version exists. <em>Update</em> downloads it with its progress, checks it against the published SHA-256 and hands it to Android; the first time Android asks you to allow installs from ${site.name}, then you confirm the update. A later update may also install by itself, without a dialog, while the app is idle (Android 12 or newer; Android can still ask).</p>
     <p><strong>Phone control</strong> is not part of this download. Developers can install the full version with adb (<code>/get/android-full</code>). Existing full installations keep updating from inside the app.</p>
     <p><strong>The app you download here is the Lite version:</strong> chats, tasks, notifications, voice, calls, the microphone and the camera, without the accessibility service that phone control needs. It has the same package as the full version, so installing it over a full installation removes phone control.</p>`,
   iphone: () => `

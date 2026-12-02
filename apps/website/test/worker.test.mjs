@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, { handler } from '../worker/worker.mjs';
-import map from '../worker/release-map.mjs';
+import map, { MAC_DMG } from '../worker/release-map.mjs';
 import { validateRelease } from '../src/release-check.mjs';
 import { release } from '../src/config.mjs';
 import sums from '../src/data/release-sums.json' with { type: 'json' };
@@ -61,17 +61,45 @@ test('local mock: if-range validators do not splice two different releases', asy
 test('every object of the release sits under its own version prefix, and the checksum file has the mapped size', () => {
   const prefix = `v${release.fallback.windows.version}/`;
   for (const [id, { key, name }] of Object.entries(map)) assert.equal(key, prefix + name, id);
-  // The SHA256SUMS.txt in R2 is one "<sha>  <name>\n" line per served installer, in the order of release-sums.json.
+  if (MAC_DMG) assert.equal(MAC_DMG.key, prefix + MAC_DMG.name);
+  // The SHA256SUMS.txt in R2 is one "<sha>  <name>\n" line per stored installer, in the order of release-sums.json.
   const text = Object.entries(sums).map(([name, sha]) => `${sha}  ${name}\n`).join('');
   assert.equal(map.checksums.bytes, Buffer.byteLength(text));
 });
 
 test('the checked-in release has a SHA-256 for each served installer and valid aliases', () => {
   assert.doesNotThrow(() => validateRelease(rel));
-  for (const id of ['windows', 'mac', 'linux', 'android', 'android-full']) {
+  for (const id of ['windows', 'mac', 'mac-zip', 'linux', 'android', 'android-full']) {
     const invalid = { ...sums };
     delete invalid[map[id].name];
     assert.throws(() => validateRelease({ ...rel, sums: invalid }), /SHA-256/);
   }
-  assert.throws(() => validateRelease(rel, { ...map, 'mac-zip': { ...map.mac, key: 'older/' + map.mac.name } }), /aliases differ/);
+  assert.throws(() => validateRelease(rel, { ...map, 'android-lite': { ...map.android, key: 'older/' + map.android.name } }), /aliases differ/);
+  // /get/mac serves the file config.mjs names; /get/mac-zip always the ZIP. As one file they must be the same object.
+  const { macDownload, files } = release;
+  assert.equal(map.mac.name, macDownload.file);
+  assert.equal(map['mac-zip'].name, files.macZip);
+  const other = macDownload.file === files.macZip ? files.macDmg : files.macZip;
+  assert.throws(() => validateRelease(rel, { ...map, mac: { ...map.mac, key: 'v/' + other, name: other } }), /release entry: mac /);
+  assert.throws(() => validateRelease(rel, { ...map, 'mac-zip': { ...map['mac-zip'], key: 'v/' + files.macDmg, name: files.macDmg } }), /release entry: mac-zip /);
+  if (macDownload.file === files.macZip) assert.throws(() => validateRelease(rel, { ...map, 'mac-zip': { ...map.mac, key: 'older/' + map.mac.name } }), /aliases differ/);
+});
+
+test('the Mac DMG is stored and listed together or not at all, whatever /get/mac serves', () => {
+  const { macDownload, files } = release;
+  const { [files.macDmg]: _, ...without } = sums;
+  const both = { ...rel, sums: { ...without, [files.macDmg]: 'd'.repeat(64) } };
+  const neither = { ...rel, sums: without };
+  const key = map['mac-zip'].key.replace(files.macZip, files.macDmg);
+  const dmg = MAC_DMG || { key, name: files.macDmg, bytes: 5 };
+  assert.doesNotThrow(() => validateRelease(both, map, dmg));
+  for (const wrong of [null, { ...dmg, key: 'older/' + dmg.name }, { ...dmg, name: files.macZip }, { ...dmg, bytes: 0 }]) {
+    assert.throws(() => validateRelease(both, map, wrong), /MAC_DMG/);
+  }
+  if (macDownload.file === files.macZip) {
+    assert.doesNotThrow(() => validateRelease(neither, map, null));
+    assert.throws(() => validateRelease(neither, map, dmg), /MAC_DMG/);
+  } else {
+    assert.throws(() => validateRelease(both, map, { ...dmg, bytes: dmg.bytes + 1 }), /not the stored MAC_DMG/);
+  }
 });

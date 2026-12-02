@@ -1,12 +1,12 @@
-import map from '../worker/release-map.mjs';
+import map, { MAC_DMG } from '../worker/release-map.mjs';
 import { release } from './config.mjs';
 
 // Fail before writing anything if the R2 map and the facts that the site advertises diverge.
-export function validateRelease(rel, plan = map) {
-  const { files } = release;
+export function validateRelease(rel, plan = map, dmg = MAC_DMG) {
+  const { files, macDownload } = release;
   for (const [id, file, facts] of [
     ['windows', files.windows, rel.windows],
-    ['mac', files.macZip, rel.mac],
+    ['mac', macDownload.file, rel.mac],
     ['mac-zip', files.macZip, rel.mac],
     ['linux', files.linux, rel.linux],
     ['android', files.android, rel.android],
@@ -23,7 +23,14 @@ export function validateRelease(rel, plan = map) {
   if (!sums?.key.endsWith('/SHA256SUMS.txt') || sums.name !== 'SHA256SUMS.txt' || !Number.isSafeInteger(sums.bytes) || sums.bytes <= 0) {
     throw new Error('Invalid website release entry: checksums');
   }
-  for (const [a, b] of [['mac', 'mac-zip'], ['android', 'android-lite']]) {
+  for (const [a, b] of [...(macDownload.file === files.macZip ? [['mac', 'mac-zip']] : []), ['android', 'android-lite']]) {
     if (plan[a].key !== plan[b].key || plan[a].bytes !== plan[b].bytes) throw new Error(`R2 aliases differ: ${a}, ${b}`);
   }
+  // The DMG can be stored and listed in the checksums while /get/mac still serves the ZIP, but never only one of the two.
+  const listed = rel.sums[files.macDmg];
+  const prefix = plan['mac-zip'].key.slice(0, -files.macZip.length);
+  if (dmg ? dmg.name !== files.macDmg || dmg.key !== prefix + files.macDmg || !Number.isSafeInteger(dmg.bytes) || dmg.bytes <= 0 || !/^[a-f0-9]{64}$/.test(listed || '') : listed !== undefined) {
+    throw new Error('MAC_DMG in the R2 map and the DMG line in release-sums.json do not match');
+  }
+  if (macDownload.file === files.macDmg && (plan.mac.key !== dmg?.key || plan.mac.bytes !== dmg.bytes)) throw new Error('/get/mac serves the DMG but is not the stored MAC_DMG');
 }
