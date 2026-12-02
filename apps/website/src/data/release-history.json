@@ -1,5 +1,48 @@
 [
   {
+    "tag": "v0.3.28",
+    "version": "0.3.28",
+    "date": "2026-12-02",
+    "title": "Version 0.3.28",
+    "summary": "<p>Autark 0.3.28 for Windows, macOS, Linux and Android.</p><p>What's new</p><ul><li>Leaner sync between PCs and phones, with a new link protocol (3). People and devices get short numbers; chats, tasks, messages, agents and people keep their ids. A first sync between two PCs of one company compares checksums instead of sending everything.</li><li>One company spans all its PCs; project folders and browser logins sync. An employee’s PC switches into the employer’s company on its first sync.</li><li>Sync: a message a person writes on the company’s PC now also wakes the agent it is meant for when that agent runs on a member’s PC.</li><li>Android: the phone reads only its own storage, works without WebRTC (smaller APK), saves files over the link and resumes a large download after a short break.</li><li>Devices: pairing a phone again offers to replace its old entry, and Settings › Devices can remove phones and browsers not seen for 30 days.</li><li>Windows: before Windows asks, Autark says in its own dialog what the desktop broker is for (“Set up now” or “Later”). The update helper holds off restarts during setup and reports a failed setup. Uninstalling keeps a broker another Windows user still needs.</li><li>Tasks: when a task is dropped, finished or handed to someone else while an agent works on it, the agent is told at once, further outside steps are blocked, and after two minutes the turn is interrupted.</li><li>Phone use: when a step was sent and no answer came back, the agent is told that the step may have run.</li><li>API credits: Remove and Replace also delete the key from the secrets catalog; an account whose key is gone reads as signed out.</li><li>Scheduled scripts post as their own “Automatic” member (<code>wf sender</code>), <code>agents.list</code> with <code>includeArchived</code> names <code>archivedAt</code>, and the removed folder of an archived agent stays gone.</li></ul><p>Update the PC and its phones together. A phone with an older app gets no data from a 0.3.28 PC, and a 0.3.28 phone hears “please update” from an older PC. Update the PC first, then its phones (Android 0.3.28, website shell). Update all your PCs; until then they don’t exchange messages. This shows as a paired phone that stays empty, or a PC marked “update” in the device list; nothing in the database needs repairing. Your Company ID and My ID change with this update; pairing codes made before the update must be made again. Devices that are already paired stay paired; don’t remove or re-pair them because of the new IDs. If the phone shows “not reachable” or a line stays on “Sending” right after the update, close Autark and open it again; nothing is lost.</p><p>Platforms</p><ul><li>Windows 0.3.28, signed with Certum (installer, blockmap and latest.yml).</li><li>macOS 0.3.28 (universal, ad-hoc signed with disable-library-validation, not notarized: open it once with right-click &gt; Open or “Open Anyway”). Built on a macOS 15 runner; not yet run on an Intel Mac.</li><li>Linux 0.3.28 (AppImage).</li><li>Android 0.3.28 (full and lite APK, versionCode 31), same signer as 0.3.27.</li></ul>",
+    "assets": [
+      {
+        "label": "autark-windows-x64.exe · 146 MB",
+        "href": "/get/windows"
+      },
+      {
+        "label": "autark-mac-universal.zip · 272 MB",
+        "href": "/get/mac"
+      },
+      {
+        "label": "autark-linux-x64.AppImage · 153 MB",
+        "href": "/get/linux"
+      },
+      {
+        "label": "autark-android-lite.apk · 6 MB",
+        "href": "/get/android"
+      },
+      {
+        "label": "autark-android.apk · 6 MB",
+        "href": "/get/android-full"
+      },
+      {
+        "label": "SHA256SUMS.txt",
+        "href": "/get/checksums"
+      }
+    ],
+    "rss": {
+      "title": "Autark 0.3.28",
+      "link": "https://openautark.com/changelog/#v0.3.28",
+      "published": "2026-12-02T20:44:02+00:00",
+      "description": "Autark 0.3.28 for Windows, macOS, Linux and Android: leaner sync between PCs and phones over a new link protocol, one company across all its PCs and a smaller Android app. Update the PC and its phones together. Full notes: https://openautark.com/changelog/"
+    },
+    "llms": {
+      "date": "2026-12-02",
+      "url": "https://openautark.com/changelog/"
+    }
+  },
+  {
     "tag": "v0.3.27",
     "version": "0.3.27",
     "date": "2026-12-02",
@@ -7,32 +50,25 @@
     "summary": "<p>Autark 0.3.27 for Windows, macOS, Linux and Android.</p><p>What's new</p><ul><li>Android: “Forget this phone” no longer says “Your PC did not confirm it” when the PC (on 0.3.27) did remove the phone. The “This phone was removed” screen leads on to another company the phone is still paired with.</li><li>Android: the bubble sends a draft the way the Tasks field does. This needs a PC on 0.3.27 too; with an older PC the phone shows “Not sent – update Autark. Your draft is kept.” Plus › Paste picture from clipboard attaches the clipboard picture like a photo, and a call the PC ended while the phone was away ends on the phone too.</li><li>Android phone use: the status stays honest when the connection drops, the phone reconnects by itself after two minutes without any sign from its PC, and a notice or call the PC sends right after the phone connects is no longer lost.</li><li>Masking: the agent’s device list shows whether a PC can be woken, not its wake helper’s key. Both browsers mask password and payment values they observe, also when a page repeats them in extracted text, console messages or network output; the side browser paints over sensitive fields before handing out a screenshot. These masks protect against accidental disclosure, not against arbitrary page scripts, and old transcripts are not rewritten.</li><li>Paid fallback: with <code>routing.allowPaidFallback</code> off, Autark does not automatically start work on a pay-per-use key, and a plan starts only when its latest quota reading shows included quota left. Gemini CLI, GitHub Copilot and Kimi cannot start automatically without a reliable quota reading. A provider may still bill extra usage when its quota reading is stale, so this is no spending cap: set spending or overage limits with the provider.</li><li>Agent tools: a tool call no longer ends in “ECONNRESET” when Autark is busy for a few seconds; the tool connection now closes after every reply.</li><li>Long sessions: the optional warm trim reads a long ledger on a separate read-only connection, so it no longer holds up the runtime at a turn’s start.</li></ul><p>Update the PC before or together with its phones. No database change, nothing to repair.</p><p>Platforms</p><ul><li>Windows 0.3.27, signed with Certum (installer, blockmap and latest.yml).</li><li>macOS 0.3.27 (universal, ad-hoc signed with disable-library-validation, not notarized: open it once with right-click &gt; Open or “Open Anyway”). Built on a macOS 15 runner; not yet run on an Intel Mac.</li><li>Linux 0.3.27 (AppImage).</li><li>Android 0.3.27 (full and lite APK, versionCode 30), same signer as 0.3.26.</li></ul>",
     "assets": [
       {
-        "label": "autark-windows-x64.exe · 146 MB",
-        "href": "/get/windows"
+        "label": "autark-windows-x64.exe · 146 MB"
       },
       {
-        "label": "autark-mac-universal.dmg · 272 MB",
-        "href": "/get/mac"
+        "label": "autark-mac-universal.dmg · 272 MB"
       },
       {
-        "label": "autark-mac-universal.zip · 272 MB",
-        "href": "/get/mac-zip"
+        "label": "autark-mac-universal.zip · 272 MB"
       },
       {
-        "label": "autark-linux-x64.AppImage · 153 MB",
-        "href": "/get/linux"
+        "label": "autark-linux-x64.AppImage · 153 MB"
       },
       {
-        "label": "autark-android-lite.apk · 14 MB",
-        "href": "/get/android"
+        "label": "autark-android-lite.apk · 14 MB"
       },
       {
-        "label": "autark-android.apk · 14 MB",
-        "href": "/get/android-full"
+        "label": "autark-android.apk · 14 MB"
       },
       {
-        "label": "SHA256SUMS.txt",
-        "href": "/get/checksums"
+        "label": "SHA256SUMS.txt"
       }
     ],
     "rss": {
