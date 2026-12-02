@@ -37,21 +37,23 @@ public final class EndSignalTest {
         check(bubble.contains("void close() { main.post(() -> { main.removeCallbacks(hide); remove(); }); }"), "✕ closes at once, silently");
         check(bubble.contains("endSignal.ending(question != null, view != null, confirmed)"), "UseBubble asks EndSignal");
 
-        check("Keine Verbindung zum PC – Mika kann gerade nichts tun".equals(EndSignal.lost(true, "Mika")), "German lost line");
-        check("No connection to your PC – the AI can't do anything right now".equals(EndSignal.lost(false, " ")), "English lost line without a name");
+        check("Keine Verbindung zu Autark – Mika kann gerade nichts tun".equals(EndSignal.lost(true, "Mika")), "German lost line");
+        check("No connection to Autark – the AI can't do anything right now".equals(EndSignal.lost(false, " ")), "English lost line without a name");
         check(!bubble.contains("setAlpha(0.85f)") && bubble.contains("background.setColor(Color.rgb(32, 36, 34));") && !bubble.contains("Color.argb(235"), "opaque bubble");
         check(bubble.contains("if (lost) set(EndSignal.lost(german, by), \"Pause\");"), "the active line says the link is gone");
         check(!bubble.substring(bubble.indexOf("void active()"), bubble.indexOf("void held()")).contains("lost = false"), "a redraw (including the end of an old step) must not clear the socket loss");
         String link = source("app/src/main/java/com/teydralab/autark/android/phoneuse/UseLink.java");
-        String closed = link.substring(link.indexOf("private void channelClosed("));
-        check(closed.indexOf("source != channel") < closed.indexOf("socket = null") && closed.contains("service.link(owner, false)"), "only the current channel's close tells the bar even between steps");
-        check(link.contains("void text(String text) { frame(this, text); }") && link.contains("!current(source) || source.attachId < 0 ||"), "old frames and attach responses cannot recover the bar");
-        int finish = link.indexOf("private void finish(Channel source");
-        int worker = link.indexOf("private Object runStep(Channel source");
-        check(finish > 0 && link.indexOf("if (!current(source)) return;", finish) < link.indexOf("service.finished(owner", finish)
-                && link.indexOf("service.finished(owner", finish) < link.indexOf("steps.post(", finish), "validate completion before posting any reply");
-        check(link.contains("finish(source, id, job);\n            else enqueue"), "done is processed on the reader before the next close frame");
-        check(worker > 0 && link.indexOf("if (!current(source) || service != UseService.current())", worker) < link.indexOf("service.beginStep(owner", worker), "only a current step can establish the owner");
+        // identity-sync P8: UseLink rides the page's link (PageLink) – its end and its attach answers are the link's own
+        String closed = link.substring(link.indexOf("private void unlinked()"));
+        check(closed.indexOf("order.clear();") < closed.indexOf("service.link(owner, false)"), "the link's end tells the bar even between steps, and no waiting step survives it");
+        check(link.contains("if (!stopped && service != null) service.link(owner, true)"), "only this link's attach answer recovers the bar");
+        int finish = link.indexOf("private void finish(String job");
+        int worker = link.indexOf("private Object runStep(UseService service");
+        check(finish > 0 && link.indexOf("order.finished(job);", finish) < link.indexOf("service.finished(owner", finish)
+                && link.indexOf("service.finished(owner", finish) < link.indexOf("reply.result(", finish), "validate completion before the reply");
+        int received = link.indexOf("private void received(");
+        check(received > 0 && link.indexOf("finish(job, reply); return;", received) < link.indexOf("order.received(job);", received), "done is taken at once, never queued behind its run's steps");
+        check(worker > 0 && link.indexOf("if (stopped || service != UseService.current())", worker) < link.indexOf("service.beginStep(owner", worker), "only a current step can establish the owner");
         int askDone = bubble.indexOf("void askDone(boolean keep)");
         int flush = bubble.indexOf("if (endSignal.questionClosed()) { end(true); return; }", askDone);
         check(flush > askDone && bubble.indexOf("question = null;", askDone) < flush
@@ -62,7 +64,6 @@ public final class EndSignalTest {
         check(service.contains("state.link(owner, () ->") && service.contains("shown.linkLost(!up)"), "only the owning link can recover a lost bar on attach");
         check(service.contains("state.finished(new UseState.Run(owner, job), () ->") && service.contains("try { hold.done(); }"), "the wake lock release is guarded by the same owner check as the bubble");
         check(service.contains("if (state.presenting(step)) show();"), "a superseded worker's finally cannot revive the bar");
-        check(link.contains("now - last >= SILENT_MS") && link.contains("try { channelClosed(source); } finally { ws.kill(); }"), "a silent partition gets a bounded close");
         // the tab: an opaque strip with a light rim in a 24 × 56 dp touch area
         String button = source("app/src/main/java/com/teydralab/autark/android/phoneuse/TodoButton.java");
         String tab = button.substring(button.indexOf("private View makeTab()"), button.indexOf("private void toTab("));
@@ -81,7 +82,7 @@ public final class EndSignalTest {
         UseState state = new UseState();
         UseState.Run ask = new UseState.Run(pc, "ask");
         EndSignal signal = new EndSignal();
-        state.step(ask, 0);
+        state.step(ask);
         state.present(ask, same -> {});
         state.finished(new UseState.Run(other, "ask"), () -> signal.ending(true, true, true));
         state.finished(new UseState.Run(pc, "other-job"), () -> signal.ending(true, true, true));
@@ -90,7 +91,7 @@ public final class EndSignalTest {
         state.finished(new UseState.Run(pc, "ask"), () ->
                 check(signal.ending(true, true, true) == EndSignal.Outcome.IGNORE, "own done leaves the question visible"));
         state.link(pc, () -> { throw new AssertionError("disconnect cannot retract confirmed done"); });
-        check(!state.presenting(ask) && !state.inSession(1), "closing with yes must not revive the finished job");
+        check(!state.presenting(ask) && !state.inSession(), "closing with yes must not revive the finished job");
         check(signal.questionClosed() && signal.ending(false, true, true) == EndSignal.Outcome.DONE,
                 "after done then disconnect, closing the question shows confirmed done rather than the old active bar");
         check(!signal.questionClosed(), "a second close cannot repeat done");

@@ -1,5 +1,5 @@
 // A security approval request as the person's to-do (Sicher-Runde 19.11.2026): a choice with "Allow once", "Always:
-// <switch>", "Always: <place>" (when the request names one) and "Decline", chat-free, so it stands in My day and is pushed
+// <switch>", "Always: <place>" (when the request names one) and "Decline", chat-free, so it stands on the Tasks page and is pushed
 // like every new to-do (tasks/give.ts tellGiven). Made by the app itself (SYSTEM_ID, FX1 19.11.2026: the asking agent is
 // named in the title, but the to-do is not its own to finish or drop) with the runtime's own widget; its client id
 // `apr:<request id>` is how an answer finds the request – an agent's own to-do can never carry it. Who may answer how:
@@ -46,8 +46,8 @@ export function questionOf(request: Pick<ApprovalRequest, 'agentName' | 'summary
 /** Makes the to-do; its id, or undefined where there is no task service (tests, a headless start before it). */
 export function openApprovalTodo(s: TodoServices, request: ApprovalRequest): string | undefined {
   if (!s.tasks) return undefined;
-  // TaskServiceImpl's own options (tasks/create.ts CreateOptions): the client id, and the widget is the runtime's
-  const options: { fromRun?: string } & Record<string, unknown> = { clientId: `${PREFIX}${request.id}`, runtimeWidget: true };
+  // the client id, and the widget is the runtime's (tasks/create.ts CreateOptions)
+  const options = { clientId: `${PREFIX}${request.id}`, runtimeWidget: true };
   const view = s.tasks.create({
     title: (request.place?.kind === 'site' && request.capability === 'web' ? questionOf(request) : `${request.agentName} asks: ${request.summary}`).slice(0, 200), assigneeKind: 'human', widget: approvalWidget(request),
     notes: `${SECURITY_LABELS[request.capability]} is closed on ${pcName(s)} until you answer.`, createdBy: SYSTEM_ID, priority: 1,

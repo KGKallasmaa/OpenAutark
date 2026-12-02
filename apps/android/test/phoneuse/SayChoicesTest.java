@@ -55,14 +55,15 @@ public final class SayChoicesTest {
         check(SayChoices.answer("Später").equals("Später"), "any other label answers itself");
     }
 
-    private static void finished() {
+    /** A run's end ('done') changes nothing in who has the phone; it only releases that run's own update hold and bubble (main 4bd9f24a). */
+    private static void finished() throws Exception {
         UseState s = new UseState();
-        check(s.step(run("run_a"), 1_000) == null, "a first step runs");
+        check(s.step(run("run_a")) == null, "a first step runs");
         s.finished(run("run_b"), () -> {});
         s.finished(run("run_a"), () -> {});
         check(s.mode() == UseState.Mode.ACTIVE, "a run's end leaves phone use active");
         UseState held = new UseState();
-        held.step(run("run_a"), 1_000);
+        held.step(run("run_a"));
         held.pause();
         held.finished(run("run_a"), () -> {});
         check(held.mode() == UseState.Mode.PAUSED, "the person's Pause stays");

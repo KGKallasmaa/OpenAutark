@@ -113,9 +113,10 @@ test('Windows, Mac and Linux pages: on a phone a hidden hint offers the link to 
   assert.ok(js.includes(`if (os === 'android' || os === 'iphone') $$('[data-phone-hint]')`));
 });
 
-test('iPhone page: the web app at /app/, Add to Home Screen, Remote ID and code, iOS 17, and the honest phone-use note', () => {
+test('iPhone page: the web app at /app/, Add to Home Screen, My ID and code, iOS 17, and the honest phone-use note', () => {
   const html = platformPages(rel).find((p) => p.slug === 'download/iphone').html;
-  assert.ok(html.includes(`href="${appUrl}/"`) && html.includes('Add to Home Screen') && html.includes('Remote ID') && html.includes('iOS 17'));
+  assert.ok(html.includes(`href="${appUrl}/"`) && html.includes('Add to Home Screen') && html.includes('My ID') && html.includes('iOS 17'));
+  assert.ok(!html.includes('Remote ID') && !/your PC’s|accept on the PC/.test(html), 'identity-sync P5: a code (Company ID or My ID), accepted on a device of the company');
   assert.ok(!html.includes(`href="${site.url}/app/"`), 'never the site\'s own origin');
   assert.ok(html.includes('cannot use other iPhone apps'));
   assert.ok(!html.includes('sets the web app up') && !html.includes('Tailscale'), 'no PC-served web app any more');

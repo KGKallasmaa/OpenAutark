@@ -8,28 +8,29 @@
 // scheduled message requires a chat; a reminder needs none (Quests round 20.11.2026: the kinds are message and reminder). B-080: a stopped
 // schedule without a recorded pause has ended (its runs are used up) – a new spec brings it back. F06 (16.11.2026):
 // list/get show an active schedule another PC fires with its next time (`shown`, never stored).
+// The person's posts fire on every PC of theirs (devices/sync/home.ts scheduleFiresHere): each occurrence's message id is
+// fixed (fire.ts postKey), an interval is stored anchored (so every PC computes the same occurrences), a post already in
+// the chat from another PC is not sent again (`posted`), and after a start, a resume or a clock jump they wait SETTLE_MS
+// (`settleUntil`) so the sync can bring what another PC sent, paused or changed meanwhile.
 // Owns: schedule CRUD, timing and firing. Never: runs agents (the dispatcher claims wakes).
 
 import { HUMAN_ID, newId } from '../../shared/ids.ts';
+import { syncedId } from '../numbers/index.ts';
 import { WorkforceError } from '../../shared/errors.ts';
+import { realTimers, type Timers } from '../flow/timers.ts';
 import type { RuntimeServices, Scheduler } from '../contracts.ts';
 import type { Schedule, ScheduleSpec } from '../../shared/model/tasks.ts';
 import type { NextDueSink } from './next-due.ts';
 import { ScheduleRepo } from './repo.ts';
-import { firesBetween, isOneOff, nextFire, validateSpec } from './spec.ts';
+import { anchoredSpec, firesBetween, isOneOff, nextFire, validateSpec } from './spec.ts';
 import { ScheduleGone, announceCreated, fireSchedule } from './fire.ts';
 
 export const MAX_TIMER_MS = 2 ** 31 - 1; // setTimeout overflows above this (~24.8 days)
+/** How long the person's posts wait after a start, a resume or a clock jump: the sync brings the other PCs' news first. */
+export const SETTLE_MS = 60_000;
 
-export interface Timers {
-  set(fn: () => void, ms: number): unknown;
-  clear(handle: unknown): void;
-}
-
-const realTimers: Timers = {
-  set: (fn, ms) => { const handle = setTimeout(fn, ms); (handle as { unref?: () => void }).unref?.(); return handle; },
-  clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
+/** The one timer shape (shared/flow/timers.ts), still named here for the files that import it from this one. */
+export type { Timers };
 
 export type SchedulerDeps = Pick<RuntimeServices, 'db' | 'bus' | 'clock' | 'wakes' | 'chats' | 'tasks'>
   & Partial<Pick<RuntimeServices, 'host' | 'notifications' | 'log'>>;
@@ -40,6 +41,7 @@ export interface SchedulerOptions {
   maxCatchUp?: number; // 'all' policy cap (default 50)
   maxAgentSchedules?: number; // active schedules per agent (default 200)
   nextDue?: NextDueSink; // told the earliest due time on every arm (undefined: nothing due), settled at stop
+  settleMs?: number; // the person's posts wait this long after a start, resume or clock jump (default SETTLE_MS)
 }
 
 type CreateInput = Parameters<Scheduler['create']>[0];
@@ -58,12 +60,13 @@ export class SchedulerImpl implements Scheduler {
   private immediate = new Set<string>();
   private flushQueued = false;
   private running = false;
+  private settleUntil = 0; // the person's posts wait until then (after a start, resume or clock jump)
 
   constructor(deps: SchedulerDeps, options: SchedulerOptions = {}) {
     this.s = deps;
     this.repo = new ScheduleRepo(deps.db);
     this.timers = options.timers ?? realTimers;
-    this.o = { graceMs: options.graceMs ?? 120_000, maxCatchUp: options.maxCatchUp ?? 50, maxAgentSchedules: options.maxAgentSchedules ?? 200, nextDue: options.nextDue };
+    this.o = { graceMs: options.graceMs ?? 120_000, maxCatchUp: options.maxCatchUp ?? 50, maxAgentSchedules: options.maxAgentSchedules ?? 200, settleMs: options.settleMs ?? SETTLE_MS, nextDue: options.nextDue };
   }
 
   // ------------------------------------------------------------- lifecycle
@@ -72,12 +75,14 @@ export class SchedulerImpl implements Scheduler {
     if (this.running) return;
     this.running = true;
     this.wakeScanAt = this.s.clock.now();
+    this.settleUntil = this.wakeScanAt + this.o.settleMs;
     this.unsubscribe.push(this.s.wakes.onChange(({ agentId, dueAt }) => {
       if (dueAt !== undefined && dueAt <= this.s.clock.now()) this.announce([agentId]);
       this.arm();
     }));
     if (this.s.host) {
       this.unsubscribe.push(this.s.host.onPower(event => {
+        if (event === 'resume') this.settleUntil = this.s.clock.now() + this.o.settleMs;
         if (event === 'resume' || event === 'unlock') this.tick('power');
       }));
     }
@@ -105,7 +110,10 @@ export class SchedulerImpl implements Scheduler {
     if (!this.running) return;
     const now = this.s.clock.now();
     if (this.wakeScanAt > now) this.wakeScanAt = now; // clock went backwards
-    const candidates = [this.repo.nextAt(), this.s.wakes.nextDueAfter(this.wakeScanAt)].filter((t): t is number => t !== undefined);
+    const settling = now < this.settleUntil;
+    const posts = settling ? this.repo.nextAt('posts') : undefined; // the person's posts wait for the sync
+    const candidates = [this.repo.nextAt(settling ? 'others' : 'all'), posts === undefined ? undefined : Math.max(posts, this.settleUntil), this.s.wakes.nextDueAfter(this.wakeScanAt)]
+      .filter((t): t is number => t !== undefined);
     const due = candidates.length ? Math.min(...candidates) : undefined;
     try { this.o.nextDue?.report(due); } catch (error) { this.s.log?.warn('next-due report failed', { error: String(error) }); }
     if (due === undefined) { this.expectedAt = undefined; return; }
@@ -119,9 +127,11 @@ export class SchedulerImpl implements Scheduler {
     const now = this.s.clock.now();
     if (source === 'timer' && this.expectedAt !== undefined && Math.abs(now - this.expectedAt) > 60_000) {
       this.s.log?.info('scheduler: clock jump detected', { driftMs: now - this.expectedAt });
+      this.settleUntil = now + this.o.settleMs; // the PC slept: its links come back first
     }
+    const which = now < this.settleUntil ? 'others' : 'all';
     for (let batch = 0; batch < 20; batch++) {
-      const due = this.repo.due(now, 100);
+      const due = this.repo.due(now, 100, which);
       for (const schedule of due) this.fire(schedule, now);
       if (due.length < 100) break;
     }
@@ -143,12 +153,13 @@ export class SchedulerImpl implements Scheduler {
     if (input.kind === 'reminder' && input.ownerId === HUMAN_ID) throw new WorkforceError('bad_request', 'Reminders belong to agents; the person keeps a time as a to-do (its at).');
     if (input.ownerId !== HUMAN_ID && this.repo.activeCount(input.ownerId) >= this.o.maxAgentSchedules) throw new WorkforceError('conflict', 'Too many active schedules for this agent.');
     const schedule: Schedule = {
-      id: newId('sch', now), ownerId: input.ownerId, kind: input.kind, title: input.title.trim() || input.kind, spec: input.spec,
+      // identity-sync P4: a new schedule's id is this device's next stamp of its owner (runtime/numbers syncedId)
+      id: syncedId(this.s.db, 'sch', now, input.ownerId), ownerId: input.ownerId, kind: input.kind, title: input.title.trim() || input.kind, spec: anchoredSpec(input.spec, now),
       payload: input.payload ?? {}, runs: 0, active: input.active ?? true, createdAt: now,
     };
     if (input.conversationId) schedule.conversationId = input.conversationId;
     if (input.taskId) schedule.taskId = input.taskId;
-    const first = this.firstFire(input.spec, now);
+    const first = this.firstFire(schedule.spec, now);
     if (first === undefined) schedule.active = false; else schedule.nextAt = first;
     this.repo.insert(schedule);
     this.s.bus.emit('schedule.upserted', schedule);
@@ -164,7 +175,7 @@ export class SchedulerImpl implements Scheduler {
     if (patch.spec) {
       const error = validateSpec(patch.spec, { minEveryMs: 60_000 });
       if (error) throw new WorkforceError('bad_request', error);
-      schedule.spec = patch.spec;
+      schedule.spec = anchoredSpec(patch.spec, this.s.clock.now());
     }
     if (patch.title !== undefined) schedule.title = patch.title.trim() || schedule.title;
     if (patch.conversationId) schedule.conversationId = patch.conversationId; // Settings › Scheduled: a message moves to another chat
@@ -199,19 +210,9 @@ export class SchedulerImpl implements Scheduler {
     return schedule && this.shown(schedule);
   }
 
-  runNow(id: string): void {
-    const schedule = this.require(id);
-    const now = this.s.clock.now();
-    this.execute(schedule, now);
-    schedule.runs += 1;
-    schedule.lastAt = now;
-    this.repo.save(schedule);
-    this.s.bus.emit('schedule.upserted', this.shown(schedule));
-  }
-
   /**
-   * Feedback F06 (16.11.2026): a schedule as it is read. One PC fires each (devices/sync/tables.ts placeSchedules), so on
-   * every other PC an active schedule keeps no due time; read there, it carries the next time its spec gives – its
+   * Feedback F06 (16.11.2026): a schedule as it is read. An agent's fires on the PC it runs on (devices/sync/tables.ts
+   * placeSchedules), so on every other PC it keeps no due time; read there, it carries the next time its spec gives – its
    * display, never written to the row (firing stays with repo.nextAt/take on the PC that fires it).
    */
   private shown(schedule: Schedule): Schedule {
@@ -266,7 +267,7 @@ export class SchedulerImpl implements Scheduler {
     const active = next !== undefined && (spec.maxRuns === undefined || runs < spec.maxRuns);
     const taken = this.repo.take(schedule.id, occurrence, {
       nextAt: active ? next : undefined, lastAt: occurrences.length ? now : schedule.lastAt ?? now,
-      addRuns: occurrences.length, active, lease: `${this.lease}:${now}`,
+      addRuns: occurrences.length, active, lease: `${this.lease}:${now}`, spec, // bridge 0.3.21: an old interval's start is stored with it
     });
     if (!taken) return; // another process (or a re-entrant tick) fired this occurrence
     for (const at of occurrences) {
@@ -278,9 +279,9 @@ export class SchedulerImpl implements Scheduler {
   }
 
   /**
-   * 24.11.2026 (no main PC): whether the post of this occurrence – or of a later one – is already in the chat: the PC that
-   * fired while this one was off sent it, and the row came here with sync (meta.scheduleId + plannedAt, no extra field).
-   * A PC that comes back and finds its old due time then only moves on. Reminders wake an agent on one PC (standIn).
+   * Whether the post of this occurrence – or of a later one – is already in the chat: another PC of the person's fired it
+   * and the row came here with the sync (meta.scheduleId + plannedAt, no extra field). A PC that comes back and finds its
+   * old due time then only moves on. Reminders wake an agent on the one PC it runs on.
    */
   private posted(schedule: Schedule, occurrence: number): boolean {
     if (schedule.kind !== 'message' || !schedule.conversationId) return false;

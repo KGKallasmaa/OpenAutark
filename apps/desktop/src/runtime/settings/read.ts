@@ -1,7 +1,7 @@
 // What a read of <data>/settings.json applies: the file holds every setting (schema.ts writes it whole); a key it
 // lacks or sets to null means its default. Each section is checked on its own against the last good settings, so
 // one invalid section never costs the others. An older file that held only the values differing from the defaults
-// reads the same way – the next write makes it whole. Also the one-time move of the old database rows into the file.
+// reads the same way – the next write makes it whole.
 // Owns: these rules and the notice text. Never: reads or writes files, emits events (service.ts).
 
 import { isDeepStrictEqual } from 'node:util';
@@ -71,18 +71,6 @@ export function sectionProblem(section: string, value: unknown, base: Settings, 
   }
 }
 
-/** Fold old wake choices before applying defaults. An explicit true wins; a lone saved choice is kept. */
-function migrateWakePreference(file: Plain): Plain {
-  const day = file.day;
-  if (!isPlain(day) || typeof day.keepAwake !== 'boolean') return file;
-  const { keepAwake, ...rest } = day;
-  const prefs = file.preferences;
-  if (prefs != null && !isPlain(prefs)) return { ...file, day: rest }; // leave the invalid section to normal validation
-  const pcWake = prefs?.keepPcAwake;
-  if (pcWake != null && typeof pcWake !== 'boolean') return { ...file, day: rest };
-  return { ...file, day: rest, preferences: { ...prefs, keepPcAwake: keepAwake || pcWake === true } };
-}
-
 export interface ReadSettings {
   settings: Settings;
   problems: FileProblem[];
@@ -99,7 +87,6 @@ export interface ReadSettings {
  * version no longer has never costs the whole section. "$schema" (the file's pointer to its JSON Schema) is no section.
  */
 export function settingsFrom(file: Plain, base: Settings, defaults: Settings): ReadSettings {
-  file = migrateWakePreference(file);
   const problems: FileProblem[] = [];
   const rejected: Plain = {};
   const dropped: string[] = [];

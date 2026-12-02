@@ -25,6 +25,7 @@ public final class ReconnectTest {
         probe(FakeWs.Mode.RELAY_ANSWERS, true);
         checkCutsBackoff();
         refusalInWords();
+        beatEchoed();
         System.out.println(assertions + " reconnect assertions passed.");
     }
 
@@ -32,7 +33,7 @@ public final class ReconnectTest {
     private static void refusalInWords() {
         for (String code : new String[] { "unavailable", "offline", "not-found" }) {
             String text = RelayLink.refusal(code);
-            check(text.startsWith("This PC is not online right now."), "a PC that is off says so (" + code + ")");
+            check(text.startsWith("This device is not online right now."), "a device that is off says so (" + code + ")");
             check(!text.contains("(" + code + ")"), "no raw code in the sentence (" + code + ")");
         }
         String other = RelayLink.refusal("busy");
@@ -50,8 +51,27 @@ public final class ReconnectTest {
         check(PhoneConnection.limitUntil(dec2 + 3_600_000, dec2 + day) == 0, "past 00:00 UTC: over");
     }
 
+    /** identity-sync P1 (30.11.2026): the meeting server's text beat is echoed as is – inbound data that keeps its host awake. */
+    private static void beatEchoed() throws Exception {
+        try (FakeWs server = new FakeWs(FakeWs.Mode.RELAY_ANSWERS)) {
+            RelayLink link = new RelayLink(Crypto.newSeed(), Collections.emptyMap(), new RelayLink.Events() {
+                @Override public void presence(boolean online) {}
+                @Override public void down(String reason) {}
+            });
+            link.connect(server.url());
+            String hello = server.texts.poll(2, TimeUnit.SECONDS);
+            check(hello != null && hello.contains("\"hello\""), "the hello came first");
+            FakeWs.send(server.last, 0x1, "{\"t\":\"beat\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String echo = server.texts.poll(2, TimeUnit.SECONDS);
+            check(echo != null && Json.str(Json.object(echo), "t").equals("beat") && Json.object(echo).size() == 1, "the beat is echoed as is (" + echo + ")");
+            check(link.isUp(), "the link stays up");
+            link.close();
+        }
+    }
+
     private static void backoff() {
-        long[] behind = { 500, 1_000, 2_000, 5_000, 10_000, 10_000, 10_000 };
+        // the one waiting rule (phoneuse/Again): behind the LINK pace, in front the FRONT pace
+        long[] behind = { 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000 };
         long[] front = { 500, 1_000, 2_000, 2_000, 2_000, 2_000, 2_000 }; // owner 27.11.2026: in front the steps stay short
         for (int i = 0; i < behind.length; i++) {
             check(PhoneConnection.backoff(i, false) == behind[i], "backoff step " + i + " behind");
@@ -136,24 +156,24 @@ public final class ReconnectTest {
         }
     }
 
-    /** After several failed tries the next one waits 5 s; check() makes it happen at once. */
+    /** After several failed tries the next one waits 8 s; check() makes it happen at once. */
     private static void checkCutsBackoff() throws Exception {
         try (FakeWs server = new FakeWs(FakeWs.Mode.REFUSE)) {
             byte[] pcSeed = Crypto.newSeed();
             byte[] pcPub = Crypto.ed25519Public(pcSeed);
             List<PhoneConnection.Pc> pcs = Collections.singletonList(new PhoneConnection.Pc(Crypto.fingerprint(pcPub), Crypto.b64url(pcPub), "Test PC", "dev_pc"));
-            PhoneConnection.Paired paired = new PhoneConnection.Paired(server.url(), Crypto.b64url(Crypto.newSeed()), "dev_phone", "token", pcs);
+            PhoneConnection.Paired paired = new PhoneConnection.Paired(server.url(), Crypto.b64url(Crypto.newSeed()), "dev_phone", pcs);
             AtomicReference<String> status = new AtomicReference<>("");
             PhoneConnection connection = new PhoneConnection(paired, (text, connected) -> status.set(text));
             connection.front(false); // behind: the long steps (in front they stop at 2 s)
             connection.start(0, "gate", new UiFiles(path -> null));
             try {
                 for (int i = 0; i < 4; i++) check(server.acceptTimes.poll(6, TimeUnit.SECONDS) != null, "try " + (i + 1) + " reached the stand-in");
-                long fourth = System.currentTimeMillis(); // the next pause is 5 s
+                long fourth = System.currentTimeMillis(); // the next pause is 8 s
                 Thread.sleep(200);
                 connection.check();
                 Long next = server.acceptTimes.poll(3, TimeUnit.SECONDS);
-                check(next != null && next - fourth < 1_500, "check() tried again at once instead of after 5 s");
+                check(next != null && next - fourth < 1_500, "check() tried again at once instead of after 8 s");
                 check(connection.pcName() == null, "no channel, no PC name");
             } finally {
                 connection.stop();

@@ -1,5 +1,5 @@
-// B-084 the link-up race (devices/mesh.ts + mesh-retry.ts): a PC dials one that has not stored it yet (the roster has
-// not merged there): a 4003 within 10 s of this PC's row gets exactly one more dial after RACE_RETRY_MS; a later
+// B-084 the link-up race (devices/mesh.ts + mesh-retry.ts): a PC dials one that has not stored it yet (the devices list
+// has not arrived there): a 4003 within 10 s of this PC's row gets exactly one more dial after RACE_RETRY_MS; a later
 // refusal still ends the retries; in a row's first minute both sides retry after a close, later only the smaller id.
 // In-process socket pairs, manual clock and timers: nothing runs that a test does not fire.
 
@@ -16,7 +16,11 @@ type HandTimers = Timers & { fire(): void; count(): number; delays: number[] };
 interface Pc { id: string; fingerprint: string; address: string; mesh: DeviceMesh; db: ReturnType<typeof memoryDb>; clock: ManualClock; timers: HandTimers }
 
 const pcs = new Map<string, Pc>();
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Handshakes under way: a link's handshake is asynchronous WebCrypto (the link core, identity-sync P3). */
+let handshakes = 0;
+/** Lets what the last step started run out: 20 ms, every handshake to its end (≤ 5 s), 20 ms for what follows it. */
+const settle = async () => { await sleep(20); for (let i = 0; i < 1_000 && handshakes > 0; i++) await sleep(5); await sleep(20); };
 
 function handTimers(): HandTimers {
   const queue = new Map<number, () => void>();
@@ -40,7 +44,8 @@ async function pc(name: string, address: string): Promise<Pc> {
     db, identity, clock, log: silentLog, bus: recordingBus().bus, timers,
     dial: async (target) => {
       const [mine, theirs] = socketPair();
-      void pcs.get(target)!.mesh.accept(theirs).catch(() => {});
+      handshakes++;
+      void pcs.get(target)!.mesh.accept(theirs).catch(() => {}).finally(() => { handshakes--; });
       return mine;
     },
   });
@@ -58,7 +63,7 @@ async function two() {
   return x.id < y.id ? { low: x, high: y } : { low: y, high: x };
 }
 
-/** `node` stores `other` the way the roster merge does, without dialing (that PC "merges later"). */
+/** `node` stores `other` the way the devices list does when it arrives, without dialing (that PC "takes it later"). */
 const store = (node: Pc, other: Pc, pairedAt: number) => new DevicesRepo(node.db).upsert({
   id: other.id, name: 'Other', kind: 'pc', role: 'home', fingerprint: other.fingerprint, publicKey: other.mesh.selfInfo().pub,
   addresses: [other.address], caps: {}, status: 'offline', self: false, pairedAt, lastSeenAt: pairedAt,
@@ -69,12 +74,12 @@ for (const side of ['low', 'high'] as const) {
   test(`a refusal right after linking (${side} id dials first) gets one more dial, which links once the other PC stored this one`, async () => {
     const pair = await two();
     const [dialer, other] = side === 'low' ? [pair.low, pair.high] : [pair.high, pair.low];
-    dialer.mesh.add(other.mesh.selfInfo(), { side: 'joiner' }); // the other PC has not merged the roster yet
+    dialer.mesh.add(other.mesh.selfInfo(), { side: 'joiner' }); // the other PC has not taken the devices list yet
     await settle();
     assert.equal(linked(dialer, other), false);
     assert.equal(dialer.timers.count(), 1, 'one retry, not the end');
     assert.equal(dialer.timers.delays.at(-1), RACE_RETRY_MS);
-    store(other, dialer, other.clock.now()); // the roster arrives there
+    store(other, dialer, other.clock.now()); // the devices list arrives there
     dialer.clock.advance(RACE_RETRY_MS);
     dialer.timers.fire();
     await settle();

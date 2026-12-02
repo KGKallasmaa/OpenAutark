@@ -4,16 +4,15 @@
 // AI's question (phone.say ask, agreed) makes that job active, also after Pause or ✕. A touch or typing of the person on
 // the screen changes nothing here (owner 20.11.2026: "dass ich klicken kann und da kann sie einfach weitermachen"): the
 // AI's next look at the screen shows what their touch changed.
-// A job is the PC's run (the request's `job`); every job the person ended stays refused, also after a newer job ran
-// (the last ENDED_KEPT of them). A PC without job ids (older desktop) gets one job per session, which ends SESSION_MS
-// after the last step. The refusals are facts in the AI's own view with its next step. Pure Java, no Android:
+// A job is the PC's run (the request's `job`, sent by every PC since 0.3.6 – phones assume 0.3.21 or newer, Einfach-Runde 2
+// point 30: the per-session job for PCs without job ids is gone); every job the person ended stays refused, also after a
+// newer job ran (the last ENDED_KEPT of them). The refusals are facts in the AI's own view with its next step. Pure Java, no Android:
 // UseService asks it before every step and tells it about the person's buttons and answers; UseBubble shows it.
 // Never: lets a step run while paused or ended, or lifts the person's Pause or ✕ by itself.
 package com.teydralab.autark.android.phoneuse;
 
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -28,8 +27,6 @@ final class UseState {
         Refusal(String code, String message) { this.code = code; this.message = message; }
     }
 
-    /** Without a job id, a pause in steps this long starts a new job (ended no longer applies). */
-    static final long SESSION_MS = 5 * 60_000;
     /** How many ended jobs are remembered (a late step of an older one is still refused). */
     static final int ENDED_KEPT = 64;
 
@@ -39,7 +36,8 @@ final class UseState {
     static final String ENDED = "The person ended my phone use for this task with ✕; this step did not run, and the phone "
             + "stays theirs for this task. I finish it another way, or tell them in the chat what is left on the phone.";
 
-    /** Job ids belong to the PC that sent them. No job id is not a wildcard. */
+    /** Job ids belong to the PC that sent them (main 4bd9f24a: a Run is the link's owner plus its job). No job id is not a
+     *  wildcard: it is one job of its own (Einfach-Runde 2 point 30 – no per-session job for PCs without ids). */
     static final class Run {
         final Object link;
         final String job;
@@ -61,33 +59,23 @@ final class UseState {
     private Mode mode = Mode.ACTIVE;
     private Run job;
     private final Set<Run> endedJobs = new LinkedHashSet<>();
-    private boolean endedWithoutJob;
-    private static final long NO_STEP = Long.MIN_VALUE / 2;
-    private long lastStep = NO_STEP;
-    // The shown bubble names the latest agent; previous agents can still have outstanding phone jobs.
-    private final Map<Run, Long> updateJobs = new HashMap<>();
+    // The shown bubble names the latest agent; previous agents can still have outstanding phone jobs (their update hold).
+    private final Set<Run> updateJobs = new HashSet<>();
     // Each admitted step has its own Run instance, even within the same job. Old workers may not redraw.
     private Run presented;
 
     synchronized Mode mode() { return mode; }
 
-    /** A run between two steps (including Pause) is not idle. Old clients can go quiet without sending done. */
-    synchronized boolean inSession(long now) {
-        updateJobs.entrySet().removeIf(entry -> entry.getKey().job == null && now - entry.getValue() > SESSION_MS);
-        return !updateJobs.isEmpty();
-    }
+    /** A run between two steps (including Pause) is not idle: a silent update waits (UpdateIdle). */
+    synchronized boolean inSession() { return !updateJobs.isEmpty(); }
 
-    /** Before each step: null lets it run; else why not. A PC without job ids has a time-bounded session. */
-    synchronized Refusal step(Run run, long now) {
-        boolean sameSession = job != null && job.link == run.link && now - lastStep <= SESSION_MS;
-        if (run.job == null && !sameSession) endedWithoutJob = false;
-        boolean ended = run.job != null ? endedJobs.contains(run) : endedWithoutJob;
-        if (ended) { lastStep = now; return new Refusal("ended", ENDED); }
+    /** Before each step: null lets it run; else why not. */
+    synchronized Refusal step(Run run) {
+        if (endedJobs.contains(run)) return new Refusal("ended", ENDED);
         if (mode == Mode.ENDED) mode = Mode.ACTIVE; // a new job: the ✕ was for the one before
         job = run;
-        lastStep = now;
         if (mode == Mode.PAUSED) return new Refusal("paused", PAUSED_PERSON);
-        updateJobs.put(run, now);
+        updateJobs.add(run);
         return null;
     }
 
@@ -112,12 +100,11 @@ final class UseState {
     }
 
     /** The person's ✓ to the AI's question for `job`: phone use is active for that job, after a Pause or ✕ too. */
-    synchronized void agreed(Run run, long now) {
-        if (run.job != null) endedJobs.remove(run); else endedWithoutJob = false;
+    synchronized void agreed(Run run) {
+        endedJobs.remove(run);
         job = run;
         mode = Mode.ACTIVE;
-        lastStep = now;
-        updateJobs.put(run, now);
+        updateJobs.add(run);
     }
 
     /** A past run may release only its own update hold. The current owner and job must both match to report done. */
@@ -125,7 +112,6 @@ final class UseState {
         updateJobs.remove(run);
         if (!run.equals(presented)) return;
         presented = null;
-        if (run.equals(job)) lastStep = NO_STEP;
         report.run();
     }
 
@@ -142,9 +128,8 @@ final class UseState {
         mode = Mode.ENDED;
         if (presented != null) job = presented;
         presented = null;
-        updateJobs.remove(job);
-        if (job == null || job.job == null) endedWithoutJob = true;
-        else {
+        if (job != null) {
+            updateJobs.remove(job);
             endedJobs.add(job);
             if (endedJobs.size() > ENDED_KEPT) endedJobs.remove(endedJobs.iterator().next());
         }

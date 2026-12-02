@@ -19,8 +19,8 @@ export default function downloadPage(rel) {
     windows: `Code-signed. Windows may show a blue box once: choose <em>“More info”</em>, check that the publisher is <strong>Open Source Developer Meral Anna Hees</strong>, and only then choose <em>“Run anyway”</em>. Otherwise choose <em>“Don’t run”</em>. The install needs no admin rights; Windows then asks for one optional permission so agents can operate the screen. You can say <em>No</em>.`,
     mac: `macOS refuses once: <em>System Settings → Privacy &amp; Security → Open Anyway</em>.`,
     linux: `<code>chmod +x</code> and run. Needs libnss3 and libasound2 (Ubuntu 24.04: <code>sudo apt install libnss3 libasound2t64</code>), no libfuse2 needed. Plus a system keyring.`,
-    android: `Allow installs from your browser once, then type your PC’s Remote ID.`,
-    iphone: `Open the web app in Safari, <em>Share</em> → <em>Add to Home Screen</em>, type your PC’s Remote ID. No App Store, no Apple account.`,
+    android: `Allow installs from your browser once, then <em>Enter a code</em>: your My ID.`,
+    iphone: `Open the web app in Safari, <em>Share</em> → <em>Add to Home Screen</em>, then <em>Enter a code</em>: your My ID. No App Store, no Apple account.`,
   };
 
   return page({
@@ -82,7 +82,7 @@ ${rel.sums && Object.keys(rel.sums).length ? `      <table>
 
       <h2 id="updates">Updates</h2>
       <p>${site.name} checks GitHub Releases every minute while the window is open and every 15 minutes from the tray. A small icon appears only when an update exists. On Windows and Linux one click downloads it, verifies it against the SHA-512 in the update manifest, installs it, and the app opens again by itself. Your agents, chats and settings stay where they are.</p>
-      <p>On macOS the app replaces itself where macOS allows it, and otherwise the icon leads to the download. That path is new and has not run on a real Mac yet. The Android app shows a line at the top when a new APK exists; <em>Update</em> downloads it in the app with its progress, and Android installs it after you confirm. A later update may also install by itself, without a dialog, while the app is idle (Android 12 or newer, once installs from ${site.name} are allowed; Android can still ask). Most changes need none, because the interface comes from your PC.</p>
+      <p>On macOS the app replaces itself where macOS allows it, and otherwise the icon leads to the download. That path is new and has not run on a real Mac yet. The Android app shows a line at the top when a new APK exists; <em>Update</em> downloads it in the app with its progress, and Android installs it after you confirm. A later update may also install by itself, without a dialog, while the app is idle (Android 12 or newer, once installs from ${site.name} are allowed; Android can still ask). Most changes need none, because the interface comes from your company’s devices.</p>
 
       <h2 id="links">Permanent links</h2>
       <p>Use these addresses to link to ${site.name} from anywhere: in posts, docs or from the app itself. Each one opens the page for that platform here, even if the release channel moves; the file itself is on <a href="${site.url}/download/" rel="noopener">our download page</a>. The older <code>${site.url}/download/windows</code>, <code>/mac</code> and <code>/linux</code> addresses keep working and open the platform pages.</p>

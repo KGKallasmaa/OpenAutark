@@ -5,12 +5,20 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AppPhones, FIELD_MAX, OLD_APP_OPEN, OLD_APP_SAY, PHONE_USE_OFF, phoneGone, phoneLate, safeNode } from '../../../src/runtime/phone/app-driver.ts';
+import { AppPhones, FIELD_MAX, PHONE_USE_OFF, phoneGone, phoneLate, safeNode } from '../../../src/runtime/phone/app-driver.ts';
 import { mergedPhones } from '../../../src/runtime/phone/drivers.ts';
 import type { PhoneUseRequest } from '../../../src/shared/api/methods-phone.ts';
 import { WorkforceError } from '../../../src/shared/errors.ts';
-import { HandTimers } from '../remote/rig.ts';
 import { recordingBus } from '../devices/fakes.ts';
+
+/** One-shot timers fired by hand: `fire(ms)` runs the ones set for at most `ms`. */
+class HandTimers {
+  private next = 1;
+  readonly pending = new Map<number, { fn: () => void; ms: number }>();
+  set(fn: () => void, ms: number): unknown { const id = this.next++; this.pending.set(id, { fn, ms }); return id; }
+  clear(handle: unknown): void { this.pending.delete(handle as number); }
+  fire(ms: number): void { for (const [id, timer] of [...this.pending]) if (timer.ms <= ms) { this.pending.delete(id); timer.fn(); } }
+}
 
 function rig(idleMs?: number) {
   const { bus } = recordingBus();
@@ -300,12 +308,12 @@ test('say: a line goes as op say within the step limit; a question waits up to 7
   await assert.rejects(phones.say(undefined, ' \n ', undefined), (error: unknown) => error instanceof WorkforceError && error.code === 'bad_request');
 });
 
-test('say on an app older than 0.3.15 ("Unknown step say.") reads as OLD_APP_SAY; the phone\'s other refusals pass through', async () => {
+test('say: the phone\'s refusals pass through in its own words (an app below the 0.3.21 floor gets none of its own)', async () => {
   const { phones, requests, reply } = rig();
   const old = phones.say(undefined, 'Hello', ['✓']);
   await tick();
   reply('dev_phone0000001', requests[0].id, { error: { code: 'bad_request', message: 'Unknown step say.' } });
-  await assert.rejects(old, (error: unknown) => error instanceof WorkforceError && error.code === 'unavailable' && error.message === OLD_APP_SAY);
+  await assert.rejects(old, (error: unknown) => error instanceof WorkforceError && error.code === 'bad_request' && error.message === 'Unknown step say.');
   const ended = phones.say(undefined, 'Hello', undefined, { job: 'run_abc' });
   await tick();
   reply('dev_phone0000001', requests[1].id, { error: { code: 'ended', message: 'The person ended my phone use for this task with ✕.' } });
@@ -393,7 +401,7 @@ test('a run without a phone step for the idle time sends done; a new step or a w
 });
 
 // Konrad 19.11.2026 guessed SimplySign's package twice and never opened it: an app opens by the name under its icon.
-test('open with app sends the name; an app that knows only packages says so in my words', async () => {
+test('open with app sends the name; the phone\'s answer and its refusals come back as they are', async () => {
   const { phones, requests, reply } = rig();
   const named = phones.open(undefined, { app: 'SimplySign' });
   await tick();
@@ -402,13 +410,8 @@ test('open with app sends the name; an app that knows only packages says so in m
   reply('dev_phone0000001', requests[0].id, { result: { opened: 'com.assecods.certum.simplysign' } });
   assert.equal(await named, 'com.assecods.certum.simplysign');
 
-  const old = phones.open(undefined, { app: 'SimplySign' });
-  await tick();
-  reply('dev_phone0000001', requests[1].id, { error: { code: 'bad_request', message: 'Give an http(s) link or a package name.' } });
-  await assert.rejects(old, (error: unknown) => error instanceof WorkforceError && error.code === 'unavailable' && error.message === OLD_APP_OPEN);
-
   const missing = phones.open(undefined, { app: 'Banking' });
   await tick();
-  reply('dev_phone0000001', requests[2].id, { error: { code: 'not_found', message: 'No app named "Banking" is on this phone. Its apps: Chrome, WhatsApp.' } });
+  reply('dev_phone0000001', requests[1].id, { error: { code: 'not_found', message: 'No app named "Banking" is on this phone. Its apps: Chrome, WhatsApp.' } });
   await assert.rejects(missing, (error: unknown) => error instanceof WorkforceError && error.code === 'not_found' && /Its apps: Chrome/.test(error.message));
 });

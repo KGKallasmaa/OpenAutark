@@ -1,7 +1,7 @@
 // PwaService access rules: a phone/browser device token works exactly while its accepted device row and token
-// exist (B-078 D5, no switch), a pairing link is one-time; push config and subscriptions are
-// bound to the calling device (DEV5A); B-087: one held from another of my PCs counts as on. The PC is served
-// by `tailscale serve` here (SERVED, a fake status): B-075 refuses a link a phone cannot reach (pwa/phone-reach.test.ts).
+// exist (B-078 D5, no switch); push config and subscriptions are bound to the calling device (DEV5A); B-087: one held
+// from another of my PCs counts as on. The PC is served by `tailscale serve` here (SERVED, a fake status). A paired device
+// is made by pair.ts (the pairing flow ends in an accepted row and a token; the PC serves no pairing link any more).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,9 +10,11 @@ import { createECDH } from 'node:crypto';
 import { PushService } from '../../../src/runtime/pwa/push.ts';
 import { PwaService } from '../../../src/runtime/pwa/service.ts';
 import { VapidKeys } from '../../../src/runtime/pwa/vapid.ts';
-import { keepSubs } from '../../../src/runtime/devices/sync/held-push.ts';
+import { SUBS_NS } from '../../../src/runtime/pwa/held.ts';
+import { KvRepo } from '../../../src/runtime/store/kv.ts';
 import type { PwaState } from '../../../src/shared/model/devices.ts';
 import { ManualClock, fakeHost, memoryDb, recordingBus, silentLog } from '../devices/fakes.ts';
+import { pairDevice } from './pair.ts';
 
 /** `tailscale serve status --json` of a PC whose https address forwards to the app's port. */
 const SERVED = async () => JSON.stringify({ TCP: { 8443: { HTTPS: true } }, Web: { 'pc.tail1.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:47811' } } } } });
@@ -34,12 +36,10 @@ function setup() {
   return { pwa, settings, db, clock };
 }
 
-const secretOf = (url: string) => /#pair=([^&]+)/.exec(url)?.[1] ?? '';
-
 test('B-078: no switch gates a paired device – its token works while its row and token exist, Remove ends it', async () => {
-  const { pwa, settings } = setup();
-  const { token, deviceId } = pwa.exchange(secretOf((await pwa.link({ name: 'Phone' })).url), { kind: 'phone' });
-  assert.deepEqual(pwa.authenticate(token), { kind: 'device', deviceId, capabilities: ['todo', 'chat', 'tasks', 'settings', 'manage', 'permissions'] }, 'one tier: a paired phone is the owner (permissions count on a secure transport)');
+  const { pwa, settings, db } = setup();
+  const { token, deviceId } = pairDevice(pwa, db, 'Phone');
+  assert.deepEqual(pwa.authenticate(token), { kind: 'device', deviceId }, 'one tier: a paired phone is the owner (what needs a secure transport is the method\'s rule)');
   settings.pwa.enabled = false;
   assert.equal(pwa.authenticate(token)?.kind, 'device', 'the old switch value changes nothing');
   assert.equal((await pwa.state()).enabled, true, 'and the state never says "off"');
@@ -48,27 +48,20 @@ test('B-078: no switch gates a paired device – its token works while its row a
   assert.equal(pwa.revoked(token), true);
 });
 
-test('a token issued before B-078 keeps no permissions it never had', async () => {
+test('a token issued before B-078 reads like every other (Einfach-Runde 2: the rules apply to everyone)', async () => {
   const { pwa, db } = setup();
-  const before = pwa.exchange(secretOf((await pwa.link({ name: 'Old browser' })).url), { kind: 'browser' });
+  const before = pairDevice(pwa, db, 'Old browser', 'browser');
   db.run(`UPDATE tokens SET scope = '["todo","chat","tasks","settings","manage"]' WHERE device_id = ?`, [before.deviceId]); // as 0.3.x issued it
-  assert.deepEqual(pwa.authenticate(before.token), { kind: 'device', deviceId: before.deviceId, capabilities: ['todo', 'chat', 'tasks', 'settings', 'manage'] });
+  assert.deepEqual(pwa.authenticate(before.token), { kind: 'device', deviceId: before.deviceId });
 });
 
-test('a pairing link is one-time, with or without the old switch', async () => {
-  const { pwa, settings } = setup();
-  settings.pwa.enabled = false;
-  const secret = secretOf((await pwa.link()).url);
-  assert.ok(pwa.exchange(secret).token);
-  assert.throws(() => pwa.exchange(secret), (error: { code?: string }) => error.code === 'forbidden'); // one-time
-});
-
-test('pairPhone stores the phone with its key and issues a full-access token; another key cannot take its id', () => {
-  const { pwa } = setup();
+test('pairPhone stores the phone with its key and no token (identity-sync P8: its link and row name it); another key cannot take its id', () => {
+  const { pwa, db } = setup();
   const pub = Buffer.alloc(32, 9).toString('base64url');
   const issued = pwa.pairPhone({ id: 'dev_phonepair01', name: 'Pixel 8', publicKey: pub });
   assert.equal(issued.deviceId, 'dev_phonepair01');
-  assert.equal(pwa.authenticate(issued.token)?.kind, 'device');
+  assert.equal('token' in issued, false, 'no token: the phone\'s link names it');
+  assert.equal(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM tokens WHERE device_id = ?', ['dev_phonepair01'])?.n, 0);
   assert.throws(() => pwa.pairPhone({ id: 'dev_phonepair01', name: 'Other', publicKey: Buffer.alloc(32, 8).toString('base64url') }), (error: { code?: string }) => error.code === 'conflict');
   assert.throws(() => pwa.pairPhone({ id: 'dev_phonepair02', name: 'Bad', publicKey: 'AAAA' }), (error: { code?: string }) => error.code === 'bad_request');
 });
@@ -84,8 +77,8 @@ test('pushConfig (DEV5A): the VAPID key for any paired device, "subscribed" only
     db, clock, bus, log: silentLog, push, port: () => 47811, qr: async () => 'data:image/png;base64,', interfaces: () => ({}), serveStatus: SERVED,
     settings: { get: () => settings, update: () => settings } as unknown as SettingsService,
   });
-  const phone = pwa.exchange(secretOf((await pwa.link({ name: 'Pixel' })).url), { kind: 'phone' });
-  const other = pwa.exchange(secretOf((await pwa.link({ name: 'Tablet' })).url), { kind: 'browser' });
+  const phone = pairDevice(pwa, db, 'Pixel');
+  const other = pairDevice(pwa, db, 'Tablet', 'browser');
   const scope = pwa.authenticate(phone.token);
   const ua = createECDH('prime256v1');
   ua.generateKeys();
@@ -114,7 +107,7 @@ test('pushConfig (DEV5A): the VAPID key for any paired device, "subscribed" only
   assert.equal((await pwa.pushConfig(undefined)).pushReady, true, 'B-078: the old switch does not stop push');
 });
 
-test('B-087: a phone subscribed at another of my PCs is "on" here too (held through the roster), under this PC\'s own key', async () => {
+test('B-087: a phone subscribed at another of my PCs is "on" here too (held through the sync), under this PC\'s own key', async () => {
   const db = memoryDb();
   const clock = new ManualClock();
   const host = fakeHost();
@@ -124,11 +117,11 @@ test('B-087: a phone subscribed at another of my PCs is "on" here too (held thro
     db, clock, bus: recordingBus().bus, log: silentLog, push, port: () => 47811, qr: async () => 'data:image/png;base64,', interfaces: () => ({}), serveStatus: SERVED,
     settings: { get: () => settings, update: () => settings } as unknown as SettingsService,
   });
-  const phone = pwa.exchange(secretOf((await pwa.link({ name: 'iPhone' })).url), { kind: 'phone' });
-  const other = pwa.exchange(secretOf((await pwa.link({ name: 'Tablet' })).url), { kind: 'browser' });
+  const phone = pairDevice(pwa, db, 'iPhone');
+  const other = pairDevice(pwa, db, 'Tablet', 'browser');
   const endpoint = 'https://web.push.apple.com/QA_iphone';
-  // PC A made it under its own key; the roster brought it here (devices/sync/roster.ts).
-  keepSubs(db, [{ endpoint, data: { endpoint, keys: { p256dh: 'p', auth: 'a' } }, deviceId: phone.deviceId, key: 'BKeyOfPcA' }], clock.now());
+  // PC A made it under its own key; the sync brought it here (devices/sync/kinds/push.ts).
+  new KvRepo(db).set(SUBS_NS, endpoint, { endpoint, data: { endpoint, keys: { p256dh: 'p', auth: 'a' } }, deviceId: phone.deviceId, key: 'BKeyOfPcA' }, clock.now()); // held from my other PC (kinds/push.ts)
 
   const config = await pwa.pushConfig(pwa.authenticate(phone.token), endpoint);
   assert.equal(config.subscribed, true, 'the phone sees "on" here, so it has no reason to subscribe again under this PC\'s key');

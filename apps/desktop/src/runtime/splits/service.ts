@@ -8,7 +8,7 @@
 // (results.ts: the part's brief and the results of the parts it builds on). Stops: splits.stop, agents.split_tell stop,
 // the person's work-stop ('work.state' stopped), pausing or archiving the agent ('agent.upserted') and deleting the chat
 // it was split in ('conversation.removed'; settled groups there, or of an archived agent, end too – nobody gathers them) –
-// watch(), which also starts parts that wait for an account when one becomes usable (holds.ts).
+// watch(). Parts that wait for an account start when the dispatcher's gate fires the lanes (holds.ts, agents/dispatch-gate.ts).
 // Boot recovery: reconcile.ts. Views: views.ts.
 // KI-Runde 17.11.2026 (decision 10): `agents.split {wait: true}` starts its parts at the call and waitFor holds that call
 // until they ended, until the wait's bound, until a line for that turn ends it (endWait – the dispatcher) or until the
@@ -200,6 +200,7 @@ export class SplitServiceImpl implements SplitService {
       ...(cwd ? { cwd } : {}), ...(split.model ? { model: split.model } : {}), ...(split.effort ? { effort: split.effort } : {}),
       ...(split.temperature !== undefined ? { temperature: split.temperature } : {}), // B-083
       ...(split.chat ? { chat: split.chat } : {}), // 13.11.2026: the chat its run is for
+      ...(split.pick ? { pick: split.pick } : {}), // 29.11.2026: what a fork part's copy starts without (fork.ts)
       ...(group.parentSession ? { parentSession: group.parentSession } : {}), // B-080: what a 'fork' part forks (fork.ts)
       // S4: every run of a part may seed its session from the parent – the pipeline does so only when this attempt has no
       // session of its own for the engine and account it routes to (session-choice.ts chooseSession), so a retry resumes
@@ -217,8 +218,10 @@ export class SplitServiceImpl implements SplitService {
     const notes = workerNotes(this.core.deps.runs, group, split, splits);
     const told = this.notes.get(splitId) ?? []; // B-083: what was told to it before it started
     this.notes.delete(splitId);
-    // Live test L7: an attempt after a restart's put-back is told why it runs again (before the recap of the cut attempt's calls).
-    return this.runner.restarted(splitId) ? [...notes, ...told, { text: RESTART_NOTE, at: this.core.now() }] : [...notes, ...told];
+    // Live test L7: an attempt after a restart's put-back is told why it runs again (before the recap of the cut attempt's calls);
+    // Einfach-Runde 29.11.2026: so is a part that waited for an account (holds.note) – one wording, agents/restart-note.ts.
+    const again = this.runner.restarted(splitId) ? RESTART_NOTE : this.runner.holds.note(splitId);
+    return again ? [...notes, ...told, { text: again, at: this.core.now() }] : [...notes, ...told];
   }
 
   noteFor(splitId: string, text: string): boolean {
@@ -332,14 +335,10 @@ export class SplitServiceImpl implements SplitService {
   /**
    * The stops that come as events (S13): the person's work-stop stops every running and waiting split; pausing or
    * archiving an agent stops its splits; deleting a chat stops the groups split there. Settled groups nobody can gather
-   * any more (their chat deleted, their agent archived) end as stopped. Account and model changes start the parts that
-   * wait for an account (holds.ts), and so does switching paid use on (30.11.2026). Returns the unsubscribe.
+   * any more (their chat deleted, their agent archived) end as stopped. Returns the unsubscribe.
    */
   watch(): () => void {
     const { bus } = this.core.deps;
-    const s = this.core.services();
-    const list = <T>(read: () => T[] | undefined): T[] => { try { return read() ?? []; } catch { return []; } };
-    const outages = this.runner.holds.watch({ accounts: list(() => s?.accounts?.list()), models: list(() => s?.catalog?.list()) });
     const offs = [
       bus.on('work.state', (state) => { if (state.stopped) this.stopLive({}, WORK_STOPPED); }),
       bus.on('agent.upserted', (agent) => {
@@ -354,11 +353,6 @@ export class SplitServiceImpl implements SplitService {
         try { this.runner.stop({ conversationId: id }, HUMAN_ID, CHAT_REMOVED); } catch (error) { this.core.deps.log.warn('splits of a removed chat not stopped', { error: String(error) }); }
         this.endSettled({ conversationId: id });
       }),
-      // Parts waiting for an account (holds.ts) start when one becomes usable.
-      bus.on('account.upserted', (account) => outages.account(account)),
-      bus.on('account.removed', ({ id }) => outages.removed(id)),
-      bus.on('models.updated', (models) => outages.models(models)),
-      onPaidSwitchedOn(bus, s?.settings, () => outages.paidOn()),
     ];
     return () => { for (const off of offs) off(); };
   }

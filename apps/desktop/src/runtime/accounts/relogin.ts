@@ -8,7 +8,7 @@
 //   2FA code or another check only the person can pass becomes a prepared to-do;
 // - with no usable account left (nobody could run that task), no agent to give it to, or after MAX_PER_DAY
 //   tasks for the account within a day (a sign-in that keeps failing): a real, chat-free to-do for the person on
-//   My day ("Sign in in Settings › Models"), which the task lifecycle notifies once.
+//   the Tasks page ("Sign in in Settings › Models"), which the task lifecycle notifies once.
 // The work closes itself: an account.upserted that shows the account usable again completes the open task or
 // to-do as the system (verified by the account state); the account removed or switched off cancels it.
 // 0.3.20 (Konrad #830): a new account is on all the person's PCs, so a sign-out is found on one of them – both the task and the
@@ -20,6 +20,7 @@
 // sign-out), creates a chat for the work, or throws into the turn that found the sign-out.
 
 import { SYSTEM_ID } from '../../shared/ids.ts';
+import { isManager } from '../../shared/model/agent-kind.ts';
 import { ORIGINS, type Origin } from '../../shared/model/origin.ts';
 import type { Account } from '../../shared/model/providers.ts';
 import type { Agent } from '../../shared/model/org.ts';
@@ -188,11 +189,12 @@ export class Relogin implements ReloginService {
   }
 }
 
-/** Who signs in: the origin Manager (no manager of its own), else any manager, else an agent in computer mode, else the first active agent. */
+/** Who signs in: the origin manager (no manager of its own), else any manager (agent-kind.ts), else an agent in computer mode, else the first active agent. */
 export function signInAgent(s: Pick<RuntimeServices, 'org'>): Agent | undefined {
-  const active = s.org.list().filter((agent) => !agent.archivedAt && agent.status !== 'paused');
-  return active.find((agent) => agent.mode === 'manager' && !agent.managerId)
-    ?? active.find((agent) => agent.mode === 'manager')
+  const all = s.org.list();
+  const active = all.filter((agent) => !agent.archivedAt && agent.status !== 'paused');
+  return active.find((agent) => isManager(agent, all) && !agent.managerId)
+    ?? active.find((agent) => isManager(agent, all))
     ?? active.find((agent) => agent.mode === 'computer')
     ?? active[0];
 }

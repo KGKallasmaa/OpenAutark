@@ -17,11 +17,12 @@
 
 import type { NotificationSettings, Preferences, Profile } from '../../shared/model/system.ts';
 import { HumanAvatar } from '../lib/avatar.tsx';
+import { pickFiles } from '../lib/field/pick-files.ts';
 import { uploadFile } from '../lib/files.ts';
 import { setPhoneAudio, usePhoneAudio } from '../lib/phone-audio.ts';
 import { isPersonSession } from '../lib/people.ts';
 import { bridge, os } from '../lib/platform.ts';
-import { canEditOwnerSettings, canUploadOwnerPhoto, HTTPS_NOTE, PC_NOTE, session } from '../lib/session.ts';
+import { canEditOwnerSettings, canUploadOwnerPhoto, settingsLockNote } from '../lib/session.ts';
 import { settings, systemInfo, updateSettings } from '../lib/store.ts';
 import { BrokerRow } from './BrokerRow.tsx';
 import { CompaniesGroup } from './CompaniesGroup.tsx';
@@ -43,7 +44,7 @@ export function GeneralPage() {
   const setNotes = (patch: Partial<NotificationSettings>) => act(() => updateSettings({ notifications: patch }), 'Could not save');
   const locked = !canEditOwnerSettings();
   const photoUpload = canUploadOwnerPhoto();
-  const lockNote = session.value?.kind === 'device' && session.value.capabilities.includes('settings') && !session.value.secure ? HTTPS_NOTE : PC_NOTE;
+  const lockNote = settingsLockNote();
   const person = isPersonSession();
   const installed = systemInfo.value?.packaged === true; // the launcher registers only in the installed app
   const pcOs = bridge ? os : systemInfo.value?.platform === 'win32' ? 'windows' : 'other'; // the PC's, not this phone's
@@ -54,14 +55,9 @@ export function GeneralPage() {
 
   const pickPhoto = () => {
     if (!canUploadOwnerPhoto()) return;
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/*';
-    input.onchange = () => {
-      const file = input.files?.[0];
+    void pickFiles({ accept: 'image/*' }).then(([file]) => {
       if (file) void act(async () => { const ref = await uploadFile(file); await updateSettings({ profile: { avatarFileId: ref.fileId } }); }, 'Could not upload photo');
-    };
-    input.click();
+    });
   };
 
   return (

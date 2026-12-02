@@ -2,13 +2,13 @@
 // folder (outside the agent-writable workspace) with
 //   agent.json      a readable label (id, name, role) written by the app, plus (B-044) `home`: the agent's
 //                   home project – the ONE place it is stored, so a disk edit counts as the person's edit
-//   SYSTEM.md       the agent's instructions: the ONE text the runtime prompt and the agent editor use
+//   SYSTEM.md       the agent's instructions: the ONE place they live – the prompt, the agent page, exports and the
+//                   tools read and write this file (no table, list or event carries a copy)
 //   skills/<name>/SKILL.md  its Main Skills (agentskills.io front matter name + description, like every skill)
 //   HUMAN.md        (owner 15.11.2026) the person's lines to this agent, last in its system prompt; the person writes
 //                   it on the agent page or as a file, and the agent may change it too (owner 16.11.2026: "die dürfen
 //                   alles in unserem System") – no standard or update ever rewrites it
-// Shapes for agents.core / agents.saveMainSkill / agents.setHome and the 'agentCore.changed' event, the limits and the
-// old "I'm not a robot" line the bridges recognise.
+// Shapes for agents.core / agents.setHome and the 'agentCore.changed' event and the limits.
 // Owns: these shapes and constants. Never: behaviour (runtime/agent-core).
 
 import type { SkillInfo } from './knowledge.ts';
@@ -21,29 +21,18 @@ export const CORE_MANIFEST = 'agent.json';
 export const HUMAN_FILE = 'HUMAN.md';
 /** The longest HUMAN.md the prompt and the agent page take (a longer one is cut in the prompt). */
 export const MAX_HUMAN_MD = 4_000;
-
-/**
- * Owner 15./16.11.2026: the "I'm not a robot" line by the app's language (German, else English) – until 0.3.9 each new
- * HUMAN.md started with it, until 19.11.2026 the old text for every agent did
- * (bridge/sicher-1119.ts drops it there: the topic file security/<mode>/captcha.md carries it now).
- */
-export function humanDefault(language: string | undefined): string {
-  return language?.trim().toLowerCase().startsWith('de')
-    ? '„Ich bin kein Roboter“-Prüfungen (CAPTCHAs) löse ich nicht.'
-    : 'I don\'t solve "I\'m not a robot" checks (CAPTCHAs).';
-}
 export const MAIN_SKILLS_DIR = 'skills';
 /** Larger files are not read at all (MAX_SYSTEM_MD characters are at most four bytes each in UTF-8). */
 export const SYSTEM_MAX_BYTES = 4 * MAX_SYSTEM_MD;
 /** Main Skills listed in the agent's prompt (name + description); beyond, skills.list names them. */
 export const MAIN_SKILLS_IN_PROMPT = 40;
-/** A SKILL.md in the Main Skills folder larger than this is named as a problem (agents.saveMainSkill stays below it). */
+/** A SKILL.md in the Main Skills folder larger than this is named as a problem. */
 export const MAIN_SKILL_MAX_BYTES = 1024 * 1024;
 
 /**
- * Why SYSTEM.md is not used as it is: missing (written again from the last good instructions),
- * too large, not UTF-8 text, unreadable (a link instead of a file too), the app could not write it,
- * or the agent's id cannot name a folder (an old imported id: its instructions stay in the app only).
+ * Why SYSTEM.md is not used as it is: missing, too large, not UTF-8 text, unreadable (a link instead of a file too) –
+ * the text read last while the app runs stays in use –, the app could not write it, or the agent's id cannot name a
+ * folder (an old imported id: it has no instructions).
  */
 export type AgentCoreProblem = 'missing' | 'too-large' | 'not-text' | 'unreadable' | 'unwritable' | 'no-folder';
 
@@ -90,7 +79,7 @@ export interface AgentCoreInfo {
   folder?: string;
   /** B-044: the home project; absent = not set. */
   home?: AgentHome;
-  /** False while SYSTEM.md cannot be used: the last good instructions stay in use (see notice). */
+  /** False while SYSTEM.md cannot be used: the text read last stays in use while the app runs (see notice). */
   inUse: boolean;
   notice?: AgentCoreNotice;
   /** The agent's Main Skills, alphabetical (also ones waiting for review: `disabled`); `path` is '' outside the owner scope. */
@@ -103,7 +92,8 @@ export interface AgentCoreInfo {
 
 declare module '../api/events.ts' {
   interface EventMap {
-    /** Wave 3: an agent's core folder changed state (a notice came or went, Main Skills changed on disk, B-044: its home project). Topic: system, owner. */
+    /** Wave 3: an agent's core folder changed state (its SYSTEM.md – an edit here or on disk –, a notice came or went, Main
+     *  Skills changed on disk, B-044: its home project). Topic: system – the owner and devices with 'chat'. */
     'agentCore.changed': { agentId: string };
   }
 }

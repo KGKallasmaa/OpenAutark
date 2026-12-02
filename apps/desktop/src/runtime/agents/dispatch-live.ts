@@ -1,71 +1,27 @@
-// Live state the dispatcher publishes while agents work: the agent status ring/line
-// (org.setStatus: working · waiting · idle), the `agent.activity` event ("who is working")
-// and the host standby lease while at least one turn runs. The display is free to turn off.
-// Owns: those side effects and "never overwrite a pause". Never: decides what runs.
+// What the dispatcher publishes while agents work: the `agent.activity` event – its running runs, the one source of who
+// is working (runtime/chat/live.ts adds what each does and where) – at every change of a running run (start, note, route,
+// end). Keeping the device awake while turns run follows that same event (runtime/day/keep-awake.ts, the one hold since
+// 30.11.2026; before, every running turn asked the host itself).
+// Owns: that event. Never: decides what runs, holds the host awake, or stores anything about running work (an agent's
+// stored status is only the person's pause, so no lost write can leave an agent "working").
 
-import type { OrgService, RuntimeServices } from '../contracts.ts';
-import type { AgentStatus } from '../../shared/model/org.ts';
+import type { RuntimeServices } from '../contracts.ts';
 import type { AgentActivity } from '../../shared/model/runs.ts';
-
-type OrgWithActivity = OrgService & { setActivitySource?(source: () => AgentActivity[]): void };
 
 export class LiveStatus {
   private readonly services: () => RuntimeServices;
   private readonly activity: () => AgentActivity[];
-  /** True when org.setStatus already publishes agent.activity from our source. */
-  private orgEmits = false;
-  private releaseAwake?: () => void;
 
   constructor(services: () => RuntimeServices, activity: () => AgentActivity[]) {
     this.services = services;
     this.activity = activity;
   }
 
-  /** Makes the org service read live activity from the dispatcher (when it supports that). */
-  attach(): void {
-    const org = this.services().org as OrgWithActivity;
-    if (typeof org.setActivitySource === 'function') {
-      org.setActivitySource(this.activity);
-      this.orgEmits = true;
-    }
-  }
-
-  /** Sets the agent's status (never over a pause) and makes sure agent.activity is published. */
-  status(agentId: string, status: AgentStatus, note?: string): void {
-    const services = this.services();
-    let emitted = false;
-    try {
-      const agent = services.org.get(agentId);
-      if (agent && agent.status !== 'paused') {
-        services.org.setStatus(agentId, status, note);
-        emitted = this.orgEmits;
-      }
-    } catch (error) {
-      services.log.warn('agent status update failed', { agentId, error: String(error) });
-    }
-    if (!emitted) this.emit();
-  }
-
+  /** The running runs changed: every listener hears the whole list again. */
   emit(): void {
     const services = this.services();
     try { services.bus.emit('agent.activity', { active: this.activity() }); } catch (error) {
       services.log.warn('activity event failed', { error: String(error) });
-    }
-  }
-
-  /** Holds the host awake while turns run regardless of the preference; releases it when the last one ends. */
-  awake(working: boolean): void {
-    if (working && !this.releaseAwake) {
-      const services = this.services();
-      try {
-        if (typeof services.host?.keepAwake === 'function') this.releaseAwake = services.host.keepAwake('Agents are working');
-      } catch (error) {
-        services.log.warn('keepAwake failed', { error: String(error) });
-      }
-    } else if (!working && this.releaseAwake) {
-      const release = this.releaseAwake;
-      this.releaseAwake = undefined;
-      try { release(); } catch { /* host gone */ }
     }
   }
 }

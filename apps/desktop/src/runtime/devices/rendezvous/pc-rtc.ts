@@ -8,7 +8,7 @@
 // up within DIAL_MS the mesh takes the tunnel as before; a PC that failed is tried directly again after SKIP_MS, so a
 // network that blocks direct paths costs the wait once, not on every dial. An older PC closes the tunnel on the offer
 // (it expects a handshake): the dialer falls back at once.
-// The same guards as the phone way (rtc.ts): exactly the settings' STUN servers, UDP only, the candidate and pair
+// The guards of rtc.ts: exactly the settings' STUN servers, UDP only, the candidate and pair
 // filters, data only from checked pairs, werift's SCTP throw caught – without them no offer and no answer (fail-closed).
 // Logs carry outcomes and candidate types, never an address.
 // Owns: signalling on the tunnel and the peer connections of PC links. Never: trust (the handshake) or the link itself.
@@ -45,10 +45,10 @@ export interface PcRtcDeps {
 interface Message { t?: unknown; v?: unknown; op?: unknown; sdp?: unknown; why?: unknown }
 
 /** The first text frame of an incoming tunnel when it starts a PC ↔ PC try (else undefined: a handshake). */
-export function pcOffer(data: Buffer, isText: boolean): Message | undefined {
+export function pcOffer(data: Uint8Array, isText: boolean): Message | undefined {
   if (!isText || data.length > MAX_PC_SDP + 512) return undefined;
   try {
-    const message = JSON.parse(data.toString('utf8')) as Message;
+    const message = JSON.parse(Buffer.from(data).toString('utf8')) as Message; // a tunnel's frames are Uint8Arrays (shared/link)
     return message && message.t === PC_RTC && message.op === 'offer' ? message : undefined;
   } catch { return undefined; }
 }
@@ -228,10 +228,10 @@ export class PcRtc {
   private now(): number { return this.deps.now?.() ?? Date.now(); }
 }
 
-function parse(data: Buffer, isText: boolean): Message | undefined {
+function parse(data: Uint8Array, isText: boolean): Message | undefined {
   if (!isText) return undefined;
   try {
-    const message = JSON.parse(data.toString('utf8')) as Message;
+    const message = JSON.parse(Buffer.from(data).toString('utf8')) as Message; // a tunnel's frames are Uint8Arrays (shared/link)
     return message && message.t === PC_RTC ? message : undefined;
   } catch { return undefined; }
 }

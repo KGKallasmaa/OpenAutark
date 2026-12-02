@@ -12,7 +12,9 @@
 import type { NavigateRequest } from '../shared/api/desktop.ts';
 import type { HostOp, HostOps, HostRequest, Keyframes } from '../shared/api/host-bridge.ts';
 import { WorkforceError } from '../shared/errors.ts';
+import { timersOf, type TimerHooks } from './timers.ts';
 import { isId } from '../shared/ids.ts';
+import { isStamp } from '../shared/stamp.ts';
 import { ownBytes, type DisplayInfo, type Shot } from './capture.ts';
 import { keyframeRequest, type KeyframeRequest } from './media-keyframes.ts';
 import { audioRequest, type AudioRequest } from './media-audio.ts'; // B-058 T2
@@ -40,7 +42,7 @@ export interface NotificationLike {
   close(): void;
 }
 
-export interface HostServicesDeps {
+export interface HostServicesDeps extends TimerHooks {
   safeStorage: SafeStorageLike;
   shell: { openExternal(url: string): Promise<void>; openPath(path: string): Promise<string>; showItemInFolder(path: string): void; beep(): void };
   idleSeconds(): number; // powerMonitor.getSystemIdleTime
@@ -79,8 +81,6 @@ export interface HostServicesDeps {
   install?(installer: string): Promise<void>;
   /** 19.11.2026: this PC's Update button pressed from another of the owner's PCs (updates-wiring.ts updateNow): its updater's verdict (E4). */
   update?(): Promise<HostOps['app.update']['result']>;
-  setTimer?(fn: () => void, ms: number): unknown;
-  clearTimer?(handle: unknown): void;
   /** Default process.platform (tests set it). */
   platform?: NodeJS.Platform;
 }
@@ -107,11 +107,11 @@ function text(value: unknown, name: string, max: number): string {
 /** Where a notification click leads: explicit ids, else the tag (task id or chat id). */
 export function navigateTarget(args: { conversationId?: unknown; taskId?: unknown; tag?: unknown }): NavigateRequest | null {
   const request: NavigateRequest = {};
-  if (isId(args.conversationId, 'ch')) request.conversationId = args.conversationId;
+  if (isId(args.conversationId, 'ch') || isStamp(args.conversationId)) request.conversationId = args.conversationId; // identity-sync P4: a new chat's id is a stamp
   if (isId(args.taskId, 'task')) request.taskId = args.taskId;
   if (!request.conversationId && !request.taskId) {
     if (isId(args.tag, 'task')) request.taskId = args.tag;
-    else if (isId(args.tag, 'ch')) request.conversationId = args.tag;
+    else if (isId(args.tag, 'ch') || isStamp(args.tag)) request.conversationId = args.tag; // tasks keep task_ ids until the tasks lane
   }
   return request.conversationId || request.taskId ? request : null;
 }
@@ -364,17 +364,9 @@ export class HostServices {
     return { ok: true };
   }
 
-  private setTimer(fn: () => void, ms: number): unknown {
-    if (this.deps.setTimer) return this.deps.setTimer(fn, ms);
-    const handle = setTimeout(fn, ms);
-    handle.unref?.();
-    return handle;
-  }
+  private setTimer(fn: () => void, ms: number): unknown { return timersOf(this.deps).set(fn, ms); }
 
-  private clearTimer(handle: unknown): void {
-    if (this.deps.clearTimer) this.deps.clearTimer(handle);
-    else clearTimeout(handle as ReturnType<typeof setTimeout>);
-  }
+  private clearTimer(handle: unknown): void { timersOf(this.deps).clear(handle); }
 }
 
 /** Absolute on this OS or the other one (the runtime may pass either style on Windows). */

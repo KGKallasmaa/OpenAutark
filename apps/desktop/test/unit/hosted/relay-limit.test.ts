@@ -8,8 +8,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { relayLimitEnds } from '../../../src/shared/model/relay.ts';
-import { b64url, utf8 } from '../../../src/ui/hosted/bytes.ts';
-import { fingerprint, newDeviceKey, sign } from '../../../src/ui/hosted/crypto.ts';
+import { b64url, utf8 } from '../../../src/shared/bytes.ts';
+import { fingerprint, newDeviceKey, sign } from '../../../src/shared/link/index.ts';
 import { LIMIT_REFUSED, RelayLink, type WsLike } from '../../../src/ui/hosted/relay.ts';
 import { hostedLimit } from '../../../src/ui/pwa/hosted.ts';
 

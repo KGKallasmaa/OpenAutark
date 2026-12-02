@@ -1,8 +1,8 @@
 // ContextLedger (B-048 E1): the single source of what an agent's working context in a thread is (13.11.2026: its main
 // thread spans every chat; a split's part has its own – F26: a forked part's starts as a copy of its parent's up to the split, fork()) – ids, order,
 // token estimates, titles, marks (keep / condensed / hidden), pins, what the native session holds (applied)
-// and the way back to every original. The subconscious (subconscious/context-tools.ts) marks, the native rebuild
-// (agents/rebuild.ts) reads view(), the agent restores through context.restore (tools/builtin/context.ts).
+// and the way back to every original. The agent marks its own items (context.fold, fold.ts), code leans and fits them
+// (window.ts), the native rebuild (agents/rebuild.ts) reads view(), the agent restores through context.restore (tools/builtin/context.ts).
 // Owns: the contract's methods over store.ts, capture (capture.ts), originals (originals.ts), the view
 // (view.ts) and retention (retention.ts: after every mark, a bounded start-up pass, a removed chat), the person's
 // Forget (forget.ts: copies cleared, originals that mention it pruned – rpc knowledge.forget calls it); the
@@ -13,17 +13,16 @@
 // `keep: false` ends a pin for good, so the subconscious may condense the item again); a plain restore never shortens a
 // pin that holds longer. B-049 F9: a nested item (a call inside a code-mode script, store.ts) shows as `nested` and is
 // left out of what a rebuild would change (needsRebuild) and never marked by the subconscious: the native session never held it.
-// KI-Runde 17.11.2026 (the fold, agents/context-fold.ts): fold() pins the hand-over a run wrote (its checkpoint items) for good
-// and hides everything of the agent's own work before it by 'fold' (window.ts foldHides; what stays: the chat lines, the words
-// the agent posted in a chat, the tasks.update calls that finished a task since the hand-over before it, at the first fold those of the run that just ended – staysInFold – and pins); a checkpoint is
-// never condensed or hidden by a mark – only a later fold takes it out of view. lines() is the thread's chat lines, the others'
-// and the agent's own posted words, which share one reach.
+// The agent's own fold (owner 29.11.2026, context/ledger/fold.ts): handover() pins the hand-over a run wrote (its checkpoint
+// items) for good; a checkpoint is never condensed or hidden by any mark but the agent's own ('fold'). foldPending() says a
+// mark of the agent's own waits for its session (its next turn starts the session anew). lines() is the thread's chat lines,
+// the others' and the agent's own posted words, which share one reach.
 // Never: posts, routes or rebuilds sessions itself; treats ledger text as instructions; lets a capture
 // failure reach the journal or the turn.
 
 import { legacyNativeShell } from '../../engines/rebuild-text.ts';
 import type { ContextLedger, LedgerRun, RebuildNeed, RuntimeServices } from '../../contracts.ts';
-import type { TrimReplay } from '../../contracts/ledger.ts';
+import '../../contracts/ledger.ts';
 import {
   estimateTokens, ledgerTitle, liveTokens, PIN_TURNS, type LedgerItem, type LedgerKind, type LedgerMark, type LedgerView, type LedgerViewItem, type NewLedgerItem,
 } from '../../../shared/model/context-ledger.ts';
@@ -31,13 +30,11 @@ import type { Message } from '../../../shared/model/chat.ts';
 import { renderContext } from '../delta.ts';
 import { redactText, renderMessages } from '../render.ts';
 import { LedgerCapture } from './capture.ts';
-import { callArgsOf, journalFromRows, originalOf, readJournal, withheldTool, type JournalRows } from './originals.ts';
+import { callArgsOf, originalOf, readJournal, withheldTool } from './originals.ts';
 import { forgetChat, prune, pruneAll, type RetentionDeps } from './retention.ts';
 import { forgetInLedger, type LedgerForget } from './forget.ts';
 import { LedgerStore, toItem, type LedgerRow, type ReplayChange } from './store.ts';
-import { readTrimRows, trimFence } from './trim-reader.ts';
 import { goneWithScript, viewItem, type ViewDeps } from './view.ts';
-import { FOLD_REASON, foldHides } from './window.ts';
 
 /** Condensed texts and mark reasons are capped (a condensed text is keywords, never a second original). */
 const CONDENSED_CHARS = 4000;
@@ -46,16 +43,13 @@ const REASON_CHARS = 300;
 const ORIGINAL_CHARS = 1_000_000;
 /** The restore stamp costs about this much (shared/model/context-ledger.ts compactStamp). */
 const STAMP_TOKENS = 20;
-/** B-050 K5: a pin for good (a turn count no chat reaches; context-tools.ts reads it as pinned too). */
+/** B-050 K5: a pin for good (a turn count no chat reaches; fold.ts reads it as pinned too). */
 export const KEEP_PIN = Number.MAX_SAFE_INTEGER;
 /**
  * B-050 K5: at most this many tokens per agent and chat are kept for good; a keep beyond it pins for PIN_TURNS turns.
  * 17.11.2026: 15,000 at two characters per token (shared CHARS_PER_TOKEN) – the same ~30k characters the 10,000 held at three.
  */
 export const KEEP_TOKENS = 15_000;
-/** The calls a fold leaves in view (Quests round 20.11.2026): the tasks.update calls that finished a task – their arguments are its result and evidence. */
-const FINISH_CALL = 'tasks.update';
-const FINISHED_ARGS = ['%"status":"done"%', '%"status":"dropped"%'];
 
 export interface LedgerOptions {
   services: () => RuntimeServices;
@@ -64,13 +58,6 @@ export interface LedgerOptions {
 }
 
 export class ContextLedgerService implements ContextLedger {
-  private readonly trimDeferrals = new Map<string, number>();
-
-  private deferTrim(agentId: string, reason: string): void {
-    const consecutive = (this.trimDeferrals.get(agentId) ?? 0) + 1;
-    this.trimDeferrals.set(agentId, consecutive);
-    this.s.log.info('ledger trim deferred', { agentId, reason, consecutive });
-  }
   private readonly options: LedgerOptions;
   private storeCache: LedgerStore | undefined;
   private captureCache: LedgerCapture | undefined;
@@ -167,7 +154,7 @@ export class ContextLedgerService implements ContextLedger {
         const row = this.store.row(agentId, conversationId, String(mark.itemId ?? '').trim().toLowerCase());
         if (!row) continue;
         if (mark.by === 'subconscious' && Number(row.nested)) continue; // B-049 F9: nothing to save – the context never held it
-        if (row.kind === 'checkpoint' && mark.state !== 'keep') continue; // a hand-over stays whole until a later fold
+        if (row.kind === 'checkpoint' && mark.state !== 'keep' && mark.by !== 'fold') continue; // a hand-over stays whole until the agent folds it itself
         const condensed = (mark.condensed?.trim() || row.condensed || '').slice(0, CONDENSED_CHARS);
         if (mark.state === 'condensed' && !condensed) continue; // nothing to show in its place
         let pinnedUntil: number | undefined;
@@ -201,36 +188,14 @@ export class ContextLedgerService implements ContextLedger {
       .map((row) => this.item(row, turns));
   }
 
-  fold(agentId: string, conversationId: string, runId: string): { checkpoint: string[]; hidden: number } | undefined {
-    const now = this.s.clock.now();
-    const done = this.s.db.tx(() => {
-      const turns = this.turns(agentId, conversationId);
-      const rows = this.store.rows(agentId, conversationId);
-      const written = rows.filter((row) => row.kind === 'checkpoint' && row.run_id === runId && row.state === 'keep');
-      if (!written.length) return undefined;
-      const before = Number(written[0].order);
-      const hides = new Set(foldHides(rows.map((row) => toItem(row, turns)), before, this.staysInFold(agentId, conversationId, rows, before, runId)));
-      for (const row of rows) if (hides.has(row.item_id)) this.store.setMark(row, { state: 'hidden', condensed: row.condensed, by: 'fold', reason: FOLD_REASON, at: now });
-      for (const row of written) this.store.pin(row, KEEP_PIN);
-      return { checkpoint: written.map((row) => row.item_id), hidden: hides.size };
-    });
-    if (done) try { prune(this.retention(), agentId, conversationId); } catch (error) { this.s.log.warn('context ledger retention failed', { agentId, conversationId, error: String(error) }); }
-    return done;
+  handover(agentId: string, conversationId: string, runId: string): string[] {
+    const written = this.store.rows(agentId, conversationId).filter((row) => row.kind === 'checkpoint' && row.run_id === runId && row.state === 'keep');
+    for (const row of written) this.store.pin(row, KEEP_PIN);
+    return written.map((row) => row.item_id);
   }
 
-  /**
-   * What a fold leaves in view besides the chat lines and the pins: the agent's own words it posted in a chat (they follow the
-   * chat lines' reach from then on) and the tasks.update calls that finished a task since the hand-over before this one – what was finished
-   * earlier is one line in that earlier hand-over, so those calls' arguments are no longer needed whole. At my first fold
-   * (no hand-over before it) they are the calls of the run that just ended: the newest run of mine before the fold's own.
-   */
-  private staysInFold(agentId: string, conversationId: string, rows: readonly LedgerRow[], before: number, foldRun: string): Set<string> {
-    const earlier = rows.reduce((max, row) => (row.kind === 'checkpoint' && Number(row.order) < before ? Math.max(max, Number(row.order)) : max), 0);
-    const ended = earlier ? undefined : rows.filter((row) => row.kind !== 'message' && row.run_id && row.run_id !== foldRun && Number(row.order) < before).at(-1)?.run_id;
-    const finishes = this.store.callItems(agentId, conversationId, FINISH_CALL, FINISHED_ARGS);
-    const stays = this.store.postedItems(agentId, conversationId);
-    for (const row of rows) if (finishes.has(row.item_id) && (earlier ? Number(row.order) > earlier : row.run_id === ended)) stays.add(row.item_id);
-    return stays;
+  foldPending(agentId: string, conversationId: string): boolean {
+    return this.store.foldPending(agentId, conversationId);
   }
 
   original(agentId: string, conversationId: string, itemId: string): { text: string; pruned: boolean; args?: string; withheld?: 'blocked' | 'unverified' } | undefined {
@@ -246,40 +211,10 @@ export class ContextLedgerService implements ContextLedger {
     return this.renderView(agentId, conversationId, this.store.viewRows(agentId, conversationId));
   }
 
-  /** Undefined: an in-memory/non-file DB uses the synchronous implementation. Null: retry on another warm turn. */
-  prepareTrim(agentId: string, conversationId: string): Promise<TrimReplay | null> | undefined {
-    const db = this.s.db;
-    const path = db.raw.location();
-    if (!path) return undefined;
-    const current = trimFence(db);
-    return readTrimRows(db, path, agentId, conversationId).then((rows) => {
-      if (!rows) { this.deferTrim(agentId, 'reader_busy'); return null; }
-      if (!current()) { this.deferTrim(agentId, 'fence_changed'); return null; }
-      let reported = false;
-      const checked = () => {
-        const valid = current();
-        if (!valid && !reported) { reported = true; this.deferTrim(agentId, 'fence_changed'); }
-        return valid;
-      };
-      const turns = this.turns(agentId, conversationId);
-      return {
-        current: checked,
-        accept: () => { if (!checked()) return false; this.trimDeferrals.delete(agentId); return true; },
-        need: this.rebuildNeed(rows.changed),
-        view: this.renderView(agentId, conversationId, rows.view, rows.journal),
-        lines: rows.lines.map((row) => this.item(row, turns)),
-      };
-    }).catch((error: unknown) => {
-      this.deferTrim(agentId, 'reader_error');
-      throw error;
-    });
-  }
-
-  private renderView(agentId: string, conversationId: string, rows: LedgerRow[], journal?: JournalRows): LedgerView {
+  private renderView(agentId: string, conversationId: string, rows: LedgerRow[]): LedgerView {
     const deps = this.viewDeps();
     const out: LedgerViewItem[] = [];
-    deps.journal = journal ? journalFromRows(journal) : readJournal(deps.db, rows.filter((row) =>
-      row.state !== 'hidden' || (row.kind === 'tool' && !Number(row.nested))));
+    deps.journal = readJournal(deps.db, rows.filter((row) => row.state !== 'hidden' || (row.kind === 'tool' && !Number(row.nested))));
     const gone = goneWithScript(deps, rows);
     for (const row of rows) {
       if (gone.has(row.item_id)) continue;

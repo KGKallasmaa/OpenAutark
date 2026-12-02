@@ -3,17 +3,24 @@
 //  - a row without an owner (an older PC's "team" row) gets one now (tasks/give.ts pickOwner);
 //  - an archived agent's unfinished work goes to its successor (tasks/owners.ts handOver), also for rows that arrive later;
 //  - the follow-up of an owner's turn on its task (afterTurn): the person's Stop pauses it; a cut-off turn goes on now; an
-//    outage (a usage limit, no model or account) gets one retry wake – at its retry-after, else OUTAGE_RETRY_MS later –
-//    that comes forward when an account or a model comes back, the host is online again or paid use is switched on
-//    (30.11.2026: the cost lock's refusal is such an outage – accounts/paid-lock.ts);
+//    outage (a usage limit, no model or account) plans nothing here – Einfach-Runde 2 point 3: the turn's own wake goes
+//    back and the dispatcher's gate holds it until an account can run it (agents/dispatch-runs.ts, agents/dispatch-gate.ts);
 //  - at start (recover): the tasks and chats whose turn was cut off woken, the install receipt;
-//  - the person's ring: a person's to-do whose `at` is reached pushes them once (kv mark: rings sent up to when, from the first start on; a day
-//    without a time at the start of that working day) – on the
-//    CEO PC with the smallest id that is not gone (no main PC: the next one rings while it is out; `ledger.ringedAt` on the
-//    synced row says what rang, so the PC that comes back does not ring it again), never on a PC that joined as an employee;
-//  - a wait with until: follow up once when the date arrives (tasks/follow-up.ts);
+//  - the person's ring: a person's to-do whose time is reached and that has not rung pushes them once – all that fall due
+//    together in ONE due notice per person (notify/due.ts; a timer rings with its own words; a day without a time at the
+//    start of that working day). Rebuild tasks P8 (30.11.2026): the ring is stored once – `ledger.ringedAt` on the synced
+//    row, "rung up to", stamped before the push (a ring whose stamp fails comes at the next pass: never twice, never lost);
+//    the PC's own mark went (migration 118), and a time set that came already counts as rung (tasks/timers.ts
+//    settleRing). On the CEO PC with the smallest id that is not gone (no main PC: the next one rings while it is out),
+//    never on a PC that joined as an employee; a ring that came due before this PC started or woke waits SETTLE_MS for the
+//    sync, as the person's posts do (schedules/scheduler.ts), so a stamp another PC set meanwhile arrives first;
+//  - a wait with until: follow up once when the date arrives (tasks/follow-up.ts) – rings and follow-ups share the watcher's
+//    one timer, armed for the earlier of their next moments (no timer of the ring's own);
 //  - stuck work told up the chain: its manager after a day, the head above after three (tasks/stuck-escalation.ts);
 //  - the morning pass (tasks/morning.ts): once a day an agent hears of its quests and eligible standalone to-dos without a next note.
+// Einfach-Runde 2 point 3: an outage plans nothing here – the turn's own wake went back (agents/dispatch-runs.ts) and the
+// dispatcher's gate holds it until an account can run it (agents/dispatch-gate.ts). Rebuild tasks P2 (30.11.2026): every
+// wake and ring is on the task (its room, a notice that opens it), never in a chat.
 // Where: an agent's tasks on the PC it runs on (devices/sync/home.ts).
 // Owns: those passes and their timers. Never: calls a model (except the owner pick), writes "working", plans a look, or
 // wakes a paused task.
@@ -23,40 +30,44 @@ import { excerpt } from '../../shared/text/chat-names.ts';
 import { isFinished, isPaused, type Task } from '../../shared/model/tasks.ts';
 import type { OwnershipService, RuntimeServices } from '../contracts.ts';
 import type { TaskServiceImpl } from './service.ts';
-import { OutageTracker, isOutage, onlineDeliveryAt } from '../agents/outages.ts';
-import { onPaidSwitchedOn } from '../accounts/paid-lock.ts';
 import { firesHere, homeElsewhere, links } from '../devices/sync/home.ts';
 import { DueTimer, REAL_DUE_TIMERS } from '../people/due-timer.ts';
-import type { Timers } from '../people/join.ts';
-import { INTERRUPTED_NOTE, installReceipt, wakeInstaller } from './recover-notes.ts';
+import type { Timers } from '../schedules/scheduler.ts';
+import { interruptedNote, installReceipt, wakeInstaller } from './recover-notes.ts';
+import { causeOf, type RestartCause } from '../agents/restart-note.ts';
 import { giveTask, pickOwner, tell } from './give.ts';
 import { handOver } from './owners.ts';
-import { KvRepo } from '../store/kv.ts';
 import { followUpPass } from './follow-up.ts';
 import { escalationPass } from './stuck-escalation.ts';
 import { MorningPass } from './morning.ts';
 import { nextWorkStart, ringAt } from '../../shared/model/day-settings.ts';
 import { dayZone, daySettings } from '../day/clock.ts';
-
-const HOLD_PAID = '[retry-hold:paid] ';
-const HOLD_QUOTA = '[retry-hold:quota] ';
+import { DueNotices, type DueItem } from '../notify/due.ts';
+import { SETTLE_MS } from '../schedules/scheduler.ts';
 
 const HOUR_MS = 3600_000;
-const DAY_MS = 24 * HOUR_MS;
-/** An outage's retry when the route names no retry-after: this much later (an account or model coming back brings it forward). */
-export const OUTAGE_RETRY_MS = 30 * 60_000;
-/** kv: the person's rings are sent up to this time. */
-export const RINGS_KV = { ns: 'tasks', key: 'ringsTo' } as const;
 
 export type TurnInput = Parameters<OwnershipService['afterTurn']>[0];
+
+/** Why a run the start found cut off was cut: a restart unless its error says another cause (a stall, a limit). */
+function cutCause(error: string | undefined): RestartCause {
+  const cause = error ? causeOf(error) : 'restart';
+  return cause === 'error' ? 'restart' : cause;
+}
 
 export type WatchDeps = Pick<RuntimeServices, 'tasks' | 'wakes' | 'chats' | 'clock' | 'db' | 'bus' | 'org' | 'settings'>
   & Partial<Pick<RuntimeServices, 'log' | 'accounts' | 'catalog' | 'host' | 'runs' | 'paths' | 'notifications' | 'people' | 'devices'>>;
 
 export class TaskWatcher implements OwnershipService {
   private readonly s: WatchDeps;
-  private readonly rings: DueTimer;
-  private readonly followUps: DueTimer;
+  /** The watcher's one timer: the next ring or wait follow-up, whichever comes first (armDue). */
+  private readonly due: DueTimer;
+  private nextRing: number | undefined;
+  private nextWait: number | undefined;
+  /** When this PC last started or woke: rings that came due before wait SETTLE_MS for the sync (ring). */
+  private backAt: number | undefined;
+  /** What falls due together goes as one notice per person (notify/due.ts). */
+  private readonly notices = new DueNotices();
   private checkingWaits = false;
   readonly morning: MorningPass;
   private offs: Array<() => void> = [];
@@ -64,8 +75,7 @@ export class TaskWatcher implements OwnershipService {
 
   constructor(deps: WatchDeps, timers: Timers = REAL_DUE_TIMERS) {
     this.s = deps;
-    this.rings = new DueTimer(timers, () => deps.clock.now(), () => this.ring());
-    this.followUps = new DueTimer(timers, () => deps.clock.now(), () => this.checkWaits());
+    this.due = new DueTimer(timers, () => deps.clock.now(), () => { this.ring(); this.checkWaits(); });
     this.morning = new MorningPass(deps, timers);
   }
 
@@ -80,17 +90,9 @@ export class TaskWatcher implements OwnershipService {
     if (isPaused(task)) return;
     const now = this.s.clock.now();
     if (input.progressed) this.t.emit(this.t.mutate(task.id, (draft) => { draft.ledger = { ...draft.ledger, movedAt: now }; }));
-    if (input.outcome === 'interrupted') tell(this.s, task.assigneeId!, { reason: 'retry', taskId: task.id, conversationId: task.conversationId, note: INTERRUPTED_NOTE });
-    else if (isOutage(input.outcome)) this.retryLater(task, input.outcome, now + (input.retryAfterMs ?? OUTAGE_RETRY_MS), input.hold);
-  }
-
-  /** The one retry wake of a task whose turn hit an outage. */
-  private retryLater(task: Task, outcome: string, at: number, hold: TurnInput['hold']): void {
-    const why = outcome === 'limit' ? 'a usage limit' : 'no model or account was reachable';
-    this.s.wakes.wake({
-      agentId: task.assigneeId!, reason: 'retry', taskId: task.id, ...(task.conversationId ? { conversationId: task.conversationId } : {}), dueAt: at,
-      coalesceKey: `task:${task.id}`, note: `${hold === 'quota' ? HOLD_QUOTA : hold === 'paid' ? HOLD_PAID : ''}My last turn on "${excerpt(task.title, 120)}" did not run (${why}); this is the next try.`,
-    });
+    if (input.outcome === 'interrupted') tell(this.s, task.assigneeId!, { reason: 'retry', taskId: task.id, note: interruptedNote('cut', excerpt(task.title, 60)) });
+    // Einfach-Runde 2 point 3: an outage plans nothing here – the turn's own wake went back (agents/dispatch-runs.ts) and the
+    // dispatcher's gate holds it until an account can run it (agents/dispatch-gate.ts).
   }
 
   // ------------------------------------------------------------- start
@@ -104,14 +106,14 @@ export class TaskWatcher implements OwnershipService {
       if (!run) continue;
       if (run.taskId) { cut.add(run.taskId); continue; }
       if (run.conversationId && this.active(run.agentId)) {
-        this.s.wakes.wake({ agentId: run.agentId, reason: 'retry', conversationId: run.conversationId, dueAt: now, note: INTERRUPTED_NOTE, coalesceKey: `recover:${run.conversationId}` });
+        this.s.wakes.wake({ agentId: run.agentId, reason: 'retry', conversationId: run.conversationId, dueAt: now, note: interruptedNote(cutCause(run.error)), coalesceKey: `recover:${run.conversationId}` });
       }
     }
     let continued = 0;
     for (const id of cut) {
       const task = this.t.repo.get(id);
       if (task && !isFinished(task.status) && !isPaused(task) && task.assigneeKind === 'agent' && task.assigneeId && this.watchesHere(task)) {
-        tell(this.s, task.assigneeId, { reason: 'retry', taskId: id, conversationId: task.conversationId, note: INTERRUPTED_NOTE });
+        tell(this.s, task.assigneeId, { reason: 'retry', taskId: id, note: interruptedNote('restart', excerpt(task.title, 60)) });
         continued++;
       }
     }
@@ -128,25 +130,25 @@ export class TaskWatcher implements OwnershipService {
   start(): () => void {
     if (this.offs.length) return () => this.stop();
     const { bus } = this.s;
+    this.backAt = this.s.clock.now();
     const hourly = setInterval(() => { this.pass(); this.checkWaits(); this.escalate(); }, HOUR_MS);
     (hourly as { unref?: () => void }).unref?.();
-    const tracker = new OutageTracker(this.accounts(), this.s.catalog?.list() ?? [], this.s.clock.now());
     this.offs = [
       () => clearInterval(hourly),
       bus.on('task.upserted', (task) => { // a row from here or another PC: an owner it lacks, a ring it brings
-        if (!this.checkingWaits && (task.status === 'waiting' || isFinished(task.status))) this.followUps.arm(this.s.clock.now());
+        const now = this.s.clock.now();
+        if (!this.checkingWaits && (task.status === 'waiting' || isFinished(task.status))) { this.nextWait = now; this.armDue(); }
         if (isFinished(task.status)) return;
         if (task.assigneeKind === 'team' || (task.assigneeKind === 'agent' && task.assigneeId && !this.active(task.assigneeId))) this.owner(task);
-        if (task.assigneeKind === 'human' && task.at !== undefined && task.at > this.s.clock.now()) this.armRings();
+        if (task.assigneeKind === 'human' && task.at !== undefined && task.at > now && task.at < (this.nextRing ?? Infinity)) { this.nextRing = task.at; this.armDue(); }
       }),
-      bus.on('account.upserted', (account) => { const now = this.s.clock.now(); const quota = tracker.quotaAvailable(account, now); const usable = tracker.account(account, now); if (usable && !quota) this.outagesEnded(); if (quota) this.outagesEnded(now, Number.POSITIVE_INFINITY, 'quota'); }),
-      bus.on('account.removed', ({ id }) => tracker.removed(id)),
-      bus.on('models.updated', (list) => { if (tracker.models(list)) this.outagesEnded(); }),
-      onPaidSwitchedOn(bus, this.s.settings, () => this.outagesEnded(this.s.clock.now(), Number.POSITIVE_INFINITY, 'paid')), // 30.11.2026 (feedback 3EF84743)
     ];
-    try { if (this.s.host) this.offs.push(this.s.host.onPower((event) => { if (event === 'online') this.outagesEnded(onlineDeliveryAt(this.accounts(), this.s.clock.now())); })); } catch { /* a host without power events */ }
-    this.ringsFromNow();
-    this.armRings();
+    try {
+      if (this.s.host) this.offs.push(this.s.host.onPower((event) => {
+        if (event === 'resume') { this.backAt = this.s.clock.now(); this.ring(); } // woke: what came due while asleep waits for the sync
+      }));
+    } catch { /* a host without power events */ }
+    this.ring();
     this.checkWaits();
     this.morning.start();
     return () => this.stop();
@@ -154,16 +156,22 @@ export class TaskWatcher implements OwnershipService {
 
   stop(): void {
     for (const off of this.offs.splice(0)) off();
-    this.rings.stop();
-    this.followUps.stop();
+    this.due.stop();
     this.morning.stop();
+  }
+
+  /** The one timer for the next ring or wait follow-up, whichever comes first – only while the watcher runs. */
+  private armDue(): void {
+    if (!this.offs.length) return;
+    const next = [this.nextRing, this.nextWait].filter((at): at is number => at !== undefined);
+    this.due.arm(next.length ? Math.min(...next) : undefined);
   }
 
   private checkWaits(): void {
     this.checkingWaits = true;
     try {
-      const next = followUpPass(this.t, (task) => this.watchesHere(task), true);
-      if (this.offs.length) this.followUps.arm(next);
+      this.nextWait = followUpPass(this.t, (task) => this.watchesHere(task), true);
+      this.armDue();
     } finally { this.checkingWaits = false; }
   }
 
@@ -204,70 +212,57 @@ export class TaskWatcher implements OwnershipService {
 
   // ------------------------------------------------------------- the person's rings
 
-  /** Pushes the person for every to-do of theirs whose time came since the last ring (once each); returns how many. A
-   *  day without a time rings at the start of that working day, not at its midnight (day-settings.ts ringAt). */
+  /**
+   * Pushes the person once for every to-do of theirs that is due – its ring reached (a day without a time: the start of
+   * that working day, day-settings.ts ringAt) and after the row's ledger.ringedAt, not paused – stamping the row first; a
+   * ring that came due before this PC started or woke waits SETTLE_MS for the sync. Returns how many it pushed; then arms
+   * the timer for the next ring (the next time, the next work start, the end of the wait for the sync).
+   */
   ring(): number {
-    const kv = new KvRepo(this.s.db);
     const now = this.s.clock.now();
+    const settleEnd = this.backAt === undefined ? 0 : this.backAt + SETTLE_MS;
     let pushed = 0;
+    let settling = false;
     try {
-      const from = kv.get<number>(RINGS_KV.ns, RINGS_KV.key);
-      kv.set(RINGS_KV.ns, RINGS_KV.key, now, now);
-      if (typeof from === 'number' && this.peopleHere()) {
+      if (this.peopleHere()) {
         const zone = dayZone(this.s);
         const { workStart } = daySettings(this.s);
-        for (const task of this.t.repo.ringsBetween(from - DAY_MS, now)) { // a day-only to-do's midnight lies up to a day before its ring
+        const dueItems: DueItem[] = [];
+        for (const task of this.t.repo.ringsDue(now)) {
           const at = ringAt(task, zone, workStart);
-          if (at === undefined || at <= from || at > now || isPaused(task)) continue;
-          if ((task.ledger.ringedAt ?? 0) >= at) continue; // another PC rang it already (24.11.2026: the stamp travels with the row)
+          if (at === undefined || at > now || (task.ledger.ringedAt ?? 0) >= at || isPaused(task)) continue; // not due, rung (here or on another PC), or paused
+          if (now < settleEnd && at < this.backAt!) { settling = true; continue; } // came due while this PC was away: the sync first
+          if (!this.stamp(task.id, at)) continue; // not stamped: it rings at the next pass – never twice
           const timer = task.widget?.type === 'timer'; // a timer rings with its own words
-          tell(this.s, task.assigneeId ?? HUMAN_ID, { kind: 'todo', title: timer ? excerpt(task.title, 80) : `Due: ${excerpt(task.title, 80)}`, body: excerpt(task.notes, 160), taskId: task.id, conversationId: task.conversationId });
+          if (timer) tell(this.s, task.assigneeId ?? HUMAN_ID, { kind: 'todo', title: excerpt(task.title, 80), body: excerpt(task.notes, 160), taskId: task.id });
+          else dueItems.push({ who: task.assigneeId ?? HUMAN_ID, title: excerpt(task.title, 80), body: excerpt(task.notes, 160), taskId: task.id });
           pushed++;
-          try { this.t.emit(this.t.mutate(task.id, (draft) => { draft.ledger = { ...draft.ledger, ringedAt: at }; })); } catch { /* the ring went; a changed row keeps no stamp */ }
         }
+        for (const { who, notice } of this.notices.notices(dueItems, now)) tell(this.s, who, notice); // one due notice per person (notify/due.ts)
       }
     } catch (error) {
       this.s.log?.warn('to-do rings failed', { error: String(error) });
     }
-    this.armRings();
+    let next: number | undefined;
+    try { next = this.t.repo.nextRingAfter(now); } catch { next = undefined; }
+    const moments = [next, nextWorkStart(now, dayZone(this.s), daySettings(this.s).workStart), settling ? settleEnd : undefined].filter((at): at is number => at !== undefined);
+    this.nextRing = Math.min(...moments);
+    this.armDue();
     return pushed;
   }
 
-  /** A PC without the mark (the first start of this version, a new PC) rings from its start on – the first ring is not lost. */
-  private ringsFromNow(): void {
+  /** The row says it rang up to `at` – before the push, so a ring never goes twice; false (logged) when it could not be written. */
+  private stamp(taskId: string, at: number): boolean {
     try {
-      const kv = new KvRepo(this.s.db);
-      if (kv.get<number>(RINGS_KV.ns, RINGS_KV.key) === undefined) kv.set(RINGS_KV.ns, RINGS_KV.key, this.s.clock.now(), this.s.clock.now());
+      this.t.emit(this.t.mutate(taskId, (draft) => { draft.ledger = { ...draft.ledger, ringedAt: Math.max(draft.ledger.ringedAt ?? 0, at) }; }));
+      return true;
     } catch (error) {
-      this.s.log?.warn('to-do rings: the start mark was not set', { error: String(error) });
+      this.s.log?.warn('to-do ring not stamped – it rings at the next pass', { taskId, error: String(error) });
+      return false;
     }
-  }
-
-  /** The ring timer: the next to-do's time, and the next start of the working day (a day-only to-do rings then). */
-  private armRings(): void {
-    const now = this.s.clock.now();
-    let next: number | undefined;
-    try { next = this.t.repo.nextRingAfter(now); } catch { next = undefined; }
-    const morning = nextWorkStart(now, dayZone(this.s), daySettings(this.s).workStart);
-    this.rings.arm(next === undefined ? morning : Math.min(next, morning));
   }
 
   // ------------------------------------------------------------- helpers
-
-  /**
-   * An account or a model came back (or the host is online): the outage retries of agent work go at `at` – those due within
-   * `horizon` after it. Paid-on and newly available plan quota bring only paid-lock retries forward, even when their
-   * timer is hours away. The persisted note carries the lock marker because wake rows have no typed outage cause.
-   */
-  private outagesEnded(at = this.s.clock.now(), horizon = OUTAGE_RETRY_MS, filter: 'paid' | 'quota' | undefined = undefined): void {
-    for (const agent of this.s.org.list()) {
-      if (agent.archivedAt !== undefined) continue;
-      for (const wake of this.s.wakes.list(agent.id)) {
-        if ((filter === 'paid' && !(wake.note?.startsWith(HOLD_PAID) || wake.note?.startsWith(HOLD_QUOTA))) || (filter === 'quota' && !wake.note?.startsWith(HOLD_QUOTA)) || wake.claimedAt !== undefined || wake.reason !== 'retry' || !wake.taskId || wake.dueAt <= at || wake.dueAt > at + horizon) continue;
-        this.s.wakes.wake({ agentId: agent.id, reason: 'retry', taskId: wake.taskId, ...(wake.conversationId ? { conversationId: wake.conversationId } : {}), dueAt: at, coalesceKey: `task:${wake.taskId}`, note: wake.note });
-      }
-    }
-  }
 
   /** Where the task's owner lives: an agent where it runs, a person's work on the CEO PC with the smallest id. */
   private watchesHere(task: Task): boolean {
@@ -286,9 +281,5 @@ export class TaskWatcher implements OwnershipService {
   private active(agentId: string): boolean {
     const agent = this.s.org.get(agentId);
     return agent !== undefined && agent.archivedAt === undefined;
-  }
-
-  private accounts() {
-    try { return this.s.accounts?.list() ?? []; } catch { return []; }
   }
 }

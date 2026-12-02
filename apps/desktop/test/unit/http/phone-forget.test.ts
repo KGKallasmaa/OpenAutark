@@ -1,19 +1,38 @@
-// End-to-end RPC order on the PC: real token store, bus, dispatcher and /ws adapter.
+// phone.forget answers before the revocation closes the phone's connection (main e9807285, carried into identity-sync P8:
+// a phone holds no token – devices/phones attaches one RPC connection per phone with the scope its row gives). The answer
+// goes out at once (rpc/server.ts replyNow), then the RPC server drops every connection of that phone (device.upserted
+// revoked); a call queued behind it on the same connection is not dispatched; another phone stays.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Bus } from '../../../src/runtime/bus.ts';
 import type { RuntimeServices } from '../../../src/runtime/contracts.ts';
-import { HttpServer } from '../../../src/runtime/http/server.ts';
 import { PushService } from '../../../src/runtime/pwa/push.ts';
 import { PwaService } from '../../../src/runtime/pwa/service.ts';
+import type { RpcConnection } from '../../../src/runtime/rpc/connection.ts';
 import type { RpcExtras } from '../../../src/runtime/rpc/extras.ts';
 import { register as registerPhoneUse } from '../../../src/runtime/rpc/handlers/phone-use.ts';
 import { RpcServer } from '../../../src/runtime/rpc/server.ts';
 import { HandlerTable } from '../../../src/runtime/rpc/table.ts';
 import { ManualClock, memoryDb, silentLog } from '../devices/fakes.ts';
-import { closeCode, LAUNCH_TOKEN, nextMessage, openSocket, request as httpRequest } from './fixture.ts';
 
-test('phone.forget acknowledges a committed revocation before /ws closes with 4403, including the iPhone POST path', { timeout: 10_000 }, async () => {
+/** A phone's connection as the link gives it to the RPC server: frames out are recorded, close is seen. */
+function phoneConnection() {
+  const sent: unknown[] = [];
+  let receive: (data: unknown) => void = () => {};
+  const closers: Array<() => void> = [];
+  let closed = false;
+  const connection: RpcConnection = {
+    send: (frame) => { if (!closed) sent.push(frame); },
+    close: () => { if (closed) return; closed = true; for (const fn of closers) fn(); },
+    onMessage: (listener) => { receive = listener; },
+    onClose: (listener) => { closers.push(listener); },
+  };
+  return { connection, sent, call: (id: number, method: string) => receive({ id, method }), closed: () => closed };
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test('phone.forget answers the phone before its connections close; a call queued behind it never runs; another phone stays', async () => {
   const db = memoryDb();
   const clock = new ManualClock();
   const bus = new Bus((error) => { throw error; });
@@ -26,78 +45,34 @@ test('phone.forget acknowledges a committed revocation before /ws closes with 44
   });
   const table = new HandlerTable();
   registerPhoneUse(table);
-  // A probe to see if a request dispatched after revocation, not a request rejected by its own auth checks.
-  let probes = 0;
-  table.add('events.subscribe', () => { probes++; return { ok: true }; }, 'any');
+  let probes = 0; // a call dispatched after the revocation would count here
+  table.add('events.subscribe', { agent: 'open', params: { type: 'object', properties: {} } }, () => { probes++; return { ok: true }; });
   const rpc = new RpcServer({ services: () => services, extras: () => ({ pwa }) as unknown as RpcExtras, table });
-  const server = new HttpServer({
-    services: () => services, rpc, pwa, launchToken: LAUNCH_TOKEN, bind: () => ({ host: '127.0.0.1', port: 0 }),
-    staticDir: import.meta.dirname, log: silentLog,
-    mcp: { handle: async () => ({ status: 501 }) },
-    pairing: { wellKnown: () => undefined, handle: async () => undefined },
-    mesh: { accept: async () => undefined },
-  });
   const pair = (id: string, byte: number) => pwa.pairPhone({ id, name: id, publicKey: Buffer.alloc(32, byte).toString('base64url') });
   const forgot = pair('dev_phone0000001', 1);
   const kept = pair('dev_phone0000002', 2);
+  const scope = (deviceId: string) => ({ kind: 'device' as const, deviceId, secure: true });
   try {
-    const { port } = await server.listen();
-    const url = `ws://127.0.0.1:${port}/ws`;
-    const hello = (token: string) => JSON.stringify({ token, client: 'pwa' });
-    const request = (id: number, method: string) => JSON.stringify({ id, method });
-    const ready = async (token: string) => {
-      const ws = await openSocket(url);
-      const ack = nextMessage(ws);
-      ws.send(hello(token));
-      ws.send(request(1, 'events.subscribe'));
-      assert.deepEqual(await ack, { id: 1, result: { ok: true } });
-      return ws;
-    };
-    const phone = await ready(forgot.token);
-    const sibling = await ready(forgot.token);
-    const other = await ready(kept.token);
-    let revokedAtPublication = false;
-    bus.on('device.upserted', (row) => {
-      if (row.id === forgot.deviceId && row.status === 'revoked') revokedAtPublication = pwa.revoked(forgot.token) && !pwa.authenticate(forgot.token);
-    });
-
-    const confirmation = nextMessage(phone);
-    const closed = closeCode(phone);
-    const siblingClosed = closeCode(sibling);
-    phone.send(request(2, 'phone.forget'));
-    phone.send(request(3, 'events.subscribe')); // Already queued on the same connection: must not dispatch.
-    assert.deepEqual(await confirmation, { id: 2, result: { ok: true } });
-    assert.equal(await closed, 4403);
-    assert.equal(await siblingClosed, 4403);
-    assert.equal(probes, 3);
-    assert.equal(revokedAtPublication, true);
-
-    const reconnect = await openSocket(url);
-    const refused = closeCode(reconnect);
-    reconnect.send(hello(forgot.token));
-    assert.equal(await refused, 4403);
-
-    const stillLive = nextMessage(other);
-    other.send(request(4, 'events.subscribe'));
-    assert.deepEqual(await stillLive, { id: 4, result: { ok: true } });
-    const removed = closeCode(other);
-    const removing = pwa.revoke(kept.deviceId); // Remove on the PC: no reply belongs on this phone's socket.
-    assert.equal(pwa.authenticate(kept.token), undefined);
-    assert.equal(await removed, 4403);
-    await removing;
-
-    // The iPhone shell uses POST /rpc. Its one-shot RPC connection is also detached by the bus.
-    const hosted = pair('dev_phone0000003', 3);
-    const headers = { authorization: `Bearer ${hosted.token}`, 'content-type': 'application/json', 'x-workforce-protocol': '1' };
-    const callHosted = () => httpRequest(port, { method: 'POST', path: '/rpc', headers, body: request(5, 'phone.forget') });
-    const http = await callHosted();
-    assert.equal(http.status, 200);
-    assert.deepEqual(http.json(), { id: 5, result: { ok: true } });
-    assert.equal((await callHosted()).status, 403);
+    const phone = phoneConnection();
+    const sibling = phoneConnection(); // the same phone on a second way (tunnel and direct)
+    const other = phoneConnection();
+    rpc.attach(phone.connection, scope(forgot.deviceId));
+    rpc.attach(sibling.connection, scope(forgot.deviceId));
+    rpc.attach(other.connection, scope(kept.deviceId));
+    phone.call(1, 'phone.forget');
+    phone.call(2, 'events.subscribe'); // already queued on the same connection: must not dispatch
+    await settle();
+    await settle();
+    assert.deepEqual(phone.sent.find((frame) => (frame as { id?: number }).id === 1), { id: 1, result: { ok: true } }, 'the answer reached the phone');
+    assert.equal(phone.closed(), true, 'then its connection closed');
+    assert.equal(sibling.closed(), true, 'and every other way of that phone');
+    assert.equal(probes, 0, 'the queued call never ran');
+    assert.equal(other.closed(), false, 'another phone stays');
+    other.call(3, 'events.subscribe');
+    await settle();
+    assert.deepEqual(other.sent.find((frame) => (frame as { id?: number }).id === 3), { id: 3, result: { ok: true } });
   } finally {
-    await server.close();
     rpc.close();
     db.close();
   }
 });
-

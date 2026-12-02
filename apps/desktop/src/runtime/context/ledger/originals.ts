@@ -78,12 +78,6 @@ export const JOURNAL_SQL = {
        ORDER BY ri.seq DESC, ri.rowid DESC`,
 };
 
-export interface JournalRows { items: RawJournalRow[]; calls: RawJournalCall[] }
-
-export function journalFromRows(rows: JournalRows): JournalReader {
-  return journalFromParsed(rows.items.map(parsed), rows.calls);
-}
-
 function journalFromParsed(originals: JournalRow[], calls: RawJournalCall[]): JournalReader {
   const items = new Map(originals.map((row) => [row.id, row]));
   const pairs = new Map<string, JournalRow>();

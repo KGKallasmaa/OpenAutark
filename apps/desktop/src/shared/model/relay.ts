@@ -1,5 +1,5 @@
 // The meeting server (settings.devices.relay; services/remote-relay, also bundled as app/meet.mjs):
-// PCs in different networks find each other there by Remote ID for "Connect", exchange their
+// devices in different networks find each other there by a code (Company ID, My ID) or a key, exchange their
 // addresses and then talk directly; a tunnel through it carries the (end-to-end encrypted) link
 // only when no direct path answers.
 // F29 (16.11.2026): the state also counts each phone's bytes direct and through the server (PhoneLink).
@@ -11,9 +11,18 @@
  * on the TeleCoding relay host under /autark (B-072, 04.11.2026; one Render process, behind Cloudflare). */
 export const DEFAULT_RELAY = 'wss://telecoding-relay.onrender.com/autark';
 
+/**
+ * 30.11.2026 (identity-sync P1): the type of the meeting server's text beat – it comes with every 30 s ping, and every client
+ * (PC, wake helper, phone apps) echoes `{ t: RELAY_BEAT }`: inbound data that keeps a free host awake. A server from before
+ * sends none, and nothing is sent unasked.
+ */
+export const RELAY_BEAT = 'beat';
+/** A meeting-server connection without any frame or ping this long is ended (the server pings and beats every 30 s). */
+export const RELAY_WATCHDOG_MS = 60_000;
+
 /** What Settings › Devices shows about the meeting server (remote.relay; `relay.updated` carries changes). */
 export interface RelayState {
-  /** Off: no address set (devices.relay empty); a Remote ID then reaches only PCs on this network. */
+  /** Off: no address set (devices.relay empty); a code then reaches only devices on this network. */
   status: 'off' | 'connecting' | 'connected' | 'error';
   /** The configured server origin (wss://… or ws://… on this network). */
   url?: string;
@@ -34,19 +43,19 @@ export interface RelayState {
 }
 
 /**
- * One phone's way to this PC (F29 stage 1): the bytes its channels carried straight to this PC (`direct`), over a WebRTC
- * data channel (`rtc`, F25 stage 2: also across mobile networks and NATs) and through the meeting server (`relay`, sealed
- * end to end) since `since` (ms: midnight, or this PC's start today), and the way its channel runs now (absent: not
- * connected).
+ * One phone's way to this PC (F29 stage 1): the bytes its channels carried straight to this PC (`direct`) and through
+ * the meeting server (`relay`, sealed end to end) since `since` (ms: midnight, or this PC's start today), and the way its
+ * channel runs now (absent: not connected). 02.12.2026: a phone has only these two ways (no WebRTC on phones);
+ * `overShare` – its tunnel bytes today passed its share of the server's daily budget (rendezvous/phone-traffic.ts).
  */
 export interface PhoneLink {
   deviceId: string;
   name: string;
-  via?: 'direct' | 'rtc' | 'relay';
+  via?: 'direct' | 'relay';
   direct: number;
-  rtc: number;
   relay: number;
   since: number;
+  overShare?: true;
 }
 
 /**
@@ -64,7 +73,7 @@ export function relayLimitText(until: number, clock: (at: number) => string): st
   return `the meeting server’s daily limit is used up · normal again by ${clock(until)} at the latest`;
 }
 
-/** F25 (Konrad 16.11.2026): the STUN server a new install offers phones for the WebRTC way (settings.devices.stun) –
+/** F25 (Konrad 16.11.2026): the STUN server a new install offers for the WebRTC way between PCs (settings.devices.stun) –
  * Cloudflare, which already stands in front of the meeting server, so no new party sees the devices' addresses. */
 export const DEFAULT_STUN = ['stun:stun.cloudflare.com:3478'];
 

@@ -1,7 +1,8 @@
 // Profile bubble (bottom of the rail) and its menu: name/company, the companies on this PC (B-072, desktop window only:
 // one picked opens its window and this one goes to the tray, its agents keep working) and Settings. B-078: a "+" beside
-// the company name opens the add menu in the same place – New company / Connect with an ID (Eine-ID 22.11.2026: no role
-// to pick, the ID typed decides) – each starts a new company whose first run opens that way (companies.open start). 16.11.2026: the "+" also
+// the company name opens the add menu in the same place – New company / Connect to an existing company (identity-sync P5:
+// the first run's "Enter a code" – a Company ID, or a My ID; no role to pick, the code decides) – each starts a new
+// company whose first run opens that way (companies.open start). 16.11.2026: the "+" also
 // imports an export as a new company (settings/CompaniesGroup.tsx), and two companies of the same name show their
 // folder ("first", "company-2") under the name. 21.11.2026 (owner): under each company a small line names the person's
 // role there – "CEO" in their own, how the firm names them in another ("Designer · Kim"). In the phone layout, where
@@ -17,8 +18,7 @@
 // Owns: the bubble and menu. Never: edits the profile itself (the AI or Settings does), opens or switches a company
 // itself (main does, through companies.open; on the phone the app, pwa/phone-companies.ts).
 
-import { useEffect, useRef, useState } from 'preact/hooks';
-import { signal } from '@preact/signals';
+import { useRef, useState } from 'preact/hooks';
 import type { CompanyEntry, CompanyStart } from '../../shared/model/companies.ts';
 import { companyLabel, roleLine } from '../../shared/model/companies.ts';
 import { HumanAvatar, IconButton, Menu, paletteIndex } from '../lib/ui.tsx';
@@ -33,6 +33,7 @@ import { toastError } from '../lib/toasts.ts';
 import { openFeedback } from '../feedback/popover-state.ts';
 import { DeleteDialog, exportCompany, importCompany, leaveCompany } from '../settings/CompaniesGroup.tsx';
 import { companyLine, companyMenu } from '../settings/company-actions.ts';
+import { companyList } from '../settings/settings-lists.ts';
 import type { CompanyAction } from '../settings/company-actions.ts';
 import { isAndroidApp } from '../pwa/native.ts';
 import { addCompany, phoneCompanies, phoneStatus, statusLine, switchCompany } from '../pwa/phone-companies.ts';
@@ -46,13 +47,9 @@ const ITEMS: MenuItem[] = [
   { label: 'Settings', hint: comboLabel('mod+,'), onSelect: () => go.settings() },
 ];
 
-/** The companies on this PC, kept between openings: the menu opens at its full height, nothing grows under the pointer. */
-const companies = signal<CompanyEntry[]>([]);
-
-function loadCompanies(): void {
-  if (platform !== 'desktop') return; // a phone or browser belongs to the company it is paired with
-  rpc.call('companies.list', { facts: true }).then((result) => { companies.value = result.companies; }, () => { /* the last list stays */ });
-}
+/** The companies on this PC (Settings' list too, settings-lists.ts), kept between openings: the menu opens at its full height. */
+const companies = companyList.items;
+const loadCompanies = companyList.reload;
 
 function openCompany(params: { id: string | null } | { create: true; start: CompanyStart }): void {
   rpc.call('companies.open', params).catch((error: unknown) => toastError(error, 'Could not open the company'));
@@ -61,7 +58,7 @@ function openCompany(params: { id: string | null } | { create: true; start: Comp
 /** The company menu's "+" (B-078): each one starts a new company folder; its first run opens that way (`--start=`). */
 const ADD_ITEMS: MenuItem[] = [
   { label: 'New company', description: 'Your own, with its own first run', onSelect: () => openCompany({ create: true, start: 'new' }) },
-  { label: 'Connect with an ID', description: 'A company’s ID joins it, your own ID adds this PC as yours', onSelect: () => openCompany({ create: true, start: 'join' }) },
+  { label: 'Connect to an existing company', description: 'Enter a code – its Company ID, or your My ID', onSelect: () => openCompany({ create: true, start: 'join' }) },
   { label: 'Import a company', description: 'An export from Autark, as a new company here', onSelect: () => { void importCompany(); } }, // 16.11.2026
 ];
 
@@ -128,7 +125,7 @@ export function ProfileButton(props: { size?: number; placement?: 'right-end' | 
   const canAdd = companies.value.length > 0;
   const phone = isAndroidApp(); // the page is the app's own (owner 27.11.2026): it always has the companies
   const current = phoneCompanies.value.find((company) => company.current);
-  useEffect(loadCompanies, []);
+  companyList.use(platform === 'desktop'); // a phone or browser belongs to the company it is paired with
   const head = phone ? (
     <div class="profile-head-row phone-head">
       <HumanAvatar size={40} />

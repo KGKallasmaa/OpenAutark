@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { fixture, model, route, RESOURCES, VIDEO_MODE } from './fixture.ts';
 import { blockLine, blockPrompt } from '../../../src/shared/blocks/prompt.ts';
 import { cleanTemplate, loadTemplates, renderTemplate } from '../../../src/runtime/context/templates.ts';
-import { PINNED_CAP } from '../../../src/runtime/context/prompt-volatile.ts';
+import { ALWAYS_CHARS } from '../../../src/runtime/knowledge/always.ts';
 import { ownHowIWork } from '../../../src/runtime/org/system-parts.ts';
 import type { SkillInfo } from '../../../src/shared/model/knowledge.ts';
 
@@ -60,12 +60,28 @@ test('stable prompt: every section present, in reading order, placeholders fille
 
 test('owner 14.11.: my SYSTEM.md is my whole standing text – its "# How I work" stands in it, no team text beside it, no comment reaches the model', () => {
   const f = setup();
-  const own = { ...f.vid, instructions: '# How I work\nMy own way of working.\n\n## My role\nVideo editor.\n\n<!-- Autark standard: agent · 0123abcd\nThe standard text.\n-->' };
+  const own = f.org.add({ ...f.vid, instructions: '# How I work\nMy own way of working.\n\n## My role\nVideo editor.\n\n<!-- Autark standard: agent · 0123abcd\nThe standard text.\n-->' });
   const { stable } = f.context.prompt({ agent: own, mode: VIDEO_MODE, route: route() });
   assert.ok(stable.includes('# My SYSTEM.md\nMy whole standing text'), stable.slice(0, 800));
   assert.ok(stable.indexOf('# How I work\nMy own way of working.\n\n## My role\nVideo editor.') > stable.indexOf('# My SYSTEM.md'));
   assert.ok(!stable.includes('This company is my own work'), 'no team text is read beside it');
   assert.ok(!stable.includes('The standard text') && !stable.includes('<!--'), 'the standard comment stays in the file');
+});
+
+test('the shipped standard\'s "# How I work" of my kind stands on top of my own text, read at prompt time; an old comment block is ignored', () => {
+  const f = setup();
+  const worker = f.org.add({ ...f.vid, instructions: '## My role\nVideo editor.\n\n<!-- Autark standard: agent · 0123abcd\nThe old standard text.\n-->' });
+  const { stable } = f.context.prompt({ agent: worker, mode: VIDEO_MODE, route: route() });
+  const how = stable.indexOf('# How I work\nThis company is my own work – Alex,');
+  assert.ok(how > stable.indexOf('# My SYSTEM.md'), 'the standard\'s How I work, rendered with the person\'s name');
+  assert.ok(stable.indexOf('## My role\nVideo editor.') > how, 'my own text follows it');
+  assert.ok(stable.includes('## Carrying work') && !stable.includes('## Leading'), 'Vic leads no one: the agent standard');
+  assert.ok(!stable.includes('The old standard text') && !stable.includes('<!--'), 'the old comment never reaches the model');
+  const lead = f.org.add({ ...f.manager, instructions: '## My role\nManager.' });
+  assert.ok(f.context.prompt({ agent: lead, mode: VIDEO_MODE, route: route() }).stable.includes('# How I work\nThis company is my own work – Alex,'), 'Mia has a report');
+  assert.ok(f.context.prompt({ agent: lead, mode: VIDEO_MODE, route: route() }).stable.includes('\n## Leading\n'), 'the manager standard for one who leads');
+  const bare = f.org.add({ ...f.vid, instructions: '' });
+  assert.ok(f.context.prompt({ agent: bare, mode: VIDEO_MODE, route: route() }).stable.includes('# How I work\nThis company is my own work'), 'an empty SYSTEM.md still reads the standard');
 });
 
 test('stable prompt is deterministic; the live part carries the per-turn state', () => {
@@ -141,7 +157,7 @@ test('pinned in the live part: whole bodies within the cap, every pinned title s
   const end = volatile.indexOf('\n\n', start);
   const lines = volatile.slice(start, end < 0 ? undefined : end).split('\n').slice(1);
   const whole = lines.filter((line) => line.includes('x'.repeat(1000)));
-  assert.ok(whole.length >= 3 && whole.join('\n').length <= PINNED_CAP, `whole bodies ${whole.length}: ${whole.join('\n').length} chars`);
+  assert.ok(whole.length >= 3 && whole.join('\n').length <= ALWAYS_CHARS, `whole bodies ${whole.length}: ${whole.join('\n').length} chars`);
   for (let i = 0; i < 6; i++) assert.ok(lines.some((line) => line.startsWith(`- Pinned ${i}`)), `no pinned title is missing: Pinned ${i}`);
 });
 

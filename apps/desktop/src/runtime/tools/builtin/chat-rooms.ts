@@ -21,7 +21,7 @@ import { namedMembers, scopeRefusal } from './chat-joins.ts';
 import { defineTool, internal, memberIds, viewTitle } from './util.ts';
 import type { ToolContext } from '../types.ts';
 
-export const MEMBERS = { type: 'array', items: { type: 'string', minLength: 1, maxLength: 200 }, maxItems: 30 };
+const MEMBERS = { type: 'array', items: { type: 'string', minLength: 1, maxLength: 200 }, maxItems: 30 };
 
 /** The chat's id with the title the agent sees. */
 function answer(ctx: ToolContext, chatId: string): ReturnType<typeof json> {
@@ -58,6 +58,7 @@ const createChat = defineTool<{ title?: string; members?: string[]; hidden?: boo
     additionalProperties: false,
   },
   category: 'think',
+  needs: {},
   describe: (args) => internal(`Create chat ${args.title ?? ''}`.trim()),
   async run(args, ctx) {
     const named = namedMembers(ctx, memberIds(args));
@@ -89,6 +90,7 @@ const directChat = defineTool<{ with: string; topic?: string }>({
     required: ['with'], additionalProperties: false,
   },
   category: 'think',
+  needs: {},
   describe: (args) => internal(`1:1 chat with ${args.with}${args.topic ? ` about "${args.topic}"` : ''}`),
   async run(args, ctx) {
     const named = namedMembers(ctx, [args.with]);

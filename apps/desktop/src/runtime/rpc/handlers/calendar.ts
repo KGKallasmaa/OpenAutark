@@ -1,9 +1,11 @@
-// calendar.* (B-041 My day, shared/api/methods-calendar.ts): the owner's calendar rows for the window and phones
+// calendar.* (B-041, the Tasks page's calendar, shared/api/methods-calendar.ts): the owner's calendar rows for the window and phones
 // holding 'todo' (list, add, move, remove – a To-do-only phone plans its day), the connected calendars for
-// 'settings' (read) and 'settings' on a secure transport (add, change, remove, sync, Google – the owner's own phone
+// 'settings' (read) and 'settings' on a secure transport (add, change, remove, sync, Google, Microsoft, CalDAV – the owner's own phone
 // reaches every setting, 16.11.2026; Google's consent then opens in this PC's pane, side.open). Everything delegates to services.calendar /
 // services.calendarSources and answers 'unavailable' while one is missing. Devices act as the owner ('human').
-// People (B-078 D20): calendar.sources, addIcs and removeSource for their own calendars (people/rpc-calendar.ts);
+// People (B-078 D20, owner 06.11.: "bei den Mitarbeitern, die sollen einfach ihren eigenen Kalender connecten"): the same
+// calendar.sources, addIcs and removeSource serve a colleague's own calendars (point 22, one handler) – only theirs listed
+// and removed, no room (rooms are the owner's to connect), so the head of staff's free/busy sees their real appointments;
 // external agents have none. B-078 (D20): calendar.person (owner) – a person's
 // next days for their page, from their own linked PC (calendar.ask) or their rows here.
 // Owns: parameter checks and scope rules. Never: calendar rules (runtime/calendar/*), or a source's address or
@@ -21,12 +23,8 @@ import { isPersonId, OWNER_ALIAS } from '../../../shared/model/people.ts';
 import '../../contracts/people.ts';
 import { resolveMember, roomId } from '../../calendar/members.ts';
 import { personCalendar } from '../../calendar/team.ts';
-import { registerPersonCalendar } from '../../people/rpc-calendar.ts';
+import { personOf } from '../actor.ts';
 
-const TODO = { capability: 'todo' } as const;
-const SETTINGS = { capability: 'settings' } as const;
-/** The owner's own phone on a secure transport (its app tunnel, HTTPS or the tailnet) changes the calendars too. */
-const SECURE_SETTINGS = { capability: 'settings', secure: true } as const;
 const DAY_MS = 24 * 60 * 60_000;
 /** The widest window calendar.list answers (a month view plus its edges). */
 export const MAX_LIST_RANGE_MS = 62 * DAY_MS;
@@ -67,44 +65,82 @@ function icsUrl(o: Obj): string {
 const label = (o: Obj) => optText(o, 'label', { max: 80 })?.trim() || undefined;
 
 export function register(table: HandlerTable): void {
-  registerPersonCalendar(table, { icsUrl, label }); // B-078 D20: a colleague connects their own calendar
-  table.add('calendar.list', (params, ctx) => {
+  table.add('calendar.list', { agent: 'open', params: {
+    type: 'object',
+    description: 'the owner\'s rows overlapping [from, to) (at most 62 days) – events, their to-dos with a time, done ones at the time they were done, the agents\' to-dos on the AI lane – with the tasks those rows show, the agents\' runs, the zone and…',
+    properties: {
+      from: { type: ['integer', 'null'], minimum: 0 },
+      to: { type: ['integer', 'null'], minimum: 0 },
+      agentId: { type: ['string', 'null'], maxLength: 128 },
+    },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['from', 'to', 'agentId']);
     const from = num(o, 'from', { min: 0 });
     const to = num(o, 'to', { min: 0 });
     const agentId = optId(o, 'agentId');
     if (to <= from || to - from > MAX_LIST_RANGE_MS) bad('to', 'a time after from (at most 62 days later)');
     return agentId === undefined ? calendarOf(ctx).list(HUMAN_ID, from, to) : calendarOf(ctx).list(HUMAN_ID, from, to, agentId);
-  }, TODO);
+  });
 
-  table.add('calendar.add', (params, ctx) => {
+  table.add('calendar.add', { agent: 'open', params: {
+    type: 'object',
+    description: 'a click into a free slot – \'auto\' lets the text decide; a to-do is the person\'s line at that time (tasks/quick.ts quickCreate\'s flow).',
+    properties: {
+      text: { type: ['string', 'null'], maxLength: 2000 },
+      startAt: { type: ['integer', 'null'], minimum: 0 },
+      endAt: { type: ['number', 'null'] },
+      kind: { type: 'string', enum: ['todo', 'auto', 'event', null] },
+      clientId: { type: ['string', 'null'], maxLength: 100 },
+    },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['text', 'startAt', 'endAt', 'kind', 'clientId']);
     const startAt = num(o, 'startAt', { min: 0 });
     return calendarOf(ctx).add({
       text: text(o, 'text', { max: 2000, multiline: true }), startAt, endAt: endAfter(o, 'endAt', startAt, false),
       kind: optOneOf(o, 'kind', CALENDAR_ADD_KINDS), clientId: optText(o, 'clientId', { max: 100 }),
     }, HUMAN_ID);
-  }, TODO);
+  });
 
-  table.add('calendar.move', (params, ctx) => {
+  table.add('calendar.move', { agent: 'open', params: {
+    type: 'object',
+    description: 'moves a row made on `rev` (\'conflict\' when it changed since): an event becomes the person\'s (pinned), a to-do gets that time.',
+    properties: {
+      id: { type: ['string', 'null'], maxLength: 128 },
+      startAt: { type: ['integer', 'null'], minimum: 0 },
+      endAt: { type: ['number', 'null'] },
+      rev: { type: ['integer', 'null'], minimum: 0 },
+    },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['id', 'startAt', 'endAt', 'rev']);
     const startAt = num(o, 'startAt', { min: 0 });
     return calendarOf(ctx).move(id(o), startAt, endAfter(o, 'endAt', startAt, true)!, num(o, 'rev', { min: 0 }), HUMAN_ID);
-  }, TODO);
+  });
 
-  table.add('calendar.remove', (params, ctx) => {
+  table.add('calendar.remove', { agent: 'open', params: {
+    type: 'object',
+    description: 'removes an event; a to-do only loses its time (the to-do stays).',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 } },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['id']);
     calendarOf(ctx).remove(id(o), HUMAN_ID);
-  }, TODO);
+  });
 
   // B-078 (D20): the owner opens a person's page and sees their next days (calendar/team.ts personCalendar).
-  table.add('calendar.person', (params, ctx) => {
+  table.add('calendar.person', { agent: 'open', secure: true, params: {
+    type: 'object',
+    description: 'Owner: a person\'s (per_…) calendar for [from, to) (at most 14 days) – asked on their own PC when it is linked here.',
+    properties: {
+      id: { type: ['string', 'null'], maxLength: 128 },
+      from: { type: ['integer', 'null'], minimum: 0 },
+      to: { type: ['integer', 'null'], minimum: 0 },
+    },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['id', 'from', 'to']);
     const who = id(o);
     if (!isPersonId(who) && who !== OWNER_ALIAS) bad('id', "a person's id (per_…)");
     const from = num(o, 'from', { min: 0 });
@@ -116,53 +152,138 @@ export function register(table: HandlerTable): void {
     return personCalendar(s, member, from, to, ctx.signal);
   });
 
-  table.add('calendar.sources', (params, ctx) => {
-    onlyKeys(input(params), []);
-    return sourcesOf(ctx).listWithRooms(HUMAN_ID); // B-078: the rooms' calendars too, so each has its Remove
-  }, SETTINGS);
+  table.add('calendar.sources', { agent: 'open', person: 'member', params: { type: 'object', description: 'the connected calendars (no addresses, no tokens).', properties: {}, additionalProperties: false } }, (params, ctx) => {
+    const person = personOf(ctx); // a person: only their own calendars
+    return person ? sourcesOf(ctx).list(person.id) : sourcesOf(ctx).listWithRooms(HUMAN_ID); // B-078: the rooms' calendars too, so each has its Remove
+  });
 
-  table.add('calendar.addIcs', (params, ctx) => {
+  table.add('calendar.addIcs', { agent: 'open', secure: true, person: 'member', params: {
+    type: 'object',
+    description: 'Owner: a read-only calendar by its ICS address (stored in the vault, bound to its host); `room` (a room\'s name or room:… id): it belongs to that room. A person: one of their own (no room).',
+    properties: { url: { type: ['string', 'null'] }, label: { type: ['string', 'null'] }, room: { type: ['string', 'null'], maxLength: 80 } },
+    additionalProperties: false,
+  } }, (params, ctx) => {
+    const person = personOf(ctx);
     const o = input(params);
-    onlyKeys(o, ['url', 'label', 'room']);
+    if (person) onlyKeys(o, ['url', 'label']); // rooms are the owner's to connect
     // B-078 (D20): `room` – a room's name or room:… id; the calendar then belongs to that room (calendar/members.ts roomId)
     const named = optText(o, 'room', { max: 80 })?.trim();
     const room = named ? roomId(named) : undefined;
     if (named && !room) bad('room', 'a room name with letters or digits ("Meeting room 2")');
     // a room's name labels the calendar; a bare room:… id leaves the label to the calendar's own name
     const roomName = named && !named.toLowerCase().startsWith('room:') ? named : undefined;
-    return sourcesOf(ctx).addIcs({ url: icsUrl(o), label: label(o) ?? roomName, ...(room ? { room } : {}) }, HUMAN_ID);
-  }, SECURE_SETTINGS);
+    return sourcesOf(ctx).addIcs({ url: icsUrl(o), label: label(o) ?? roomName, ...(room ? { room } : {}) }, person?.id ?? HUMAN_ID);
+  });
 
-  table.add('calendar.updateSource', (params, ctx) => {
+  table.add('calendar.updateSource', { agent: 'open', secure: true, params: {
+    type: 'object',
+    description: 'Owner: a source\'s label, visibility or colour.',
+    properties: {
+      id: { type: ['string', 'null'], maxLength: 128 },
+      label: { type: ['string', 'null'] },
+      visible: { type: ['boolean', 'null'] },
+      color: { type: ['string', 'null'], maxLength: 32 },
+    },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['id', 'label', 'visible', 'color']);
     const color = optText(o, 'color', { max: 32 });
     if (color !== undefined && !/^[#A-Za-z0-9_-]{1,32}$/.test(color)) bad('color', 'a colour name or #hex value');
     return sourcesOf(ctx).update(id(o), { label: label(o), visible: optBool(o, 'visible'), color }, HUMAN_ID);
-  }, SECURE_SETTINGS);
+  });
 
-  table.add('calendar.removeSource', async (params, ctx) => {
-    const o = input(params);
-    onlyKeys(o, ['id']);
-    await sourcesOf(ctx).remove(id(o), HUMAN_ID);
-  }, SECURE_SETTINGS);
+  table.add('calendar.removeSource', { agent: 'open', secure: true, person: 'member', params: {
+    type: 'object',
+    description: 'Owner: removes a source and its mirrored rows. A person: one of their own.',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 } },
+    additionalProperties: false,
+  } }, async (params, ctx) => {
+    const person = personOf(ctx);
+    const sourceId = id(input(params));
+    const sources = sourcesOf(ctx);
+    if (person && !sources.list(person.id).some((source) => source.id === sourceId)) throw new WorkforceError('not_found', 'Calendar not found.', { details: { id: sourceId } });
+    await sources.remove(sourceId, person?.id ?? HUMAN_ID);
+  });
 
-  table.add('calendar.sync', (params, ctx) => {
+  table.add('calendar.sync', { agent: 'open', secure: true, params: {
+    type: 'object',
+    description: 'Owner: syncs one source now (or all).',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 } },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['id']);
     return sourcesOf(ctx).sync(optId(o, 'id'), 'button');
-  }, SECURE_SETTINGS);
+  });
 
-  table.add('calendar.google', (params, ctx) => {
-    onlyKeys(input(params), []);
+  table.add('calendar.google', { agent: 'open', secure: true, params: {
+    type: 'object',
+    description: 'Owner: Google configured / connected; `waiting` while the consent is open, `error` the last connect failure.',
+    properties: {},
+    additionalProperties: false,
+  } }, (params, ctx) => {
     return sourcesOf(ctx).google();
-  }, SECURE_SETTINGS);
+  });
 
-  table.add('calendar.connectGoogle', (params, ctx) => {
+  table.add('calendar.connectGoogle', { agent: 'accounts', secure: true, params: {
+    type: 'object',
+    description: 'Owner: starts the Google consent in the system browser (loopback + PKCE); the source appears once it completes.',
+    properties: { clientId: { type: ['string', 'null'], maxLength: 200 } },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['clientId']);
     const clientId = optText(o, 'clientId', { max: 200 })?.trim();
     if (clientId !== undefined && !/^[A-Za-z0-9._-]{1,200}$/.test(clientId)) bad('clientId', 'a Google OAuth client id');
     return sourcesOf(ctx).connectGoogle(clientId || undefined);
-  }, SECURE_SETTINGS);
+  });
+
+  table.add('calendar.microsoft', { agent: 'open', secure: true, params: {
+    type: 'object',
+    description: 'Owner: Outlook.com / Microsoft 365 (Teams meetings) configured / connected, like calendar.google.',
+    properties: {},
+    additionalProperties: false,
+  } }, (params, ctx) => {
+    return sourcesOf(ctx).microsoft();
+  });
+
+  table.add('calendar.connectMicrosoft', { agent: 'accounts', secure: true, params: {
+    type: 'object',
+    description: 'Owner: starts the Microsoft sign-in in the system browser (loopback + PKCE); clientId = the person\'s own Microsoft app (a public client, no secret).',
+    properties: { clientId: { type: ['string', 'null'], maxLength: 80 } },
+    additionalProperties: false,
+  } }, (params, ctx) => {
+    const o = input(params);
+    const clientId = optText(o, 'clientId', { max: 80 })?.trim();
+    if (clientId !== undefined && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(clientId)) bad('clientId', 'a Microsoft app (client) id, a GUID');
+    return sourcesOf(ctx).connectMicrosoft(clientId || undefined);
+  });
+
+  // The password goes to the vault inside addCaldav; this handler never logs, keeps or returns it (the server logs no params).
+  table.add('calendar.addCaldav', { agent: 'accounts', secure: true, params: {
+    type: 'object',
+    description: 'Owner: a CalDAV calendar (iCloud, Fastmail, Nextcloud, GMX, web.de, Posteo, mailbox.org …) by address and app password (the password goes into the vault and never comes back); server when the address does not tell it.',
+    properties: {
+      address: { type: ['string', 'null'], maxLength: 254 },
+      password: { type: ['string', 'null'], maxLength: 500 },
+      server: { type: ['string', 'null'], maxLength: 500 },
+      user: { type: ['string', 'null'], maxLength: 254 },
+      label: { type: ['string', 'null'] },
+    },
+    additionalProperties: false,
+  } }, (params, ctx) => {
+    const o = input(params);
+    for (const key of ['server', 'user', 'label']) if (o[key] === '') delete o[key]; // an empty field is none
+    const address = text(o, 'address', { max: 254 }).trim();
+    if (address.length < 3) bad('address', 'an e-mail address or login name (at least 3 characters)');
+    const server = optText(o, 'server', { max: 500 })?.trim();
+    if (server) {
+      let url: URL | undefined;
+      try { url = new URL(server); } catch { /* refused below */ }
+      if (!url || url.protocol !== 'https:' || url.username || url.password) bad('server', 'the server address (https://…)');
+    }
+    const user = optText(o, 'user', { max: 254 })?.trim();
+    return sourcesOf(ctx).addCaldav({
+      address, password: text(o, 'password', { max: 500 }),
+      ...(server ? { server } : {}), ...(user ? { user } : {}), ...(label(o) ? { label: label(o) } : {}),
+    }, HUMAN_ID);
+  });
 }

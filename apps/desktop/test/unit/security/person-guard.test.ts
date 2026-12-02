@@ -1,6 +1,6 @@
 // Who is the person (Sicher-Runde FX1 19.11.2026, C1/H1/H2): the person token is owner scope marked `person`, the
 // launch token of runtime.json plain owner; an agent's wf (or a runtime.json token) never reaches the person's own methods;
-// every other changing method passes the switch of its kind (rpc-map.ts) – an agent's through the gate, a session
+// every other changing method passes the switch it declares (security/rpc-needs.ts) – an agent's through the gate, a session
 // without an agent's name only when it is open; an answer to a security request opens a switch only with 'settings'.
 // Owns: these assertions. Never: the decisions themselves (policy.test.ts) or the approval flow (approvals.test.ts).
 
@@ -16,7 +16,7 @@ import { securityOf } from '../../../src/shared/model/system.ts';
 import { withCaller } from '../../../src/runtime/rpc/caller.ts';
 import { HandlerTable, type HandlerContext } from '../../../src/runtime/rpc/table.ts';
 import { answerAs, isPersonScope } from '../../../src/runtime/security/rpc-guard.ts';
-import { methodNeed } from '../../../src/runtime/security/rpc-map.ts';
+import { declaredNeed, methodNeed } from './declared.ts';
 import type { GateRequest } from '../../../src/runtime/security/service.ts';
 import type { ClientScope } from '../../../src/shared/api/protocol.ts';
 import type { RuntimeServices } from '../../../src/runtime/contracts.ts';
@@ -25,8 +25,8 @@ import { fixture, LAUNCH_TOKEN, PERSON_TOKEN, closeCode, nextMessage, openSocket
 const AGENT: ClientScope = { kind: 'owner', agentId: 'ag_tom' };
 const PLAIN: ClientScope = { kind: 'owner' };
 const WINDOW: ClientScope = { kind: 'owner', person: true };
-const PHONE: ClientScope = { kind: 'device', deviceId: 'dev_1', capabilities: ['todo', 'settings'], secure: true };
-const TODO_PHONE: ClientScope = { kind: 'device', deviceId: 'dev_2', capabilities: ['todo'], secure: true };
+const PHONE: ClientScope = { kind: 'device', deviceId: 'dev_1', secure: true };
+const COLLEAGUE: ClientScope = { kind: 'person', personId: 'per_2', deviceId: 'dev_2', tokenId: 'tok_2', secure: true };
 
 /** A table with stand-in handlers and a security service that records what it is asked. */
 function rig(verdict: 'open' | 'ask' | 'closed' = 'ask') {
@@ -41,9 +41,9 @@ function rig(verdict: 'open' | 'ask' | 'closed' = 'ask') {
     },
   } as unknown as RuntimeServices;
   const table = new HandlerTable();
-  const methods = ['pwa.link', 'secrets.export', 'system.restore', 'people.invite', 'remote.connect', 'security.answer', 'settings.update',
+  const methods = ['secrets.export', 'system.restore', 'remote.connect', 'security.answer', 'settings.update',
     'chats.list', 'messages.send', 'agents.update', 'agents.create', 'files.writePath', 'files.readPath', 'secrets.save', 'secrets.list', 'companies.tool', 'privacy.purgeProviderHistory'];
-  for (const method of methods) table.add(method as never, (() => { ran.push(method); return { ok: true }; }) as never, 'owner');
+  for (const method of methods) table.add(method as never, { agent: declaredNeed(method), secure: true, params: { type: 'object' } }, (() => { ran.push(method); return { ok: true }; }) as never);
   const call = (method: string, params: unknown, scope: ClientScope) => Promise.resolve(table.get(method)!.handler(params as never, {
     scope, services, extras: {} as HandlerContext['extras'], topics: new Set(), signal: new AbortController().signal,
   }));
@@ -85,27 +85,27 @@ test('isPersonScope: the marked owner sessions and the phone; never an agent or 
 test('an agent\'s wf and a runtime.json token are refused the person\'s own methods in every mode; the window and the phone pass', async () => {
   const r = rig('open'); // even with every switch open (Trust AI mode)
   for (const scope of [AGENT, PLAIN]) {
-    for (const [method, params] of [['pwa.link', {}], ['secrets.export', { dir: 'C:\\x' }], ['system.restore', { path: 'C:\\b' }], ['people.invite', { id: 'p1' }],
+    for (const [method, params] of [['secrets.export', { dir: 'C:\\x' }], ['system.restore', { path: 'C:\\b' }],
       ['remote.connect', { target: '123' }], ['security.answer', { id: 'a', answer: 'once' }], ['settings.update', { security: { mode: 'trust' } }]] as const) {
       await assert.rejects(r.call(method, params, scope), /Mia|person/, `${method} for ${JSON.stringify(scope)}`);
     }
   }
   assert.deepEqual(r.ran, []);
-  await r.call('pwa.link', {}, WINDOW);
+  await r.call('security.answer', { id: 'a', answer: 'once' }, WINDOW);
   await r.call('settings.update', { security: { mode: 'trust' } }, PHONE);
-  assert.deepEqual(r.ran, ['pwa.link', 'settings.update']);
+  assert.deepEqual(r.ran, ['security.answer', 'settings.update']);
   assert.equal(r.gated.length, 0, 'the person is never gated');
 });
 
-test('Trust AI mode stays open: an agent\'s wf exports as before; the security setup, its answers and the links that mint a person session stay the person\'s', async () => {
+test('Trust AI mode stays open: an agent\'s wf exports as before; the security setup and its answers stay the person\'s', async () => {
   const trust = rigWithMode('trust');
   await trust.call('secrets.export', { dir: 'C:\\x' }, AGENT);
   assert.deepEqual(trust.ran, ['secrets.export']);
-  for (const [method, params] of [['security.answer', { id: 'a', answer: 'once' }], ['settings.update', { security: { mode: 'secure' } }], ['pwa.link', {}], ['people.invite', { id: 'p1' }]] as const) {
+  for (const [method, params] of [['security.answer', { id: 'a', answer: 'once' }], ['settings.update', { security: { mode: 'secure' } }]] as const) {
     await assert.rejects(trust.call(method, params, AGENT), /Mia|person/);
   }
   const secure = rigWithMode('secure');
-  await assert.rejects(secure.call('pwa.link', {}, AGENT), /Mia|person/);
+  await assert.rejects(secure.call('security.answer', { id: 'a', answer: 'once' }, AGENT), /Mia|person/);
 });
 
 /** The rig with a security service that names its mode. */
@@ -116,7 +116,7 @@ function rigWithMode(mode: 'trust' | 'secure') {
     security: { current: () => ({ mode }), check: () => 'open', gate: async () => ({ ok: true }) },
   } as unknown as RuntimeServices;
   const table = new HandlerTable();
-  for (const method of ['pwa.link', 'secrets.export', 'people.invite', 'security.answer', 'settings.update']) table.add(method as never, (() => { ran.push(method); return { ok: true }; }) as never, 'owner');
+  for (const method of ['secrets.export', 'security.answer', 'settings.update']) table.add(method as never, { agent: declaredNeed(method), secure: true, params: { type: 'object' } }, (() => { ran.push(method); return { ok: true }; }) as never);
   const call = (method: string, params: unknown, scope: ClientScope) => Promise.resolve(table.get(method)!.handler(params as never, {
     scope, services, extras: {} as HandlerContext['extras'], topics: new Set(), signal: new AbortController().signal,
   }));
@@ -137,7 +137,7 @@ test('Secure mode: an agent\'s changing wf calls pass the switch of their kind; 
   await assert.rejects(r.call('files.writePath', { path: 'C:\\Users\\m\\x.txt', text: 'x' }, AGENT), /closed: write/);
   await assert.rejects(r.call('files.readPath', { path: 'C:\\Users\\m\\x.txt' }, AGENT), /closed: read/);
   await assert.rejects(r.call('secrets.save', { label: 'x' }, AGENT), /closed: accounts/);
-  await assert.rejects(r.call('privacy.purgeProviderHistory', {}, AGENT), /closed: setup/, 'a method nobody named: setup');
+  await assert.rejects(r.call('privacy.purgeProviderHistory', {}, AGENT), /closed: setup/, 'a change of Autark\'s own setup');
   assert.deepEqual(r.gated.map((g) => [g.capability, g.agentId, g.path ?? '']), [
     ['setup', 'ag_tom', ''], ['setup', 'ag_tom', ''], ['team', 'ag_tom', ''], ['write', 'ag_tom', 'C:\\Users\\m\\x.txt'], ['read', 'ag_tom', 'C:\\Users\\m\\x.txt'], ['accounts', 'ag_tom', ''], ['setup', 'ag_tom', ''],
   ]);
@@ -159,14 +159,14 @@ test('a session without an agent\'s name has nobody to ask for: only what is ope
 test('companies.tool: never from an agent\'s own wf; another company\'s runtime (no agent name) passes – gated inside', async () => {
   const services = { org: { get: (id: string) => (id === 'ag_tom' ? { id } : undefined) } };
   const table = new HandlerTable();
-  table.add('companies.tool' as never, (() => 'ran') as never, 'owner');
+  table.add('companies.tool' as never, { agent: declaredNeed('companies.tool'), secure: true, params: { type: 'object' } }, (() => 'ran') as never);
   const call = (params: unknown, scope: ClientScope) => Promise.resolve(table.get('companies.tool')!.handler(params as never, { scope, services, topics: new Set(), signal: new AbortController().signal } as unknown as HandlerContext));
   await assert.rejects(call({ name: 'files.read', agentId: 'ag_x' }, AGENT), /another company/);
   assert.equal(await call({ name: 'files.read', agentId: 'ag_tom' }, PLAIN), 'ran', 'a company made from an export has the same agent ids');
   assert.equal(await call({ name: 'files.read', agentId: 'ag_x' }, PLAIN), 'ran');
 });
 
-test('methodNeed: families, single methods and the paths', () => {
+test('declared needs: families, single methods and the paths', () => {
   assert.deepEqual(methodNeed('tasks.create', {}), { kind: 'open' });
   assert.deepEqual(methodNeed('skills.save', {}), { kind: 'switch', capability: 'setup' });
   assert.deepEqual(methodNeed('bridges.connectTelegram', {}), { kind: 'switch', capability: 'accounts' });
@@ -179,10 +179,10 @@ test('methodNeed: families, single methods and the paths', () => {
   assert.deepEqual(methodNeed('settings.update', { theme: {} }), { kind: 'switch', capability: 'setup' });
 });
 
-test('H1: an answer opens a switch only with the settings tier; a to-do-only phone\'s "Always" counts once; agents never answer', () => {
-  assert.equal(answerAs(TODO_PHONE, 'setting'), 'once');
-  assert.equal(answerAs(TODO_PHONE, 'place'), 'once');
-  assert.equal(answerAs(TODO_PHONE, 'decline'), 'decline');
+test('H1: an answer opens a switch from the owner\'s window or phone; a colleague\'s "Always" counts once; agents never answer', () => {
+  assert.equal(answerAs(COLLEAGUE, 'setting'), 'once');
+  assert.equal(answerAs(COLLEAGUE, 'place'), 'once');
+  assert.equal(answerAs(COLLEAGUE, 'decline'), 'decline');
   assert.equal(answerAs(PHONE, 'place'), 'place');
   assert.equal(answerAs(WINDOW, 'setting'), 'setting');
   assert.equal(answerAs({ kind: 'person', personId: 'p', deviceId: 'd', tokenId: 't' }, 'setting'), 'once', 'a colleague');
@@ -191,7 +191,7 @@ test('H1: an answer opens a switch only with the settings tier; a to-do-only pho
   assert.throws(() => answerAs(PLAIN, 'decline'), /answered by the person/);
 });
 
-test('H1 through the to-do: a to-do-only phone answering "Always: …" lets the waiting step through once and opens no switch', async () => {
+test('H1 through the to-do: a colleague answering "Always: …" lets the waiting step through once and opens no switch', async () => {
   const h = harness();
   const settings = new SettingsStore({ db: h.db, bus: h.bus, clock: h.clock, env: { locale: 'en-US', timezone: 'UTC' } });
   settings.update({ profile: { name: 'Mia' }, security: securityDefaults('secure') } as never);
@@ -204,7 +204,7 @@ test('H1 through the to-do: a to-do-only phone answering "Always: …" lets the 
   const pending = sec.gate({ agentId: 'ag_tom', capability: 'commands', summary: 'Run: npm install', fingerprint: 'fp_h1' });
   const [todo] = h.tasks.todos(50);
   assert.equal(todo.createdBy, 'system', 'the app made it, not the asking agent');
-  withCaller({ scope: TODO_PHONE }, () => h.tasks.answer({ taskId: todo.id, answer: { choice: 'setting' }, by: 'human' }));
+  withCaller({ scope: COLLEAGUE }, () => h.tasks.answer({ taskId: todo.id, answer: { choice: 'setting' }, by: 'human' }));
   assert.deepEqual(await pending, { ok: true });
   assert.equal(securityOf(settings.get()).commands, 'ask', 'no switch opened');
   assert.throws(() => withCaller({ scope: PLAIN }, () => sec.answer('nope', 'once')), /./);

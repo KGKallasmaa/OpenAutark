@@ -10,6 +10,8 @@ import { SECURITY_DIR } from '../../shared/model/security-settings.ts';
 
 /** Generated map of the folder: every entry, what it does and how to change it. */
 export const ROOT_README = 'README.md';
+/** Generated page of what runs, waits or needs the person, with the last problems (root/status.ts). */
+export const ROOT_STATUS = 'STATUS.md';
 /** Every setting of the app – the only place they are stored (runtime/settings). */
 export const ROOT_SETTINGS = 'settings.json';
 /** <id>/agent.json, SYSTEM.md, skills/<name>/SKILL.md (agent-core). */
@@ -35,11 +37,9 @@ export const ROOT_PAGES = 'pages';
 
 /** The connectors (apps/connectors.ts): mcp.json, mail.json and the app's status.json. */
 export const ROOT_CONNECTORS = 'connectors';
-/** The derived chat folders (chat-files/mirror.ts) – documented in the README map, deliberately no ROOT_ENTRIES entry. */
-export const ROOT_CHATS = 'chats';
 
 /** Every documented entry, in the order the README map lists them. */
-export const ROOT_ENTRIES: readonly string[] = [ROOT_README, ROOT_SETTINGS, ROOT_AGENTS, ROOT_PROMPTS, ROOT_MODES, ROOT_SECRETS, ROOT_SECURITY, ROOT_CONNECTORS, ROOT_THEME, ROOT_PAGES, ROOT_SIDE_TABS, ROOT_BROWSER_HISTORY, ROOT_BROWSER_ZOOM];
+export const ROOT_ENTRIES: readonly string[] = [ROOT_README, ROOT_STATUS, ROOT_SETTINGS, ROOT_AGENTS, ROOT_PROMPTS, ROOT_MODES, ROOT_SECRETS, ROOT_SECURITY, ROOT_CONNECTORS, ROOT_THEME, ROOT_PAGES, ROOT_SIDE_TABS, ROOT_BROWSER_HISTORY, ROOT_BROWSER_ZOOM];
 
 /** App-managed entries: never reported, never registered ('db' = workforce.db and its journal files). */
 export const EXCLUDED: ReadonlySet<string> = new Set([

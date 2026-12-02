@@ -1,8 +1,8 @@
 // F-52 what a person sees beyond their chats' messages: the agents of their spaces (18.11.2026: every space by
 // default, the private one too, until the owner unticks "Also your private agents"), the agents of their chats, their manager and
-// reports; tasks of their chats only from their join on (unless the chat shares its history); image
+// reports; a task only as its party or by being in its room – never through a chat (rebuild tasks P3); image
 // avatars. Plus the org chart's one cycle walk across people and agents, the handler table's merged
-// cache and the global limit on wrong invite codes.
+// cache.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +11,8 @@ import { Org } from '../../../src/runtime/org/service.ts';
 import { clock, memoryDb, recordingBus, RESOURCES } from '../store/helpers.ts';
 import { PeopleRepo } from '../../../src/runtime/people/repo.ts';
 import { mayReadFile } from '../../../src/runtime/people/access.ts';
-import { CODE_WINDOW_MS, JoinRequests, MAX_WRONG_CODES } from '../../../src/runtime/people/join.ts';
+import { threadOf } from '../../../src/runtime/tasks/thread.ts';
+import type { RuntimeServices } from '../../../src/runtime/contracts.ts';
 import { HandlerTable } from '../../../src/runtime/rpc/table.ts';
 import { DEFAULT_PERSON_SCOPES, type Person } from '../../../src/shared/model/people.ts';
 import type { Agent, Space } from '../../../src/shared/model/org.ts';
@@ -29,28 +30,26 @@ test('a new person works with every space\'s agents by default, the private one 
 });
 
 
-test('with history "join", tasks of a chat made before the person joined stay hidden', async (t) => {
+test('rebuild tasks P3: a chat\'s members never read a task through that chat – a colleague reads it by being in its room, its whole history', async (t) => {
   const r = peopleRig();
   t.after(() => r.cleanup());
   const cara = await r.join('Cara');
-  const chat = r.chats.create({ agentIds: ['ag_research'], createdBy: 'human', title: 'Owner chat' });
-  const before = r.tasks.create({ conversationId: chat.id, title: 'Private task before join', notes: 'secret notes', createdBy: 'human' });
-  r.clock.advance(1000);
-  r.chats.setMembers(chat.id, { add: [cara.person.id] }, 'human');
-  r.clock.advance(1000);
-  const after = r.tasks.create({ conversationId: chat.id, title: 'After join', createdBy: 'human' });
+  const chat = r.chats.create({ agentIds: ['ag_research'], people: [cara.person.id], createdBy: 'human', title: 'Team' });
+  const task = r.tasks.create({ conversationId: chat.id, title: 'Owner task from the team chat', notes: 'secret notes', assigneeId: 'ag_research', createdBy: 'human' });
   await cara.client.call('events.subscribe', { topics: ['tasks'] });
-  const titles = async () => (await cara.client.call<TaskView[]>('tasks.list', { conversationId: chat.id })).map((task) => task.title);
-  assert.deepEqual(await titles(), ['After join']);
-  await assert.rejects(cara.client.call('tasks.get', { id: before.id }), /not found/i);
-  r.tasks.update(before.id, { notes: 'more secret notes' }, 'human');
+  const titles = async () => (await cara.client.call<TaskView[]>('tasks.list')).map((entry) => entry.title);
+  assert.ok(!(await titles()).includes(task.title), 'the chat it came from says nothing');
+  await assert.rejects(cara.client.call('tasks.get', { id: task.id }), /not found/i);
+  r.tasks.update(task.id, { notes: 'more secret notes' }, 'human');
   await settle();
-  assert.ok(!cara.client.events('task.upserted').some((event) => (event.data as TaskView).id === before.id), 'no event of it');
-  r.chats.update(chat.id, { settings: { history: 'full' } }, 'human');
-  assert.deepEqual((await titles()).sort(), ['After join', 'Private task before join']);
-  assert.ok(after.id);
+  assert.ok(!cara.client.events('task.upserted').some((event) => (event.data as TaskView).id === task.id), 'no event of it');
+  threadOf(r.services as RuntimeServices, task.id, 'human');
+  r.chats.setMembers(task.id, { add: [cara.person.id] }, 'human');
+  assert.ok((await titles()).includes(task.title), 'in its room she reads it');
+  r.tasks.update(task.id, { notes: 'shared notes' }, 'human');
+  await settle();
+  assert.ok(cara.client.events('task.upserted').some((event) => (event.data as TaskView).id === task.id), 'and hears it');
 });
-
 test('a person fetches the image avatars of active agents and people', async (t) => {
   const r = peopleRig();
   t.after(() => r.cleanup());
@@ -86,24 +85,7 @@ test('a method registered after its person variant was read keeps its owner hand
   const table = new HandlerTable();
   table.addPerson('session.info', () => 'person' as never);
   assert.ok(table.get('session.info'), 'read once (cached)');
-  table.add('session.info', () => 'owner' as never);
+  table.add('session.info', { agent: 'open', params: { type: 'object' } }, () => 'owner' as never);
   const entry = table.get('session.info')!;
   assert.equal(await entry.handler(undefined, { scope: { kind: 'owner' } } as never), 'owner');
-});
-
-test('wrong invite codes pause entering codes for a while but never end anyone\'s code', () => {
-  let now = 1_000_000;
-  const joins = new JoinRequests({
-    now: () => now, bus: { on: () => () => {} } as never, log: { debug() {}, info() {}, warn() {}, error() {} } as never,
-    services: () => undefined, describe: () => 'Anna', issue: () => ({ token: 't', deviceId: 'd' }), changed: () => {},
-    timers: { set: () => 0, clear: () => {} },
-  });
-  const { code } = joins.newCode('per_aaaaaaaaaa');
-  const wrong = code === '000000' ? '000001' : '000000';
-  for (let i = 0; i < MAX_WRONG_CODES; i++) assert.equal(joins.redeemCode(wrong), undefined);
-  assert.throws(() => joins.redeemCode(code), /Too many wrong codes/, 'paused for everyone, the right code too');
-  now += CODE_WINDOW_MS / 2 + 1000;
-  assert.throws(() => joins.redeemCode(code), /Too many wrong codes/);
-  now += CODE_WINDOW_MS / 2;
-  assert.equal(joins.redeemCode(code), 'per_aaaaaaaaaa', 'the code still works once the pause ends (it was not ended)');
 });

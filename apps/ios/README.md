@@ -7,14 +7,14 @@ UIKit, ausschließlich Apple-Frameworks (CryptoKit, WebKit, AVFoundation, Networ
 **Stand:** Das Gerüst baut und besteht seine Tests im iOS-Simulator (GitHub Actions, macOS-Runner, ohne Signatur). Stufe 2 (21.11.2026) bringt aus der
 Android-Hülle den **Direktweg** Handy → PC (`Route`, `DirectPipe`, PC-Liste per `phone.pcs`), das **Wecken** eines geschlossenen PCs (`Wake`) und die
 **Vorbereitung für Push** (Benachrichtigungsentscheidungen wie im Service Worker des PCs, lokale Benachrichtigungen, `PushRegistration` mit Fakes) –
-alles ohne Apple-Konto; die WebRTC-Strecke ist bewusst nicht portiert (nur eine Schnittstelle, siehe „WebRTC“). Die App lief **noch nie auf
+alles ohne Apple-Konto; WebRTC gibt es auf Handys nicht (siehe „WebRTC“). Die App lief **noch nie auf
 einem echten iPhone, nie gegen einen echten PC und nie gegen den echten Treffpunkt aus der App heraus** – siehe „Nicht geprüft“.
 
 ## Aufbau
 
 | Ordner | Inhalt |
 |---|---|
-| `Autark/Core/` | Plattformneutraler Kern (Foundation + CryptoKit, Framework `AutarkCore`): `Crypto` (Ed25519, X25519, HKDF, AES-GCM, base64url, Remote ID), `Json`, `RemotePair` (Kopplungsprotokoll `remote1/commitment/remote2/Code/remote3`, byte-gleich mit `remote/sas.ts`), `PhonePairing`/`Pairing`/`PairRun`, `RelayLink` (Treffpunkt-Protokoll v1), `Tunnel`, `DirectPipe` + `Route` (Direktweg), `PeerChannel` (Handshake `wf-peer-v1` + Kanal), `PcLinks`, `PcList` (`phone.pcs`: Schlüssel und Adressen der PCs), `Wake`, `Notices` (Benachrichtigungsentscheidungen), `PushRegistration`, `Rtc` (nur Schnittstelle), `PhoneConnection` (Backoff, Presence, Wechsel des PCs, Direktweg, Wecken), Welle 2: `LiveState`, `UseRules` (Android `UseState`/`SayChoices`), `PhoneUseResponder`, `UseLink` (eigener `/ws`-Socket), `LiveTokens` (`phone.liveToken`), `QuickSend` + `ShareInbox`, `StreamProxy` + `Loopback` (lokaler Eingang), `UiFiles` + `UiUpdate` (die eigene Oberfläche und ihre Aktualisierung Datei für Datei), `CodeChain`, `Companies` (mehrfirmenfähig, Port 47920+n), `ConnectionAddress`, `CssColor` |
+| `Autark/Core/` | Plattformneutraler Kern (Foundation + CryptoKit, Framework `AutarkCore`): `Crypto` (Ed25519, X25519, HKDF, AES-GCM, base64url, Remote ID), `Json`, `RemotePair` (Kopplungsprotokoll `remote1/commitment/remote2/Code/remote3`, byte-gleich mit dem Link-Kern des Desktops `shared/link/sas.ts`), `PhonePairing`/`Pairing`/`PairRun`, `RelayLink` (Treffpunkt-Protokoll v1), `Tunnel`, `DirectPipe` + `Route` (Direktweg), `PeerChannel` (Handshake `wf-peer-v1` + Kanal), `PcLinks`, `PcList` (`phone.pcs`: Schlüssel und Adressen der PCs), `Wake`, `Notices` (Benachrichtigungsentscheidungen), `PushRegistration`, `PhoneConnection` (Backoff, Presence, Wechsel des PCs, Direktweg, Wecken), Welle 2: `LiveState`, `UseRules` (Android `UseState`/`SayChoices`), `PhoneUseResponder`, `UseLink` (eigener `/ws`-Socket), `LiveTokens` (`phone.liveToken`), `QuickSend` + `ShareInbox`, `StreamProxy` + `Loopback` (lokaler Eingang), `UiFiles` + `UiUpdate` (die eigene Oberfläche und ihre Aktualisierung Datei für Datei), `CodeChain`, `Companies` (mehrfirmenfähig, Port 47920+n), `ConnectionAddress`, `CssColor` |
 | `Autark/Platform/` | `PhoneUi` (die mitgelieferte Oberfläche aus dem App-Bundle `ui/`, `URLSessionUiNet` für die Suche nach einer neueren, der eine `UiFiles`), `URLSessionSocket` (WebSocket über `URLSessionWebSocketTask`, mit eigenem Verbindungs-Zeitlimit und Rahmengröße je Aufruf), `KeychainStore` (Schlüssel, nur dieses Gerät, `AfterFirstUnlockThisDeviceOnly`) |
 | `Autark/Shared/` | App **und** Widget-Erweiterung (Welle 2): `LiveIntents` (ActivityKit-Attribute `AutarkAgentActivityAttributes`, Knöpfe der Live Activity als `LiveActivityIntent`, Intents der Steuerelemente, `QuickBridge`), `LiveViews` (Sperrbildschirm-Banner, Dynamic Island, Sperrbildschirm-Widgets) |
 | `Autark/Widgets/` | Widget-Erweiterung `AutarkWidgets` (iOS 18): Live Activity, Sperrbildschirm-Widgets, Steuerzentrale (`ControlWidget`) |
@@ -96,9 +96,9 @@ sofort neu (`check()`), das ist alles, was ohne APNs geht. Alles, was das Handy 
 
 ## Benachrichtigungen – was jetzt geht und was APNs braucht
 
-Gebaut (ohne Apple-Konto, mit Fakes getestet): `Notices` (Core) trifft dieselben Entscheidungen wie der Service Worker des PCs (`sw-notify.ts`, `due-notice.ts`, `badge.ts`): Nutzlast `{title, body, url, tag, kind, silent, id,
-clear, ring}`; eine Mitteilung je `tag` (die neuere ersetzt die ältere); dieselbe `id` noch einmal wird leise ersetzt, mit der neuesten Vorschau; Chat-Mitteilungen zählen gebündelte Nachrichten; fällige To-dos
-(`kind: 'todo'`, „Due: …“) fallen zu **einer** Mitteilung unter `due` zusammen („3 to-dos due“) und schließen sich nach 6 s – nur der Zeitgeber der eigenen Mitteilung; `clear` schließt einen `tag`; der Badge ist die
+Gebaut (ohne Apple-Konto, mit Fakes getestet): `Notices` (Core) trifft dieselben Entscheidungen wie der Service Worker des PCs (`sw-notify.ts`, `badge.ts`): Nutzlast `{title, body, url, tag, kind, silent, id,
+clear, ring, closeAfterMs}`; eine Mitteilung je `tag` (die neuere ersetzt die ältere); dieselbe `id` noch einmal wird leise ersetzt, mit der neuesten Vorschau; Chat-Mitteilungen zählen gebündelte Nachrichten; fällige To-dos
+baut der PC selbst zu **einer** Mitteilung unter `due` („3 to-dos due“, `runtime/notify/due.ts`), mit `closeAfterMs` 6 s – die App ersetzt nur nach `tag` und schließt nach `closeAfterMs`, nur der Zeitgeber der eigenen Mitteilung; `clear` schließt einen `tag`; der Badge ist die
 Summe. `Notifier` + `SystemNoticeCenter` (App) zeigen das als **lokale Benachrichtigungen** (`UNUserNotificationCenter`, Kennung = `tag`, `threadIdentifier = tag`, Delegate zeigt auch im Vordergrund), ein Tippen
 bringt die Seite per Hash an die Stelle. **„KI fragt, Person tippt einmal“:** eine Mitteilung mit `ask`/`buttons` (Vorschlag, nicht in der Nutzlast des PCs) bekommt eine Kategorie mit Aktionen ✓ ✕ oder den Beschriftungen
 der KI (höchstens 4; iOS zeigt nicht mehr); die Antwort (`yes`/`no`/Beschriftung wie `PhoneSayAnswer`) geht als `notice.answer` an die Seite – die App öffnet sich dabei (`.foreground`), weil sie sonst keine Verbindung hat.
@@ -145,11 +145,11 @@ Das Gegenstück zur Android-Blase („<Agent> is using this phone“, Pause, ✕
   - „Diktat an Autark“: öffnet die App.
   - „Autark öffnen“: mit einem Chat oder auf Heute.
   
-  Der Chat ist jeweils ein Parameter (`ChatEntity` aus `chats.list`). Die sendenden Intents laufen ohne App-Fenster: `QuickCenter` startet die Verbindung, wartet bis 20 s auf den PC und sendet mit `files.upload` (bis 2 MiB, darüber `files.uploadChunk` in 2-MiB-Stücken) und `messages.send {conversationId, body, attachments, clientId}`.
-- **Steuerzentrale** (iOS 18, `ControlWidget`): „Autark öffnen“, „Screenshot senden“ (öffnet die App und sendet den neuesten Screenshot in den letzten Chat) und „Diktat“.
+  Der Chat ist jeweils ein Parameter (`ChatEntity` aus `chats.list`). Die sendenden Intents laufen ohne App-Fenster: `QuickCenter` startet die Verbindung, wartet bis 20 s auf den PC und sendet mit `files.upload` (bis 2 MiB, darüber `files.uploadChunk` in 2-MiB-Stücken). Einfach-Runde 2 Punkt 23 (30.11.2026): ohne gewählten Chat ist es eine **Aufgabe** durch die eine Aufgaben-Tür `tasks.addLine {text, clientId, attachments}` – erst als Beitrag ohne Chat in der `ShareInbox` gesichert, dann gesendet, sobald der Socket steht; mit Chat und „Antwort an Autark“ bleibt es `messages.send {conversationId, body, attachments, clientId}`.
+- **Steuerzentrale** (iOS 18, `ControlWidget`): „Autark öffnen“, „Screenshot senden“ (öffnet die App und gibt den neuesten Screenshot als Aufgabe) und „Diktat“.
 - **Sperrbildschirm-Widgets**: rund öffnet es die App, breit hat es die Knöpfe „Shot“ und „Diktat“.
 - **Share-Extension** `AutarkShare` für Bilder, Text und Links: Chat wählen, eine Zeile dazu, „Send“. Sie legt den Beitrag in die App Group `group.com.teydralab.autark` (`ShareInbox`), und die App sendet ihn, sobald ihr Socket steht.
-- **Diktat**: Die App nimmt auf (AAC). Der PC schreibt es mit (`voice.transcribe`), der Text geht als diktierte Nachricht (`speech:{source:'endpoint'}`) in den Chat. Kann der PC nicht transkribieren, geht die Aufnahme selbst.
+- **Diktat**: Die App nimmt als 16-kHz-WAV auf (jeder PC hört das lokal, wie die Stücke der Android-Blase), unter einer `clientId`, die beim Aufnehmen entsteht. „Senden“ legt es als Aufgabe in die `ShareInbox`; beim Senden schreibt der PC es mit (`voice.transcribe`) und die Aufgabe trägt die Worte. Kann ihn niemand hören, trägt sie die Aufnahme. Ein Wiederholen nach verlorener Antwort ergibt keine zweite Aufgabe.
 - **Links**: `autark://open`, `autark://chat/<id>`, `autark://dictate`, `autark://shot` (fragt vor dem Senden nach: jede App und jede Webseite kann den Link öffnen).
 
 **Ziele.** `AutarkWidgets` (Widget-Erweiterung, **iOS 18**: eine WidgetBundle mit `#available` stürzt unter iOS 17 ab, Apple-Forum 759670/762688) und `AutarkShare` (Share-Extension, iOS 17) liegen in `Autark.app/PlugIns`. Unter iOS 17 läuft die App ohne Live Activity, Widgets und Steuerelemente.
@@ -221,13 +221,9 @@ XCUITest-Ziel: **`AutarkRunnerUITests`** im eigenen Schema **`AutarkRunner`**, o
 
 **Nur am Gerät belegbar** (bezahltes Konto, signierter Runner): `ios runtest` mit `--env` unter Windows über den Userspace-Tunnel; ob der Loopback-Port über `ios forward` (usbmux) erreichbar ist (IPv4 oder IPv6); Signieren und Installieren; Vertrauen ins Entwicklerprofil, Code beim ersten UI-Test, Entwicklermodus; Lebensdauer des Testprozesses, Anruf; **Sperre am Gerät**: ob der Runner-Prozess im Sandkasten des iPhones `com.apple.springboard.lockstate` lesen darf und ob der Wert mit Code und Face ID der Sperre folgt (liest er immer 0, meldet der Runner fälschlich `false` – dann bleibt nur die Code-Eingabe-Erkennung, und der PC muss selbst prüfen), ob die Code-Eingabe im SpringBoard-Baum als Zahlentastatur oder Passwortfeld erscheint, was Home auf dem Sperrbildschirm mit Code bewirkt (erwartet: Code-Eingabe bzw. Face ID, nie entsperrt), wie lange die Code-Eingabe-Prüfung vor jedem Tippen dauert; Lautstärke-, Aktions- und Kamerataste; Zeigerpfad mit der XCTest-Laufzeit des iPhones; Text in echten Apps; Querformat; Apple-Gerätetreiber und Firewall am PC.
 
-## WebRTC – nicht portiert
+## WebRTC – auf Handys entfallen
 
-`RtcWay`, `RtcPlan`, `PageRtc` und `WebRtc` (Android, F25) sind **nicht** portiert; `Rtc.swift` benennt nur die Schnittstelle (`RtcEngine`, `RtcPeer`, `RtcEvents`, wie `RtcEngine.java`), nichts nutzt sie. Wer es später baut: als Bibliothek
-kommt ein Swift-Paket mit dem Google-libwebrtc-xcframework in Frage – die Community-Fassung **stasel/WebRTC** (Swift Package, binäres xcframework, ca. 25–30 MB je Architektur, BSD-ähnliche libwebrtc-Lizenz) oder ein eigener Bau
-von Googles xcframework (viel Aufwand, kein Mac im Team: nur im CI). Aufwand: `RtcWay` (315 Zeilen Java: Signalisierung im Kanal, Datenkanal, der den Handshake erneut fährt), `RtcPlan` (51 Zeilen, rein, in einer Stunde portiert und getestet),
-`PageRtc` (84 Zeilen) und der Anschluss an `PhoneConnection` – rund zwei Tage plus ein echtes Gerät, um zu sehen, ob WebRTC im Mobilnetz überhaupt vor dem Tunnel gewinnt. Dabei libwebrtc stumm schalten (kein Kandidat, keine Adresse, kein SDP im Log, wie `WebRtcConfig.SILENT`).
-Ohne WebRTC läuft ein iPhone im Mobilnetz über den Tunnel und im WLAN direkt – das deckt den Alltag, WebRTC wäre nur der dritte Weg für „unterwegs ohne Tunnel-Umweg“.
+Seit 02.12.2026 (identity-sync §6 Antwort 4) hat kein Handy einen WebRTC-Weg mehr: Android hat libwebrtc und `RtcWay`/`RtcPlan`/`PageRtc`/`WebRtc` abgegeben, die iPhone-Web-App ihre `ui/hosted/rtc.ts`, und die bloße Schnittstelle `Rtc.swift` ist hier gelöscht. Ein iPhone verbindet sich über eine gespeicherte oder gesehene Adresse direkt (im WLAN), sonst über den Tunnel des Treffpunkts; WebRTC bleibt nur zwischen PCs.
 
 ## Bauen und testen
 
@@ -240,9 +236,9 @@ Ohne WebRTC läuft ein iPhone im Mobilnetz über den Tunnel und im WLAN direkt �
 
 **Auf einem Mac:** `brew install xcodegen && cd apps/ios && xcodegen generate && open Autark.xcodeproj`.
 
-**Testvektoren neu erzeugen** (nach Änderungen am Desktop-Protokoll): `node --experimental-strip-types apps/ios/Tools/gen-vectors.mjs <Quellbaum> apps/ios/Tests/CoreTests/DesktopVectors.swift`
-(das Skript importiert `remote/sas.ts`, `devices/{pair-proof,handshake,channel,keys}.ts`, `rendezvous/seal.ts` und `services/remote-relay/src/protocol.ts` nur lesend;
-der Quellbaum ist der private Desktop-Baum, im CI-Klon liegt er nicht).
+**Testvektoren neu erzeugen** (nach Änderungen am Desktop-Protokoll): `node apps/desktop/test/link-vectors/make.ts` (aus `apps/desktop`: `node test/link-vectors/make.ts`) – schreibt `apps/desktop/test/link-vectors/link-v1.json` (dieselben Vektoren prüfen der Desktop und Android) und `apps/ios/Tests/CoreTests/DesktopVectors.swift`
+(das Skript führt den Link-Kern `apps/desktop/src/shared/link` mit festen Schlüsseln und Nonces aus; `test/unit/link/vectors.test.ts`
+prüft, dass er genau die Datei ergibt).
 
 **Gegen den echten PC-Code (Linux/WSL, nicht im CI):** `Tools/real-pc.mjs` startet den echten Treffpunkt (`services/remote-relay`) und als PC den echten Desktop-Code
 (`relay-client.ts`, `remote/requests.ts` mit Rolle `phone`, `PhoneBridge`) mit einem kleinen HTTP-Server als Runtime-Port; `RealPcInteropTests` (übersprungen ohne die
@@ -295,7 +291,7 @@ Belegt (Linux **und** Simulator, siehe CI-Lauf):
 
 ## Nicht portiert (Stand Welle 2)
 
-WebRTC (`RtcWay`, `RtcPlan`, `PageRtc`, `WebRtc`: nur die Schnittstelle `Rtc.swift`), Handy-Bedienung **durch die App** (Androids `UseService`:
+Handy-Bedienung **durch die App** (Androids `UseService`:
 iOS erlaubt einer App nicht, andere Apps zu bedienen – auf dem iPhone tippt der eigene Runner vom PC aus, siehe „iPhone use: der Autark-Runner“; die App beantwortet seit Welle 2 nur `say`/`done` über ihren `UseLink`), Benachrichtigungen vom PC (APNs und der Server dazu),
 Diktat vom Sperrbildschirm ohne Entsperren (`AudioRecordingIntent`, siehe Welle 2), Downloads aufs Handy, Handy-Stimme,
 To-do-Blase, Feedback-Tour/-Bildschirmfoto/-Absturzbericht, Fotoleiste im Scanner (Android liest QR-Codes auch aus Bildern), Update-Zeile.

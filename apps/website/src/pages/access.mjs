@@ -150,7 +150,7 @@ ${pageHero({
         <dl class="kv">
           <dt>Data folder</dt><dd>Windows <code>${app.dataFolder.windows}</code>, macOS <code>${app.dataFolder.mac}</code>, Linux <code>${app.dataFolder.linux}</code>. Settings › ${app.settingsHome} opens it, and its <code>README.md</code> lists every entry and what editing it does.</dd>
           <dt>Database</dt><dd><code>workforce.db</code>: chats, tasks, runs and accounts, with secret values encrypted. Stored files are in <code>blobs/</code>.</dd>
-          <dt>Plain files</dt><dd><code>settings.json</code>, <code>agents/</code>, <code>memory/</code>, <code>secrets/</code> (no values), <code>connectors/</code>, <code>prompts/</code>, <code>theme.css</code>, and a readable copy of your chats in <code>chats/</code>. What you and your agents change here, the app takes over.</dd>
+          <dt>Plain files</dt><dd><code>settings.json</code>, <code>agents/</code>, <code>memory/</code>, <code>secrets/</code> (no values), <code>connectors/</code>, <code>prompts/</code> and <code>theme.css</code>. What you and your agents change here, the app takes over.</dd>
           <dt>Workspace</dt><dd><code>${app.workspace}</code>: projects, downloads and shared skills.</dd>
           <dt>Uninstalling</dt><dd>Removes the app, not this data. Delete the folders yourself if you want it gone. From an upcoming release, the Windows uninstaller does remove connected calendars: their sign-ins and entries (<a href="/privacy/#calendars">Privacy</a>).</dd>
         </dl>
@@ -175,7 +175,7 @@ ${pageHero({
           <li><strong>Back up</strong> in Settings › ${app.settingsHome} copies the data folder${st('backup')}, into <code>backups/</code>, or a folder you choose${st('settings-pages')}. It leaves out provider logins. Secret values stay in it encrypted with this PC’s key, so they open only here. Agents’ browser profiles with their logged-in sites and the scripts in <code>connectors/</code> are copied as they are, so treat a backup as private. It only runs when you or an agent start it, and the default place is on the same disk, so copy it elsewhere.</li>
           <li><strong>Restore</strong> happens at the next start and keeps what it replaced in <code>before-restore-&lt;time&gt;/</code>. On another PC you sign in again and enter your secrets again.</li>
           <li><strong>Before an update</strong> the app copies the database by itself to <code>backups/pre-upgrade/</code>. If starts keep failing, a repair screen opens${st('repair')}.</li>
-          <li><strong>Export</strong> in a chat’s menu writes it with its messages and files into <code>exports/</code>${st('export')}. All chats at once, into a folder you choose, is in Settings › About${st('settings-pages')}. <code>chats/</code> in the data folder holds a readable copy anyway.</li>
+          <li><strong>Export</strong> in a chat’s menu writes it with its messages and files into <code>exports/</code>${st('export')}. All chats at once, into a folder you choose, is in Settings › About${st('settings-pages')}.</li>
           <li><strong>Memory</strong> is plain Markdown${st('memory-files')}, so it copies and versions like any folder. An agent’s forget or deleting the file removes a memory; older copies in backups keep what they held.</li>
         </ul>
         <p>None of this undoes what an agent did outside the data folder. A deleted project or a sent mail does not come back through a restore.</p>
@@ -196,9 +196,9 @@ ${pageHero({
         ${h2('others')}
         <ul>
           <li><strong>Programs on this PC.</strong> The running app answers on a local port, with a token in <code>runtime.json</code>. Any program running under your user can read that file and control the app. This is how scripts and bridges work.</li>
-          <li><strong>Your phone</strong>${st('phone')}: an Android phone joins by your PC’s Remote ID; both screens show the same code and you accept on the PC. It then belongs to your whole company and sees what you see. Access lasts exactly as long as the phone is listed in Settings › Devices; Remove ends it. An iPhone uses the web app your PC serves over your network or tailnet.</li>
-          <li><strong>Colleagues</strong>${st('people')} join by your invite link and connect to your PC. They see the chats and tasks they belong to.</li>
-          <li><strong>Other PCs</strong>${st('remote')}: another PC can ask to connect, and you accept each one after comparing a code. A linked PC’s agent can then run tools here like one of your own. Our meeting server helps your devices find each other by Remote ID; what passes through it is end-to-end encrypted, and you can set your own or none.</li>
+          <li><strong>Your phone</strong>${st('phone')}: a phone joins with your My ID (Enter a code); both screens show the same 4 digits and you accept on one of your devices. It then belongs to your whole company and sees what you see. Access lasts exactly as long as the phone is listed in Settings › Devices; Remove ends it. An iPhone uses the web app from this site, added to the Home Screen.</li>
+          <li><strong>Colleagues</strong>${st('people')} join with your Company ID, and you accept each one as a person of the company. They see the chats and tasks they belong to.</li>
+          <li><strong>Other PCs</strong>${st('remote')}: another PC can ask to join with a code, and you accept each one after comparing 4 digits. A linked PC’s agent can then run tools here like one of your own. Our meeting server helps your devices find each other by the Company ID and My ID; what passes through it is end-to-end encrypted, and you can set your own or none.</li>
         </ul>
 
         ${h2('unsigned')}

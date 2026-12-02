@@ -12,8 +12,10 @@ import type { RpcExtras } from '../rpc/extras.ts';
 import type { PwaService } from '../pwa/service.ts';
 import { qrDataUrl } from '../pwa/qr.ts';
 import { createDevices } from '../devices/connect.ts';
+import { DevicesRepo } from '../devices/repo.ts';
 import { createPeople } from './people.ts';
 import { createPolicyApi } from '../routing/policies.ts';
+import { StaticFiles } from '../http/static.ts';
 import { RpcServer } from '../rpc/server.ts';
 import { HttpServer } from '../http/server.ts';
 import { DEFAULT_PORT, bindHostFor } from '../http/listen.ts';
@@ -103,8 +105,9 @@ export function createNetwork(options: NetworkOptions): Network {
   const devices = createDevices({
     s, identity: core.identity, mesh: core.mesh, computer, browser,
     adb: { supervisor: core.supervisor, finder: core.finder }, port: () => port, peerMode: options.peer,
+    rpc: () => rpc, // P8: a linked phone's calls run on the RPC server (made below; a phone links only after the start)
   });
-  createPeople(s, devices.pwa, qrDataUrl); // F-52: people of the organisation – invites, person tokens, revocation
+  createPeople(s); // F-52: people of the organisation – person tokens, revocation
 
   const onboarding = new Onboarding({ services });
   createTeamStart(s, services); // F-51: team patterns
@@ -168,9 +171,14 @@ export function createNetwork(options: NetworkOptions): Network {
       const status = core.catalog.status();
       return { models: status.models, fetchedAt: status.refreshedAt ?? s.clock.now() };
     },
-    catalogStatus: () => core.catalog.status(), // RT5: catalog sizes (models, available, last refresh)
-    remote: devices.remote, // connecting PCs (Settings › Devices)
+    remote: devices.remote, // pairing devices to the company (Settings › Devices)
+    company: { // identity-sync P5: removals everywhere, communication only
+      keyOf: (deviceId) => s.devices.list().some((device) => device.id === deviceId) ? new DevicesRepo(s.db).get(deviceId)?.publicKey : undefined,
+      remove: (key) => devices.company.remove(key),
+      setCommOnly: (deviceId, on) => devices.company.setCommOnly(deviceId, on),
+    },
     relay: { state: () => devices.meeting.state() }, // the meeting server
+    ui: new StaticFiles(options.staticDir), // identity-sync P8: the interface for the iPhone web app over its link (phone.ui / phone.uiPiece)
   };
 
   const rpc = new RpcServer({ services, extras: () => extras, log: s.log });

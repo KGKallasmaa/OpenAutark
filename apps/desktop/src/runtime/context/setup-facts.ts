@@ -14,7 +14,8 @@
 // never writes anything.
 
 import type { RuntimeServices } from '../contracts.ts';
-import type { Agent, Space } from '../../shared/model/org.ts';
+import { isManager } from '../../shared/model/agent-kind.ts';
+import type { Space } from '../../shared/model/org.ts';
 import { DECISION_PROVIDER, type AccountState, type ModelInfo, type ProviderId } from '../../shared/model/providers.ts';
 import type { BridgeStatus } from '../../shared/model/bridges.ts';
 import { chosenFor, useValue, USE_AUTO, USE_LOCAL, USE_OFF } from '../../shared/model/models-uses.ts';
@@ -107,10 +108,6 @@ export function usesLine(services: RuntimeServices): string {
   return usesText(useWords(services));
 }
 
-function isManager(agent: Agent, active: Agent[]): boolean {
-  return agent.mode === 'manager' || active.some((other) => other.managerId === agent.id);
-}
-
 function agentFacts(services: RuntimeServices): NonNullable<SetupFacts['agents']> {
   const active = services.org.list().filter((agent) => !agent.archivedAt);
   const spaces = services.org.spaces().filter((space) => !space.archivedAt);
@@ -141,10 +138,10 @@ export function modelsFactsLine(services: RuntimeServices): string {
 
 /** The linked PCs (not this one, not removed or half-paired) and whether each is online now; throws without devices. Also
  *  context/environment.ts and companies.list (B-075). */
-export function linkedPcs(services: RuntimeServices): Array<{ name: string; online: boolean }> {
+export function linkedPcs(services: RuntimeServices): Array<{ n?: number; name: string; online: boolean }> {
   return services.devices.list()
     .filter((device) => device.kind === 'pc' && !device.self && !device.revokedAt && device.status !== 'revoked' && device.status !== 'pairing')
-    .map((device) => ({ name: device.name, online: services.devices.online(device.id) }));
+    .map((device) => ({ ...(device.n !== undefined ? { n: device.n } : {}), name: device.name, online: services.devices.online(device.id) }));
 }
 
 /** Collects every fact; a source that throws (or is not wired) is skipped and logged. */

@@ -1,6 +1,6 @@
 // Owns: host checks of "Forget this phone" (task_7h78g0xj, 30.11./1.12.2026) read from the sources: the confirm says that
-// unsent messages and drafts go and what happens on the PC; the PC takes this phone's token back first (phone.forget over
-// the phone-use socket, off the main thread, at most FORGET_PC_MS – a PC that is not reached never holds Forget up); then the
+// unsent messages and drafts go and what happens on the company's devices; the device the link is on removes this phone's row first (phone.forget over
+// the link – identity-sync P8, UseLink on PageLink – off the main thread, at most FORGET_PC_MS – a device that is not reached never holds Forget up); then the
 // page empties its own origin's storage (WebStorage.deleteOrigin leaves localStorage) and Forget waits for its end (bounded);
 // only for the company that was current when the person confirmed; the bubble's draft, captures and notices go with it.
 // Never: claims what a WebView on a phone really deleted or what a PC refused – that is the emulator check in
@@ -33,12 +33,12 @@ public final class ForgetWipeTest {
         check(text.contains("reachable") && text.contains("Settings › Devices"), "the confirm says a reachable PC signs the phone out, else where to remove it");
         check(between(main, "static final String FORGET_NOT_ON_PC", ";\n").contains("Settings › Devices"), "an unconfirmed Forget on the PC says where to remove the phone");
 
-        // Step one: the PC takes the token back – bounded, off the main thread, only the current company's own link.
+        // Step one: the device the link is on removes this phone's row – bounded, off the main thread, only the current company's own link.
         check(main.contains("static final long FORGET_PC_MS = 3_000;"), "the PC gets at most 3 s");
         String start = between(main, "private void forgetConfirmed()", "private static void pcAnswered(");
         check(start.contains("forgetting != null") && start.contains("forgetting = company"), "a second Forget while one runs does nothing");
         check(main.contains("private static String forgetting;"), "the running Forget is the process's, not one screen's (a recreated activity sees it)");
-        check(start.contains("StreamProxy.originOf(companies.portOf(company))"), "the origin comes from the company's record, known with the entrance closed too");
+        check(start.contains("Entrance.originOf(companies.portOf(company))"), "the origin comes from the company's record, known with the entrance closed too");
         check(start.indexOf("journal(this).begin(company, gone)") > 0 && start.indexOf("journal(this).begin(") < start.indexOf("forgetOnPc("), "the journal holds the Forget before the PC is asked");
         check(start.contains("company.equals(link.company)"), "the revoke goes over the forgotten company's own link only");
         check(start.contains("if (leaving == null) { pcAnswered(app, company, gone, false); return; }"), "no link: local Forget at once");
@@ -102,27 +102,27 @@ public final class ForgetWipeTest {
 
         String forget = between(main, "private void forgetCurrent(", "private void reopen()");
         check(forget.contains("PhoneWeb.forgetOrigin(web, gone, companies.size() == 0)") && forget.indexOf("leaveWeb()") < forget.indexOf("PhoneWeb.forgetOrigin("), "the origin's IndexedDB still goes natively, after the page left");
-        check(forget.contains("forgetKept(this)") && forget.contains("boolean saved = companies.removeNow(company);"), "what it kept and the pairing go");
+        check(forget.contains("forgetKept(this, gone)") && forget.contains("boolean saved = companies.removeNow(company);"), "what it kept and the pairing go");
         check(!forget.contains("companies.remove(company)"), "B2: the pairing goes with removeNow (commit), never remove (apply) – a process ending between would bring the company back");
         check(forget.indexOf("companies.removeNow(") < forget.indexOf("PhoneWeb.forgetOrigin("), "B1: the gate cookie decision is taken on the list without the forgotten company");
         check(forget.contains("if (saved) journal(this).ended(company, gone, revoked, wiped);") && forget.indexOf("companies.removeNow(") < forget.indexOf("journal(this).ended("), "B2: the journal ends only once the removal is on the disk");
         check(forget.contains("forgetting = null;"), "the next Forget may run (also when the list was not written: the journal finishes it at the next start)");
 
         String kept = between(main, "private static void forgetKept(", "private static void forgetNative(");
-        check(kept.contains("UseService.forgetDraft()"), "the bubble's draft goes with the company");
+        check(kept.contains("UseService.forgetDraft(context, gone)"), "the bubble's draft and its outbox entries for that origin go with the company");
         check(kept.contains("CaptureFiles.clear(context)") && between(capture, "static void clear(", "private static File dir(").contains("file.delete()"), "captures not uploaded yet go");
         check(kept.contains("AppNotices.clear(context)") && kept.contains("ShareIn.clear()"), "its notices and a pending share go");
 
         String detached = between(main, "private static void forgetNative(", "private void forgetNote()");
         check(detached.contains("company.equals(link.company)) { link.stop(app); link = null; }"), "without a screen: the company's link ends");
-        check(detached.contains("forgetKept(app)") && detached.contains("boolean saved = rows.removeNow(company);"), "without a screen: what it kept and its pairing go");
+        check(detached.contains("forgetKept(app, gone)") && detached.contains("boolean saved = rows.removeNow(company);"), "without a screen: what it kept and its pairing go");
         check(!detached.contains("rows.remove(company)"), "B2 without a screen: removeNow (commit), never remove (apply)");
         check(detached.contains("PhoneWeb.forgetOriginStorage(gone, rows.size() == 0)") && detached.indexOf("rows.removeNow(") < detached.indexOf("PhoneWeb.forgetOriginStorage("), "B1 without a screen: its IndexedDB goes, the shared gate cookie only when no company is left");
         check(detached.contains("if (saved) journal(app).ended(company, gone, revoked, wiped);") && detached.indexOf("rows.removeNow(") < detached.indexOf("journal(app).ended("), "B2 without a screen: the journal ends only once the removal is on the disk; the unproven page storage stays in it");
         check(detached.indexOf("rows.size() == 0) pairing.edit().remove(\"gate\")") > 0, "the gate itself goes with the last company – the same moment as its cookie");
         String storage = between(web, "static void forgetOriginStorage(", "}\n");
         check(storage.contains("WebStorage.getInstance().deleteOrigin(origin)"), "deleteOrigin needs no WebView");
-        check(storage.contains("if (!lastCompany) return;") && storage.indexOf("if (!lastCompany) return;") < storage.indexOf("StreamProxy.GATE_COOKIE")
+        check(storage.contains("if (!lastCompany) return;") && storage.indexOf("if (!lastCompany) return;") < storage.indexOf("Entrance.GATE_COOKIE")
                 && storage.indexOf("deleteOrigin(") < storage.indexOf("if (!lastCompany) return;"), "B1: cookies are per host, not per port – the gate cookie all 127.0.0.1 origins share goes with the last company only");
         check(between(web, "static void forgetOrigin(", "static void forgetOriginStorage(").contains("forgetOriginStorage(origin, lastCompany)"), "B1: the screen's Forget hands the decision on");
         check(!(main + web).contains("forgetOriginStorage(gone)") && !(main + web).contains("forgetOrigin(web, gone)"), "B1: no caller deletes the shared gate cookie unconditionally");
@@ -134,7 +134,7 @@ public final class ForgetWipeTest {
         // The next start: a half-done Forget ends; unproven origins are wiped before any company opens, never a live one.
         String boot = between(main, "private void start(Bundle state)", "private static void optional(");
         check(boot.contains("String left = forgetting == null ? owed.leftover() : null;") && boot.contains("forgetNative(this, companies, left, owed.leftoverOrigin(), false, false)"), "a Forget the ended process left half done ends at the start");
-        check(boot.contains("for (int used : companies.ports()) live.add(StreamProxy.originOf(used));") && boot.contains("owed.due(live, forgettingOrigin)"), "origins of paired companies and the running Forget's are never wiped at the start");
+        check(boot.contains("for (int used : companies.ports()) live.add(Entrance.originOf(used));") && boot.contains("owed.due(live, forgettingOrigin)"), "origins of paired companies and the running Forget's are never wiped at the start");
         check(boot.contains("if (wipes.isEmpty()) proceed.run(); else wipeLeft(wipes, proceed);") && boot.indexOf("forgetNative(") < boot.indexOf("owed.due("), "the wipes run before any company opens, after the half-done Forget ended");
         String left = between(main, "private void wipeLeft(", "    private void leaveWeb()");
         check(left.contains("if (wiped) {") && left.contains("owed.wiped(gone)") && left.contains("else owed.unproven();"), "a proven wipe clears the origin, a failed one stays and is said");
@@ -143,9 +143,9 @@ public final class ForgetWipeTest {
         String all = main + web + todo + service + link + use;
         check(!all.contains("deleteAllData") && !all.contains("deleteBrowsingData"), "no call that empties every company's origin (127.0.0.1 is one site)");
 
-        String drop = between(todo, "void forgetDraft()", "private void draftSent()");
-        check(drop.contains("stopAudio(false)") && drop.contains("dropDictation()") && drop.contains("dropHold()") && drop.contains("draftSent()"), "the bubble's draft, take and recording go unkept");
-        check(between(service, "public static void forgetDraft()", "}\n").contains("button.forgetDraft()"), "UseService hands Forget to the bubble");
+        String drop = between(todo, "void forgetDraft(String origin)", "private void draftSent()");
+        check(drop.contains("stopAudio(false)") && drop.contains("dropDictation()") && drop.contains("dropHold()") && drop.contains("draftSent()") && drop.contains("outbox.forget(origin)"), "the bubble's draft, take, recording and that company's outbox entries go unkept");
+        check(between(service, "public static void forgetDraft(Context context, String origin)", "}\n").contains("button.forgetDraft(origin)") && service.contains("new Outbox(new File(context.getFilesDir(), Outbox.FOLDER)).forget(origin)"), "UseService hands Forget to the bubble, or drops the outbox entries on the disk itself");
 
         System.out.println("ForgetWipeTest: " + checks + " checks passed");
     }

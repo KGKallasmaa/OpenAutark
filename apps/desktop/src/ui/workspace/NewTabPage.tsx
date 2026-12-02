@@ -11,7 +11,7 @@
 // Owns: that page and its lists. Never: tab logic (pages.ts) or what a panel shows.
 
 import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
 import { chatTitle } from '../lib/chat-face.tsx';
 import { useContextMenu } from '../lib/context-menu.tsx';
 import { rpc } from '../lib/rpc.ts';
@@ -22,11 +22,12 @@ import { DESTINATIONS } from '../lib/vocab.ts';
 import { AgentAvatar, EmptyState, Icon, type IconName } from '../lib/ui.tsx';
 import { canOpenChat } from '../tasks/jump.ts';
 import { byActivity } from '../chat/list-order.ts';
-import { isThread } from '../chat/threads.ts';
+import { isTaskRoom } from '../chat/threads.ts';
 import type { AppTab } from './browser-model.ts';
-import { browserSessions, watchBrowserSessions } from './BrowserTab.tsx';
+import { browserSessions, browserSessionsLoad } from './BrowserTab.tsx';
 import { openFileTab, openFolderTab, pathMenu } from './file-tabs.ts';
-import { pcRoot, rootPcs, watchLinkedPcs } from './linked-pcs.ts';
+import { useDevices } from '../lib/devices.ts';
+import { pcRoot, rootPcs } from './linked-pcs.ts';
 import { openPanel } from './pages.ts';
 import { useSpace } from './space.ts';
 import { userPages } from './user-pages.ts';
@@ -63,13 +64,13 @@ function PcCells(props: { id: string; space: string }) {
 }
 
 function ChatList(props: { id: string; space: string }) {
-  const chats = conversations.value.filter((chat) => canOpenChat(chat.id) && !isThread(chat)).sort(byActivity).slice(0, 40);
+  const chats = conversations.value.filter((chat) => canOpenChat(chat.id) && !isTaskRoom(chat)).sort(byActivity).slice(0, 40);
   if (!chats.length) return <EmptyState>No chats yet.</EmptyState>;
   return <ul class="new-tab-list">{chats.map((chat) => <Row key={chat.id} icon="file-text" label={chatTitle(chat)} onClick={() => openPanel({ kind: 'notes', conversationId: chat.id }, props.id, props.space)} />)}</ul>;
 }
 
 function AgentList(props: { id: string; space: string }) {
-  useEffect(() => { watchBrowserSessions(); }, []);
+  browserSessionsLoad.use();
   const list = agents.value.filter((agent) => agent.archivedAt === undefined);
   const browsing = new Set(browserSessions.value.map((session) => session.agentId));
   if (!list.length) return <EmptyState>No agents yet.</EmptyState>;
@@ -94,7 +95,7 @@ export function NewTabPage(props: { id: string }) {
   const { id } = props;
   const space = useSpace();
   const [pick, setPick] = useState<Chooser | null>(null);
-  useEffect(() => { watchLinkedPcs(); }, []); // the Files row's PC cells
+  useDevices(); // the Files row's PC cells
   if (pick) {
     return (
       <div class="new-tab">

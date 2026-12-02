@@ -1,8 +1,8 @@
 // Owns: the person's small to-do button over every app (an accessibility overlay of UseService: no extra permission),
 // shown while this phone is paired (UseLink.linked()), also while the Autark app is closed. Three looks in one window:
 // the dot (40 dp, the Autark mark, see-through; a drag beyond the touch slop moves it, a tap opens the panel, a drop
-// with the finger at a side edge – or an accessibility long-click – turns it into the tab), the tab (10 × 36 dp at the nearest side edge; a
-// tap brings the dot back) and the panel beside the dot (opaque – nothing below shows through): call and close (back to the dot) at its top, a strip of what
+// with the finger at a side edge – or an accessibility long-click – turns it into the tab), the tab (a 24 × 56 dp touch area
+// at the nearest side edge with an opaque strip, task_fcse84jh; a tap brings the dot back) and the panel beside the dot (opaque – nothing below shows through): call and close (back to the dot) at its top, a strip of what
 // goes along (shots and photos as small pictures, recordings and files as chips; a tap removes one), the input line as
 // in a chat (owner 24.11.2026, task_r0y9wcex: "hinter einem Plus-Symbol … in eine Eingabezeile … Rechts … den
 // Senden-Button") – [+] [text field, 1 line up to 4] [mic: dictate] [send] – and one short status line. The plus opens a
@@ -10,29 +10,51 @@
 // Photo (the camera app through BubblePick; the panel folds to the dot meanwhile and comes back with the photo), Audio
 // (AudioNote records the sound as a file – sent as audio, never transcribed; the plus turns into a red stop, which
 // attaches it) and File (Android's picker through BubblePick, several at once). Opening does not capture the screen;
-// Send captures the current screen (UseService.capture hides both overlays) before any line can go out.
-// 28.11.2026 (task_ce8270pp, "Include phone audio": a row of the quick area switches it, PhoneAudio): the panel's mic
-// then first asks Android for the take (PhoneAudioAsk, the panel folds to the dot meanwhile) and records from MixedMic –
-// the microphone with other apps' sound; without the yes the microphone alone, with one line why. The dot's hold stays
-// microphone only (a question would break the gesture).
+// Send captures the current screen (UseService.capture hides both overlays) before any task can go out. Paste (task_zz5dc291)
+// attaches the clipboard's picture like a photo (BubblePick.clipboard). 28.11.2026 (task_ce8270pp, "Include phone audio": a
+// row of the quick area switches it, PhoneAudio): the panel's mic then first asks Android for the take (PhoneAudioAsk, the
+// panel folds to the dot meanwhile) and records from MixedMic – the microphone with other apps' sound; without the yes the
+// microphone alone, with one line why. The dot's hold stays microphone only (a question would break the gesture).
 // Dictation (owner 20.11.2026: as good as the app's own – the phone's recognizer heard "We got to steer" for "Wie geht es
-// dir?") records the voice and the PC hears it, the same path as the app's composer (Dictation: WAV pieces,
-// files.upload, voice.transcribe in the profile's language); the words land at the end of the field once the PC has
-// heard them; without the microphone right the mic opens the app instead. Send uploads explicit and automatic
-// screenshots and the draft's files, then uses the Tasks composer quick intake. The head and the hold name Tasks,
-// not a chat; failed sends keep the draft. Calls still use their selected chat (a long press on Call chooses it).
-// The panel folds to the dot for a call; the draft's files go to the call as a silent line, and the dot
+// dir?") records the voice and Autark hears it, the same path as the app's composer (Dictation: WAV pieces,
+// files.upload, voice.transcribe in the profile's language); the words land at the end of the field once Autark has
+// heard them; without the microphone right the mic opens the app instead.
+// Einfach-Runde 29.11.2026: the bubble sends tasks through tasks.addLine, the Tasks line's own door (owner 29.11.2026: the
+// bubble is the command centre for the AI – what is typed or said there and sent is a TASK, exactly what typing it into
+// the Tasks page's input line and pressing Send does, its screenshots attached like that line's + files; there is no
+// "the PC", the company is a set of equal devices). Einfach-Runde 2 point 26 (30.11.2026): Send, and the dot's hold quick
+// send, put the draft into the durable outbox (Outbox: one folder per entry with its client id, the text with the
+// lock-screen and no-screenshot notes when they apply, the shots, the plus menu's files, the dictated audio nobody heard)
+// and the dot shows a clock until Autark took it; one send loop (sendOutbox) uploads each file once (files.uploadChunk)
+// and sends one tasks.addLine with the entry's client id (the task stands under it, so a resend answers that task and
+// makes nothing twice) and `from: "phone"` (rebuild tasks P7: the task's origin; a PC from before it gets the same send
+// once more without it – Outbox.deliver) – again after Again.againIn(tries, Again.SEND) and whenever the link stands
+// again; ✓, a toast names the task and who got it – "✓ Task “…” → Mia": its agent owner, else the assistant that sorts
+// it (BubbleChat.receiverId, agents.get), else "✓ Task “…” added"; an entry Autark refuses for good (a result with
+// every title in `failed` too) comes back into the panel with its words and why. No chat is looked up for a send: the head
+// says "To: Your tasks" (BubbleChat.destination). Call (owner 19.11.2026: without the app coming up): the panel folds to the
+// dot and the call runs in the bubble (BubbleCall) – in the call's own chat (task_244tjyzf, BubbleTarget: the chat last
+// opened in the app on this phone or picked with a long press on Call, kept per company; the PC's last chat only seeds it
+// once), with its agent (the draft's shots go there first as a silent line), the dot
 // shows the agent's initial in a live ring, and one tap on it ends the call. A failure keeps everything and says one
-// line; Send again reuses the client id. Hide (owner 19.11.2026): dragging the dot shows a ✕ at the bottom centre;
+// line. Hide (owner 19.11.2026): dragging the dot shows a ✕ at the bottom centre;
 // dropped there, the button is hidden ("hidden" in SharedPreferences "todo_button") – hidden is hidden, no tab – until
 // the person pulls it out of the round icon in the Autark app's top row (BubblePull: it comes out under the finger and
 // follows it; while it is out there is no second one, and the page's icon hears out() through BubblePull.changed).
 // Holding the dot starts recording without hiding it. Lifting the finger takes the screenshot and ends recording;
-// after transcription both go out. Cancel aborts. A failed attempt keeps any words and says why.
+// after transcription both go into the outbox. Cancel aborts. A failed attempt keeps any words and says why.
 // The window never takes key focus: a tap into the field types through BubbleTyping, a tiny app window below the
 // navigation bar (owner 20.11.2026: the keyboard of an overlay covered Home and Back – Android layers the keyboard right
 // above the window it types into, and an accessibility overlay sits above the navigation bar); the field shows the
 // words as they come. Every touch outside the dot, the tab or the panel reaches the app.
+// The screen stays on while the person uses the bubble (owner 29.11.2026: on the lock screen it went off 3 s after a
+// touch): ScreenAwake says when – 15 s after the last touch or key, and while the finger holds the dot, a dictation take
+// records or an audio recording runs – and the window carries it as FLAG_KEEP_SCREEN_ON (keepAwake). The open panel can be
+// dragged (FCMWUW6A); pushed back onto the app's header icon the dot parks (bubble.park); the send button stays where it is
+// when the panel grows (keepSend). The panel's mic, a send and a call go on with the screen dark.
+// A hold cut off without a lift (the screen went off anyway, Android took the touch, or the lift never came) sends nothing
+// and loses nothing (holdCut): its take goes on as the panel's take and the panel opens, so with the screen back the
+// person ends it with the mic (the words land in the field) or sends it.
 // Both windows (the button and the ✕) are laid out in screen coordinates (inScreen: y 0 is the screen's top, under the
 // status bar and a cutout), so the finger's raw position, the ✕, the stored place and the app's pull share one frame.
 // The quick area (owner 24.11.2026, task_r0y9wcex: "so ein Pfeil nach oben und dann klappt über dem Fenster … noch ein
@@ -45,7 +67,8 @@
 // it stays; in On with a note every line sent while locked carries the note for the agent, and calls need On. The first
 // opening asks once in the panel, never while locked; while locked the quick area shows only how many important lines
 // wait, and nothing changes the choice.
-// Never: keeps the person's text or shots anywhere but this panel and the RPC, or shows in the AI's screenshot.
+// Never: keeps the person's text or shots anywhere but this panel, its outbox entry (the app's own files) and the RPC, or
+// shows in the AI's screenshot.
 package com.teydralab.autark.android.phoneuse;
 
 import android.accessibilityservice.AccessibilityService;
@@ -199,18 +222,33 @@ final class TodoButton {
     /** Android's question for a take with the phone's sound is open (PhoneAudioAsk). */
     private boolean asking;
     private FutureTask<TodoPost.Shot> sendAfter;
-    private UseLink sendLink;
     private GradientDrawable dotRound;
     private ImageView dotMark;
     private TextView dotCheck;
+    /** The clock on the dot while the outbox holds something Autark has not taken yet. */
+    private TextView dotClock;
     private final TodoHold hold = new TodoHold();
     private Dictation holdTake;
-    private UseLink holdLink;
     private String holdWords;
     private String holdProblem;
-    /** The hold take's audio nobody heard (FCMWUW6A), until the lift puts it in the draft. */
-    private File holdAudio;
     private FutureTask<TodoPost.Shot> holdShot;
+    /** The hold take's pieces nobody heard (they go along as one recording, or into the draft with the words). */
+    private HeldAudio holdHeld;
+    /**
+     * Einfach-Runde 2 point 26 (30.11.2026; owner 29.11.: "geht nicht, nicht connected", the recording gone; 20.11.: six
+     * recordings arrived after 14 hours): a Send is an entry in the durable outbox (Outbox, the app's own files) and the dot
+     * shows a clock until Autark took it; one send loop delivers it as soon as a link stands, again after
+     * Again.againIn(tries, Again.SEND) – 5 s doubling up to 60 s – and whenever the link comes back (sync).
+     */
+    private final Outbox outbox;
+    private int outboxTries;
+    private boolean sending;
+    /** sendOutbox came while a round ran: one more round right after it. */
+    private boolean roundAgain;
+    private final Runnable outboxRound = this::sendOutbox;
+    /** The entry the panel (or the dot, after a hold) waits for: its ✓ shows when Autark took it. */
+    private String awaiting;
+    private boolean awaitingHold;
     /** The language the PC hears the person in: the Autark profile's (validated, cached for the PC it came from), else the phone's. */
     private volatile String profileLanguage;
     /** The link whose profile language was asked for; one ask per link (a failed ask lets the next sync ask again). */
@@ -223,19 +261,27 @@ final class TodoButton {
     /** Main thread: none of these states may disappear in a silent self-update, even with the panel hidden. */
     boolean updateBusy() {
         return look == Look.PANEL || calling != null || shooting || recording != null || dictation != null
-                || transcribing || asking || hold.active() || holdTake != null || holdAudio != null || busy
+                || transcribing || asking || hold.active() || holdTake != null || busy
                 || !draft.isEmpty() || field != null && field.length() != 0 || !post.bare();
     }
     /** The panel's y before the keyboard moved it up (-1: not moved); whether the person types in it now (BubbleTyping). */
     private int yBeforeKeyboard = -1;
     private boolean typing;
+    /** When the screen stays on (ScreenAwake); the window asks again every CHECK_MS while it does. */
+    private final ScreenAwake awake = new ScreenAwake();
+    private final Runnable awakeCheck = this::keepAwake;
 
-    /** The lock screen (BubbleLock): the keyguard and the screen, and the broadcasts that say they changed. */
+    /** The lock screen (BubbleLock): the keyguard and the screen, and the one receiver of the broadcasts that say they
+     *  changed (main thread). The screen going off first cuts a finger's hold – it cannot go on, its take goes on in the
+     *  panel (holdCut) – then the bubble follows the lock (sync). */
     private final KeyguardManager keyguard;
     private final PowerManager power;
     private boolean watchingLock;
     private final BroadcastReceiver lockChanged = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { main.post(TodoButton.this::sync); }
+        @Override public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) holdCut();
+            main.post(TodoButton.this::sync);
+        }
     };
     /** BubbleSettings (or the panel's question) changed the lock-screen choice: the bubble follows at once. Held here: the
      *  preferences keep only a weak reference to it. */
@@ -254,7 +300,6 @@ final class TodoButton {
     private LinearLayout pick;
     private int pickRound;
     private View callIcon;
-    private boolean bubbleTouch;
     private volatile int draftEpoch; // invalidated by Forget and service close
     /** The quick area above the panel (BubbleQuick): its view, its arrow, the first question and what it shows now. */
     private static final String QUICK_OPEN = "quick_open";
@@ -283,6 +328,7 @@ final class TodoButton {
         this.german = UiLang.german(profileLanguage);
         this.keyguard = (KeyguardManager) service.getSystemService(Context.KEYGUARD_SERVICE);
         this.power = (PowerManager) service.getSystemService(Context.POWER_SERVICE);
+        this.outbox = new Outbox(new File(service.getFilesDir(), Outbox.FOLDER));
     }
 
     /** Shows while this phone is paired, from now on (the main thread). */
@@ -295,7 +341,9 @@ final class TodoButton {
             if (Build.VERSION.SDK_INT >= 33) service.registerReceiver(lockChanged, filter, Context.RECEIVER_NOT_EXPORTED);
             else service.registerReceiver(lockChanged, filter);
             watchingLock = true;
-        } catch (RuntimeException error) { android.util.Log.w("autark", "lock screen broadcasts unavailable: " + error.getClass().getName()); }
+        } catch (RuntimeException error) { // a cut hold is still found by its next touch (holdCut)
+            android.util.Log.w("autark", "lock screen broadcasts unavailable: " + error.getClass().getName());
+        }
         place.registerOnSharedPreferenceChangeListener(lockChoice);
         sync();
     }
@@ -311,7 +359,7 @@ final class TodoButton {
             draftEpoch++;
             if (watchingLock) { try { service.unregisterReceiver(lockChanged); } catch (RuntimeException ignored) { /* gone */ } watchingLock = false; }
             place.unregisterOnSharedPreferenceChangeListener(lockChoice);
-            stopAudio(false); dropDictation(); dropHold(); remove();
+            stopAudio(false); main.removeCallbacks(outboxRound); main.removeCallbacks(awakeCheck); dropDictation(); dropHold(); remove();
         });
     }
 
@@ -374,15 +422,23 @@ final class TodoButton {
             boolean fresh = root == null;
             ensure();
             refreshLanguage();
+            sendOutbox(); // the link stands (again): what waits goes out now
             if (!fresh && quickReadable != BubbleLock.readable(locked)) loadQuick(); // locked or unlocked meanwhile: words or only the count
             if (calling != null && !BubbleLock.calls(lockChoiceNow(), locked)) endCall(); // locked during a call in NOTE: its lines would go without the note
-        } else { languageFor = null; dropDictation(); remove(); }
+        } else {
+            languageFor = null;
+            // only the lock hides the bubble (BubbleLock; the link and the person's choice still stand): a take running now is
+            // finished, never dropped – its words land in the draft, what nobody heard stays with it, a Send that waited goes on
+            boolean lockOnly = UseLink.linked() != null && !place.getBoolean(HIDDEN, false);
+            if (lockOnly && dictation != null) finishDictation(); else dropDictation();
+            remove();
+        }
     }
 
     /**
      * The Autark profile's language from the PC, once per link (the main thread), by the narrow call todos.speechLanguage:
-     * its answer holds the language tag or null and nothing else. A PC that does not know the call (an older one) or has no
-     * language gives the phone's own language; the broad settings call is never used instead. A temporary failure (no
+     * its answer holds the language tag or null and nothing else (every supported PC knows it – 0.3.21 or newer). A refusal or
+     * no language gives the phone's own language; the broad settings call is never used instead. A temporary failure (no
      * answer, no socket) keeps the language last received from the same PC and asks again at the next sync; a language kept
      * for another PC does not count.
      */
@@ -405,7 +461,7 @@ final class TodoButton {
                 if (again) { languageFor = null; return; }
                 profileLanguage = found;
                 german = UiLang.german(found);
-                if (found == null) place.edit().remove("speech_lang").remove("speech_lang_origin").apply(); // an older PC, or none set: the phone's own
+                if (found == null) place.edit().remove("speech_lang").remove("speech_lang_origin").apply(); // none set (or refused): the phone's own
                 else place.edit().putString("speech_lang", found).putString("speech_lang_origin", origin).apply();
             });
         });
@@ -426,17 +482,8 @@ final class TodoButton {
         if (root != null) return;
         root = new FrameLayout(service) {
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
-                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    bubbleTouch = true;
-                    updateAwake();
-                }
-                boolean handled = super.dispatchTouchEvent(event);
-                int action = event.getActionMasked();
-                if (!handled || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    bubbleTouch = false;
-                    updateAwake();
-                }
-                return handled;
+                touched(); // any touch on the dot, the tab or the panel; a finger held still sends nothing – the hold counts itself
+                return super.dispatchTouchEvent(event);
             }
         };
         dot = makeDot();
@@ -457,9 +504,34 @@ final class TodoButton {
         params.y = TodoPlace.clamp(place.getInt("y", screen[1] / 3), dp(DOT_DP), screen[1]);
         try { windows.addView(root, params); } catch (RuntimeException error) { root = null; params = null; return; }
         show(asTab ? Look.TAB : Look.DOT);
+        keepAwake(); // a window that came back while the screen should stay on carries the flag again
         appFront = UseService.appFront();
         settleDodge();
+        showClock();
         BubblePull.changed(service);
+    }
+
+    // ------------------------------------------------------------------ the screen stays on while the bubble is used
+
+    /** A touch on the bubble or a key typed into its field (the main thread). */
+    private void touched() {
+        awake.touched(SystemClock.elapsedRealtime());
+        keepAwake();
+    }
+
+    /** FLAG_KEEP_SCREEN_ON on the window exactly while ScreenAwake says so (the finger on the dot counts while it holds);
+     *  asked again every CHECK_MS while it is on, so a hold that ends without a touch lets the screen go by itself. */
+    private void keepAwake() {
+        main.removeCallbacks(awakeCheck);
+        // main 0.3.24: a dictation take that records (not yet transcribing) and an audio recording hold it like a finger on the dot
+        boolean holding = (hold.active() && !hold.released()) || (dictation != null && !transcribing) || recording != null;
+        boolean on = !closed && awake.on(SystemClock.elapsedRealtime(), holding);
+        if (params != null && ((params.flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) != on) {
+            if (on) params.flags |= WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            else params.flags &= ~WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            update();
+        }
+        if (on) main.postDelayed(awakeCheck, ScreenAwake.CHECK_MS);
     }
 
     // ------------------------------------------------------------------ the dot steps aside in the open app (DotDodge)
@@ -519,7 +591,6 @@ final class TodoButton {
         try { windows.removeView(root); } catch (RuntimeException ignored) { /* already gone */ }
         root = null;
         params = null;
-        bubbleTouch = false;
         look = Look.DOT;
         dodging = false;
         main.removeCallbacks(dodgeStep);
@@ -529,16 +600,6 @@ final class TodoButton {
     private void update() {
         if (root == null) return;
         try { windows.updateViewLayout(root, params); } catch (RuntimeException gone) { /* removed meanwhile */ }
-    }
-
-    /** The visible overlay holds the screen only for a gesture or active capture. No wake lock or permission. */
-    private void updateAwake() {
-        if (params == null || root == null) return;
-        int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
-        boolean awake = bubbleTouch || (dictation != null && !transcribing) || recording != null;
-        if (((params.flags & flag) != 0) == awake) return;
-        params.flags = awake ? params.flags | flag : params.flags & ~flag;
-        update();
     }
 
     /** One look at a time; typing ends with the panel. */
@@ -645,6 +706,7 @@ final class TodoButton {
         BubbleTyping.begin(service, now, now.length(), new BubbleTyping.Field() {
             @Override public void typed(String text) {
                 if (field == null || !typing) return;
+                touched(); // typing into the field is using the bubble too
                 field.setText(text);
                 field.setSelection(field.getText().length());
             }
@@ -711,6 +773,11 @@ final class TodoButton {
         dotCheck.setGravity(Gravity.CENTER);
         dotCheck.setVisibility(View.GONE);
         view.addView(dotCheck, new FrameLayout.LayoutParams(-1, -1));
+        dotClock = new TextView(service);
+        dotClock.setText("🕓");
+        dotClock.setTextSize(10);
+        dotClock.setVisibility(View.GONE);
+        view.addView(dotClock, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
         view.setContentDescription(german ? "Autark-Aufgabe" : "Autark to-do");
         view.setOnClickListener((v) -> { if (calling != null) endCall(); else open(); }); // during a call one tap ends it
         // An accessibility service's long-click (no finger to lift) puts the dot at the edge; the finger's hold is the quick task.
@@ -729,9 +796,11 @@ final class TodoButton {
                         downX = event.getRawX(); downY = event.getRawY();
                         startX = params.x; startY = params.y;
                         dragging = false; held = false; onHome = false;
+                        if (hold.active() && !hold.released()) { holdCut(); return true; } // the last hold's lift never came: its take goes on in the panel
                         if (calling == null) main.postDelayed(threshold, HOLD_MS); // during a call every tap ends it, however slow
                         return true;
                     case MotionEvent.ACTION_MOVE: {
+                        if (look != Look.DOT) return true; // the dot turned into the panel under the finger (holdCut)
                         float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
                         if (!dragging && !held && TodoPlace.dragged(dx, dy, slop)) { dragging = true; main.removeCallbacks(threshold); showBin(); }
                         if (dragging) {
@@ -764,7 +833,7 @@ final class TodoButton {
                     case MotionEvent.ACTION_CANCEL:
                         main.removeCallbacks(threshold);
                         removeBin();
-                        if (held && !hold.released()) dropHold();
+                        if (held) holdCut(); // the screen went off or Android took the touch: nothing is sent, nothing lost
                         return true;
                     default:
                         return false;
@@ -922,7 +991,7 @@ final class TodoButton {
         if (x >= 0) edit.putInt("x", x - dp(DOT_DP) / 2).putInt("y", y - dp(DOT_DP) / 2);
         edit.apply();
         sync();
-        if (root == null) Toast.makeText(service, german ? "Autark ist gerade nicht verbunden." : UseLink.UNLINKED, Toast.LENGTH_SHORT).show();
+        if (root == null) Toast.makeText(service, german ? "Gerade nicht mit Autark verbunden." : UseLink.UNLINKED, Toast.LENGTH_SHORT).show();
     }
 
     /** The finger moves on (screen px): the dot follows; `keep` stores the place (the drop). */
@@ -939,21 +1008,26 @@ final class TodoButton {
 
     /** At the hold threshold start the same recorder as the panel, without touching the overlay. */
     private boolean holdStart() {
-        if (busy || calling != null || look != Look.DOT) return false;
+        // a take whose words are still coming is the panel's: the press opens the panel instead (one take at a time)
+        if (busy || calling != null || dictation != null || look != Look.DOT) return false;
         return hold.begin(() -> {
             UseLink link = UseLink.linked();
             if (!Mic.allowed(service)) {
                 holdProblem = german ? "Mikrofon nicht freigegeben – tippe auf das Mikrofon." : "Microphone not allowed – tap the mic to enable it.";
             } else if (link == null) {
-                holdProblem = german ? "Autark ist gerade nicht verbunden." : UseLink.UNLINKED;
+                holdProblem = german ? "Gerade nicht mit Autark verbunden." : UseLink.UNLINKED;
             } else {
-                Dictation take = new Dictation(service, link, language(), this::holdHeard, this::finishHoldTake);
+                Dictation[] mine = new Dictation[1];
+                // its end goes to the hold – or to the panel, once a cut hold handed the take over (holdCut)
+                mine[0] = new Dictation(service, link, language(),
+                        (text, problem) -> { if (holdTake == mine[0]) holdHeard(text, problem); else dictated(mine[0], text, problem); },
+                        () -> { if (holdTake == mine[0]) finishHoldTake(); else if (dictation == mine[0]) finishDictation(); });
+                Dictation take = mine[0];
                 if (take.start()) {
                     holdTake = take;
-                    holdLink = link;
                     dotRound.setStroke(dp(3), RED);
-                    updateAwake();
-                    Toast.makeText(service, BubbleTask.destination(german), Toast.LENGTH_SHORT).show();
+                    keepAwake();
+                    Toast.makeText(service, BubbleChat.destination(german), Toast.LENGTH_SHORT).show();
                 } else {
                     take.cancel();
                     holdProblem = german ? "Das Mikrofon ging nicht auf." : "The microphone did not open.";
@@ -977,73 +1051,94 @@ final class TodoButton {
         holdTake.finish();
     }
 
-    private void holdHeard(String text, String problem, File audio) {
-        if (holdTake == null) { if (audio != null) audio.delete(); return; }
+    private void holdHeard(String text, String problem) {
+        if (holdTake == null) return;
+        holdHeld = holdTake.held();
         holdTake = null;
-        updateAwake();
+        keepAwake();
         holdWords = text.trim();
         holdProblem = problem;
-        holdAudio = audio;
         if (hold.released()) holdDone();
+    }
+
+    /**
+     * The hold ended without a lift (owner 29.11.2026: the screen went off while the finger held the dot – it must neither
+     * send nor drop the recording): its take goes on as the panel's take and the panel opens, so with the screen back the
+     * person ends it with the mic (the words land in the field) or Send; no screenshot was taken. A take that had already
+     * ended (its limit, or the microphone went) leaves its words and any unheard audio in the panel. Called by the screen's
+     * going off, the touch's cancel and – when neither came – the next touch on the dot.
+     */
+    private void holdCut() {
+        if (!hold.active() || hold.released()) return;
+        Dictation take = holdTake;
+        String words = holdWords == null ? "" : holdWords;
+        String problem = holdProblem;
+        HeldAudio voice = holdHeld;
+        holdTake = null; // the take goes on: dropHold must not cancel it
+        dropHold();
+        if (take != null && root != null && dictation == null) {
+            dictation = take;
+            transcribing = take.finished(); // already ended by itself: its words are on their way
+            show(Look.PANEL);
+            if (transcribing) { mic.clearColorFilter(); mic.setAlpha(0.4f); } else mic.setColorFilter(ORANGE);
+            say(transcribing ? (german ? "Wird geschrieben …" : "Transcribing …")
+                    : german ? "Aufnahme läuft weiter – tippe aufs Mikrofon zum Beenden oder sende sie." : "Still recording – tap the mic to finish, or send it.");
+            return;
+        }
+        if (take != null) { keepAudio(take.held()); take.cancel(); return; } // the window went: what nobody heard stays with the draft
+        boolean kept = keepAudio(voice);
+        if (!words.isEmpty() || problem != null || kept) holdToPanel(words, problem != null ? problem : kept ? heldLine() : null);
     }
 
     private void dropHold() {
         if (holdTake != null) holdTake.cancel();
         if (holdShot != null) holdShot.cancel(true);
-        if (holdAudio != null) holdAudio.delete();
         holdTake = null;
         holdWords = null;
         holdProblem = null;
-        holdAudio = null;
-        holdLink = null;
         holdShot = null;
+        holdHeld = null;
         hold.reset();
-        updateAwake();
+        keepAwake();
         if (dotRound != null) dotRound.setStroke(0, Color.TRANSPARENT);
     }
 
     private String language() { return SpeechLang.tag(profileLanguage, Locale.getDefault().toLanguageTag()); }
 
+    /** The hold's take is heard: its words, the page and what nobody heard go into the outbox as one entry (put), and out. */
     private void holdDone() {
         String text = holdWords == null ? "" : holdWords;
         String problem = holdProblem;
-        UseLink link = holdLink;
         FutureTask<TodoPost.Shot> picture = holdShot;
-        File audio = holdAudio;
+        HeldAudio voice = holdHeld;
         holdShot = null; // the send now owns the image
-        holdAudio = null; // and the draft the unheard audio
         dropHold();
-        if (text.isEmpty() || problem != null || link != UseLink.linked() || audio != null || !draftEmpty()) {
+        boolean waits = voice != null && !voice.isEmpty(); // nobody heard part of it: it goes along as one recording
+        if ((text.isEmpty() && !waits) || problem != null) {
             if (picture != null) picture.cancel(true);
-            String why = problem != null ? problem
-                    : link != UseLink.linked() ? unreachableLine()
-                    : text.isEmpty() ? (german ? "Nichts gehört – schreib es hier." : "Nothing heard – type it here.")
-                    : german ? "Zum Entwurf hinzugefügt – tippe auf Senden." : "Added to the draft – tap Send.";
-            if (root == null) { if (audio != null) audio.delete(); return; }
-            holdToPanel(text, null, why + keepUnheard(audio));
+            keepAudio(voice);
+            holdToPanel(text, problem != null ? problem : german ? "Nichts gehört – schreib es hier." : "Nothing heard – type it here.");
             return;
         }
-        TodoPost quick = new TodoPost();
+        List<byte[]> audio = waits ? voice.wavs() : new ArrayList<>();
         busy = true;
-        int epoch = draftEpoch;
         boolean wasLocked = locked(); // as the finger lifted
         String choice = lockChoiceNow();
+        String company = company();
         run(() -> {
             String note;
             try {
-                deliver(link, text, quick, requiredPicture(picture), choice, wasLocked, epoch);
-                taskResult(epoch, () -> { holdSent(); sentTask(); });
+                Outbox.Entry entry = put(company, text, new TodoPost(), requiredPicture(picture), audio, choice, wasLocked);
+                main.post(() -> { busy = false; awaiting = entry.id; awaitingHold = true; showClock(); sendOutbox(); });
                 return;
-            } catch (Unreachable error) {
-                note = unreachableLine();
             } catch (Failed error) {
                 note = error.getMessage();
-            } catch (RuntimeException error) {
+            } catch (IOException | RuntimeException error) {
                 android.util.Log.w("autark", "to-do quick send failed: " + error.getClass().getName());
                 note = german ? "Senden ging nicht." : "Sending failed.";
             }
             String line = note;
-            taskResult(epoch, () -> { busy = false; holdToPanel(text, quick.clientId(), line); });
+            main.post(() -> { busy = false; keepAudio(voice); holdToPanel(text, line); });
         });
     }
 
@@ -1055,14 +1150,9 @@ final class TodoButton {
         main.postDelayed(() -> { if (dotMark != null) { dotCheck.setVisibility(View.GONE); dotMark.setVisibility(View.VISIBLE); } }, DONE_MS);
     }
 
-    /** Keep the words and failure in the panel. On retry capture the page again with the same client id. */
-    private void holdToPanel(String words, String clientId, String note) {
-        if (clientId != null) post.adopt(clientId);
-        if (root == null) {
-            if (!words.isEmpty()) draft = draft.isEmpty() ? words : draft + " " + words;
-            if (note != null) Toast.makeText(service, note, Toast.LENGTH_SHORT).show();
-            return;
-        }
+    /** Keep the words and the line in the panel (a hold that did not go out, an entry Autark refused); Send captures the page again. */
+    private void holdToPanel(String words, String note) {
+        if (root == null) { draft = SpokenAudio.join(draft, words); return; } // the window is gone (the lock): the draft keeps the words
         if (!words.isEmpty() && field != null) {
             String now = field.getText().toString().trim();
             setText(now.isEmpty() ? words : now + " " + words);
@@ -1181,7 +1271,7 @@ final class TodoButton {
         input.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
         mic = icon(R.drawable.ic_todo_mic, german ? "Diktieren" : "Dictate", this::dictate);
         input.addView(mic);
-        input.addView(icon(R.drawable.ic_todo_send, german ? "An deine Aufgaben senden" : "Send to your tasks", this::submit));
+        input.addView(icon(R.drawable.ic_todo_send, german ? "Als Aufgabe senden" : "Send as a task", this::submit));
         view.addView(input, new LinearLayout.LayoutParams(-1, -2));
         line = new TextView(service);
         line.setTextColor(Color.argb(220, 255, 255, 255));
@@ -1353,8 +1443,8 @@ final class TodoButton {
 
     private void renderHead() {
         if (headLabel == null) return;
-        headLabel.setText(BubbleTask.destination(german));
-        headLabel.setContentDescription(BubbleTask.destination(german));
+        headLabel.setText(BubbleChat.destination(german));
+        headLabel.setContentDescription(BubbleChat.destination(german));
         if (callIcon != null) callIcon.setContentDescription(headTitle == null || headGone
                 ? (german ? "Chat für Anruf wählen" : "Choose chat for call")
                 : (german ? "Anrufen: " : "Call: ") + headTitle);
@@ -1362,9 +1452,9 @@ final class TodoButton {
 
     /** Why a call cannot start in the selected chat yet. */
     private String headProblem() {
-        if (headId == null) return german ? "Kein Empfänger – tippe oben auf „An:“ und wähle den Chat." : "No recipient – tap “To:” at the top and pick the chat.";
-        if (headGone) return german ? "Der Chat oben ist nicht mehr verfügbar – tippe darauf und wähle einen anderen." : "The chat at the top is no longer available – tap it and pick another.";
-        if (headTitle == null) return german ? "Der Empfänger lädt noch – gleich noch mal senden." : "The recipient is still loading – send again in a moment.";
+        if (headId == null) return german ? "Noch kein Chat für den Anruf – wähle ihn hier." : "No chat for the call yet – pick it here.";
+        if (headGone) return german ? "Der Chat für den Anruf ist nicht mehr da – wähle einen anderen." : "The chat for the call is gone – pick another.";
+        if (headTitle == null) return german ? "Der Chat für den Anruf lädt noch – gleich noch mal." : "The chat for the call is still loading – try again in a moment.";
         return null;
     }
 
@@ -1389,7 +1479,7 @@ final class TodoButton {
                 try {
                     rows = BubbleTarget.pickable(link.request("chats.list", Json.map(), QUICK_MS), BubbleTarget.PICK_MAX);
                 } catch (UseLink.Refused refused) {
-                    problem = refused.late ? (german ? "Der PC hat nicht geantwortet." : "The PC did not answer.") : refused.getMessage();
+                    problem = refused.late ? (german ? "Autark hat nicht geantwortet." : "Autark did not answer.") : refused.getMessage();
                 } catch (InterruptedException stop) {
                     Thread.currentThread().interrupt();
                     return;
@@ -1447,7 +1537,7 @@ final class TodoButton {
         quickProblem = null;
         renderQuick();
         UseLink link = UseLink.linked();
-        if (link == null) { quickProblem = german ? "Autark ist gerade nicht verbunden." : UseLink.UNLINKED; renderQuick(); return; }
+        if (link == null) { quickProblem = german ? "Gerade nicht mit Autark verbunden." : UseLink.UNLINKED; renderQuick(); return; }
         try {
             quickWork.execute(() -> {
                 List<String[]> rows = new ArrayList<>();
@@ -1466,7 +1556,7 @@ final class TodoButton {
                     }
                 } catch (UseLink.Refused refused) {
                     count = 0;
-                    problem = refused.late ? (german ? "Der PC hat nicht geantwortet." : "The PC did not answer.") : refused.getMessage();
+                    problem = refused.late ? (german ? "Autark hat nicht geantwortet." : "Autark did not answer.") : refused.getMessage();
                 } catch (InterruptedException stop) {
                     Thread.currentThread().interrupt();
                     return;
@@ -1568,12 +1658,15 @@ final class TodoButton {
         return row;
     }
 
-    /** A place of the app (a chat, Tasks): the panel folds to the dot and the app opens there (after unlocking, when locked). */
+    /** A place of the app (a chat, Tasks): the panel folds to the dot and the app opens there – on the lock screen after the
+     *  person unlocked (UnlockThen, the one way out of the bubble into an app). */
     private void openRoute(String route) {
         boolean wasLocked = locked();
         collapse();
-        Intent intent = new Intent(service, MainActivity.class).putExtra(PhoneRoutes.EXTRA, route).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try { service.startActivity(intent); } catch (RuntimeException error) { say(german ? "Die App ging nicht auf." : "The app did not open."); return; }
+        if (!UnlockThen.open(service, new Intent(service, MainActivity.class).putExtra(PhoneRoutes.EXTRA, route))) {
+            say(german ? "Die App ging nicht auf." : "The app did not open.");
+            return;
+        }
         if (wasLocked) Toast.makeText(service, german ? "Entsperre das Handy – Autark ist dann dort offen." : "Unlock the phone – Autark is open there then.", Toast.LENGTH_SHORT).show();
     }
 
@@ -1733,7 +1826,7 @@ final class TodoButton {
         AudioNote note = new AudioNote(service, () -> stopAudio(true));
         if (!note.start()) { say(german ? "Das Mikrofon ging nicht auf." : "The microphone did not open."); return; }
         recording = note;
-        updateAwake();
+        keepAwake();
         showMenu(false);
         plus.setRotation(0f);
         plus.setImageResource(R.drawable.ic_todo_stop);
@@ -1758,7 +1851,7 @@ final class TodoButton {
         AudioNote note = recording;
         if (note == null) return false;
         recording = null;
-        updateAwake();
+        keepAwake();
         main.removeCallbacks(recordTick);
         if (plus != null) {
             plus.setImageResource(R.drawable.ic_todo_plus);
@@ -1888,7 +1981,9 @@ final class TodoButton {
         return picture;
     }
 
-    /** Below the words for the agent when the phone cannot take a screenshot (Android 10 or older). English: the agent's line. */
+    /** After the words for the agent when the phone cannot take a screenshot (Android 10 or older), on their line
+     *  (BubbleChat.withNote: tasks.addLine makes one to-do per line). English: the agent's line. */
+    static final String NO_SHOT_NOTE = "(Sent from the bubble on Android 10 or older: no screenshot of the page is possible there.)";
 
     private TodoPost.Shot requiredPicture(FutureTask<TodoPost.Shot> picture) throws Failed, InterruptedException {
         if (picture != null) {
@@ -1989,7 +2084,7 @@ final class TodoButton {
             return;
         }
         UseLink link = UseLink.linked();
-        if (link == null) { say(german ? "Autark ist gerade nicht verbunden." : UseLink.UNLINKED); return; }
+        if (link == null) { say(german ? "Gerade nicht mit Autark verbunden." : UseLink.UNLINKED); return; }
         endTyping();
         if (!PhoneAudio.on(service)) { startDictation(link, null, null); return; }
         // 28.11.2026 "Include phone audio": Android asks for this take first (the panel folds to the dot meanwhile, as for a photo)
@@ -2008,11 +2103,11 @@ final class TodoButton {
         Dictation[] mine = new Dictation[1];
         MicSource source = projection == null ? new Mic(service)
                 : new MixedMic(service, projection, (reason) -> main.post(() -> { if (dictation == mine[0] && dictation != null) say(PhoneAudioText.line(reason, german)); }));
-        mine[0] = new Dictation(service, link, language(), (text, problem, audio) -> dictated(mine[0], text, problem, audio), this::finishDictation, source);
+        mine[0] = new Dictation(service, link, language(), (text, problem) -> dictated(mine[0], text, problem), this::finishDictation, source);
         if (!mine[0].start()) { source.stop(); say(german ? "Das Mikrofon ging nicht auf." : "The microphone did not open."); return; }
         dictation = mine[0];
         transcribing = false;
-        updateAwake();
+        keepAwake();
         if (mic != null) mic.setColorFilter(ORANGE); // Autark orange while it records
         String alone = PhoneAudioText.line(why, german);
         say(alone != null ? alone : german ? "Ich höre … tippe nochmal zum Beenden." : "Listening … tap again to finish.");
@@ -2022,72 +2117,80 @@ final class TodoButton {
     private void finishDictation() {
         if (dictation == null || transcribing) return;
         transcribing = true;
-        updateAwake();
+        keepAwake();
         if (mic != null) { mic.clearColorFilter(); mic.setAlpha(0.4f); }
         say(german ? "Wird geschrieben …" : "Transcribing …");
         dictation.finish();
     }
 
     /** The PC heard the take: its words at the end of the field; then Send, when it waited for them. */
-    private void dictated(Dictation take, String text, String problem, File audio) {
-        if (dictation != take) { if (audio != null) audio.delete(); return; }
+    private void dictated(Dictation take, String text, String problem) {
+        if (dictation != take) return;
         dictation = null;
         transcribing = false;
-        updateAwake();
+        keepAwake();
         if (mic != null) { mic.clearColorFilter(); mic.setAlpha(1f); }
+        boolean window = root != null && field != null; // gone (the lock hid the bubble while the take ran): the draft holds the words
         if (!text.isEmpty()) {
-            String now = field != null ? field.getText().toString() : draft;
+            String now = window ? field.getText().toString() : draft;
             String next = SpokenAudio.join(now, text);
-            if (field != null) setText(next); else draft = next;
+            if (window) setText(next); else draft = next;
         }
-        String kept = keepUnheard(audio);
-        say(problem != null ? problem + kept : !kept.isEmpty() ? kept.trim() : text.isEmpty() ? (german ? "Nichts verstanden." : "Didn't catch that.") : null);
+        boolean kept = keepAudio(take.held());
+        say(problem != null ? problem : kept ? heldLine() : text.isEmpty() ? (german ? "Nichts verstanden." : "Didn't catch that.") : null);
         FutureTask<TodoPost.Shot> picture = sendAfter;
-        UseLink link = sendLink;
         sendAfter = null;
-        sendLink = null;
         if (picture == null) return;
-        String words = field == null ? "" : field.getText().toString().trim();
-        if (problem != null || (words.isEmpty() && post.bare()) || link != UseLink.linked()) {
+        String words = (window ? field.getText().toString() : draft).trim();
+        if (problem != null || (words.isEmpty() && post.bare())) {
             picture.cancel(true);
             setBusy(false);
-            if (problem == null && link != UseLink.linked()) waitForPc(words, link);
             return;
         }
-        submit(words, link, picture);
+        submit(words, picture);
     }
 
-    /** FCMWUW6A 30.11.2026 ("dann ist einfach die Aufnahme weg"): what nobody heard of a take stays in the draft as an audio
-     *  recording (a chip, sent as sound like AudioNote's); the line to add for the person, or "" when there was none. */
-    private String keepUnheard(File audio) {
-        if (audio == null) return "";
-        long ms = Math.max(0, (audio.length() - 44) / 2) * 1000 / SpokenAudio.RATE;
-        TodoPost.Item item = new TodoPost.Item(TodoPost.Item.AUDIO, audio.getPath(),
-                BubbleChat.audioName(ms, post.count(TodoPost.Item.AUDIO) + 1).replace(".m4a", ".wav"), "audio/wav", audio.length(), ms);
+    /**
+     * A take's pieces nobody heard (no plan login, no link) become one recording of the draft – a chip in the strip, a WAV in
+     * the app's cache – that goes along with the next Send as sound Autark hears (Einfach-Runde 2 point 26: no list in memory,
+     * no second hearing loop). True when one was kept.
+     */
+    private boolean keepAudio(HeldAudio from) {
+        if (from == null || from.isEmpty()) return false;
+        byte[] wav = SpokenAudio.joinWav(from.wavs());
+        long ms = SpokenAudio.wavMs(wav);
+        File file = new File(service.getCacheDir(), "dictation-" + System.currentTimeMillis() + ".wav");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { out.write(wav); }
+        catch (IOException error) { android.util.Log.w("autark", "dictation not kept: " + error.getClass().getName()); return false; }
+        TodoPost.Item item = new TodoPost.Item(TodoPost.Item.AUDIO, file.getPath(), BubbleChat.dictationName(ms, post.count(TodoPost.Item.AUDIO) + 1), "audio/wav", file.length(), ms);
         String refused = post.attach(item);
-        if (refused != null) { audio.delete(); return " " + refusedLine(refused); }
+        if (refused != null) { file.delete(); say(refusedLine(refused)); return false; }
         if (strip != null) renderStrip();
-        return german ? " Die Aufnahme liegt als Audio im Entwurf." : " The recording is in the draft as audio.";
+        return true;
+    }
+
+    private String heldLine() {
+        return german ? "Aufnahme gespeichert – sie geht beim Senden als Sprachaufnahme mit, Autark hört sie."
+                : "Recording kept – it goes along as audio when you send, and Autark hears it.";
     }
 
     /** The take is dropped (the window goes, the link went): nothing more is sent. */
     private void dropDictation() {
-        if (dictation != null) dictation.cancel();
+        if (dictation != null) { keepAudio(dictation.held()); dictation.cancel(); } // what nobody heard yet stays with the draft
         dictation = null;
         transcribing = false;
-        updateAwake();
+        keepAwake();
         if (sendAfter != null) { sendAfter.cancel(true); setBusy(false); }
         sendAfter = null;
-        sendLink = null;
         if (mic != null) { mic.clearColorFilter(); mic.setAlpha(1f); }
     }
 
     // ------------------------------------------------------------------ send and call
 
-    /** One RPC answer, or the PC's error as a Failed. */
+    /** A step that did not happen, with the line the panel says (no screenshot, the lock screen, a call's failure). */
     private static class Failed extends Exception { Failed(String message) { super(message); } }
 
-    /** The PC was not reached (no answer, or no socket): the draft waits and goes out again with the same client id. */
+    /** The call did not reach Autark (no answer, or no socket): the call's draft stays for the next try. */
     private static final class Unreachable extends Failed { Unreachable(String message) { super(message); } }
 
     private interface Job { void run() throws Exception; }
@@ -2112,192 +2215,207 @@ final class TodoButton {
             if (!wasRecording) say(german ? "Schreib oder sag etwas." : "Type or say something."); // else its line says why nothing came
             return;
         }
-        UseLink link = UseLink.linked();
-        if (link == null) { say(german ? "Autark ist gerade nicht verbunden." : UseLink.UNLINKED); return; }
         setBusy(true);
         FutureTask<TodoPost.Shot> picture = captureAtSend();
         if (dictation != null) {
             sendAfter = picture;
-            sendLink = link;
             finishDictation();
         } else {
-            submit(text, link, picture);
+            submit(text, picture);
         }
     }
 
-    private void submit(String text, UseLink link, FutureTask<TodoPost.Shot> picture) {
-        post.clientIdFor(text); // a fresh automatic shot alone never changes a retry's id
+    /** Send (the main thread): the draft becomes an outbox entry on the worker – kept on the phone from then on – and goes out. */
+    private void submit(String text, FutureTask<TodoPost.Shot> picture) {
         say(german ? "Wird gesendet …" : "Sending …");
-        int epoch = draftEpoch;
         boolean wasLocked = locked(); // as the person sent it
         String choice = lockChoiceNow();
+        String company = company();
         run(() -> {
             try {
-                deliver(link, text, post, requiredPicture(picture), choice, wasLocked, epoch);
-                taskResult(epoch, () -> { sent(); sentTask(); });
-            } catch (Unreachable error) {
-                taskResult(epoch, () -> { setBusy(false); waitForPc(text, link); });
+                Outbox.Entry entry = put(company, text, post, requiredPicture(picture), new ArrayList<>(), choice, wasLocked);
+                main.post(() -> { draftSent(); setBusy(false); awaiting = entry.id; awaitingHold = false; showClock(); sendOutbox(); });
             } catch (Failed error) {
-                taskResult(epoch, () -> { setBusy(false); say(error.getMessage()); });
-            } catch (RuntimeException error) {
+                main.post(() -> { setBusy(false); say(error.getMessage()); });
+            } catch (IOException | RuntimeException error) {
                 android.util.Log.w("autark", "to-do send failed: " + error.getClass().getName());
-                taskResult(epoch, () -> { setBusy(false); say(german ? "Senden ging nicht." : "Sending failed."); });
+                main.post(() -> { setBusy(false); say(german ? "Senden ging nicht – kein Platz auf dem Handy?" : "Sending failed – no room on the phone?"); });
             }
         });
     }
 
-    private void taskResult(int epoch, Runnable result) {
-        main.post(() -> { if (!closed && epoch == draftEpoch) result.run(); });
+    /**
+     * The worker thread (Einfach-Runde 29.11.2026: the bubble sends tasks through tasks.addLine, the Tasks line's own door;
+     * Einfach-Runde 2 point 26: through the durable outbox): one Outbox entry with the words, every shot of `from` (the page
+     * at Send last), every file of the plus menu (moved in) and the dictated audio nobody heard (`voice`, one recording Autark
+     * hears). Sent while locked (`wasLocked`): nothing in OFF, the note for the agent after the words in NOTE (BubbleLock);
+     * without a screenshot (Android 8–10) the words say so (NO_SHOT_NOTE) – both on the words' line, never a to-do of their own.
+     */
+    private Outbox.Entry put(String company, String text, TodoPost from, TodoPost.Shot currentPage, List<byte[]> voice, String choice, boolean wasLocked) throws Failed, IOException {
+        if (!BubbleLock.shows(choice, wasLocked)) throw new Failed(german ? "Nicht gesendet – die Blase ist auf dem Sperrbildschirm aus." : "Not sent – the bubble is off on the lock screen.");
+        String body = BubbleLock.body(text, BubbleLock.noted(choice, wasLocked));
+        if (currentPage == null && Build.VERSION.SDK_INT < 30) body = BubbleChat.withNote(body, NO_SHOT_NOTE);
+        List<Outbox.Part> parts = new ArrayList<>();
+        for (TodoPost.Shot shot : from.shotsWith(currentPage)) parts.add(new Outbox.Part(BubbleChat.shotName(parts.size() + 1), "image/jpeg", shot.jpeg));
+        for (TodoPost.Item item : from.files()) parts.add(new Outbox.Part(item.name, item.mime, new File(item.path)));
+        if (!voice.isEmpty()) {
+            byte[] wav = SpokenAudio.joinWav(voice);
+            parts.add(new Outbox.Part(BubbleChat.dictationName(SpokenAudio.wavMs(wav), 1), "audio/wav", wav));
+        }
+        return outbox.put(company, body, parts, System.currentTimeMillis());
     }
 
-    /** Prepare the plain Tasks composer line before uploading anything; older PCs refuse without writing.
-     * Each row uses the same tasks.quickCreate RPC as the Tasks field, with files only on the first row. */
-    private void deliver(UseLink link, String text, TodoPost from, TodoPost.Shot currentPage, String choice, boolean wasLocked, int epoch) throws Failed, InterruptedException {
-        if (!BubbleLock.shows(choice, wasLocked) || !BubbleLock.shows(lockChoiceNow(), locked())) throw new Failed(german ? "Nicht gesendet – die Blase ist auf dem Sperrbildschirm aus." : "Not sent – the bubble is off on the lock screen.");
-        requireTaskLink(link, epoch);
-        if (!reachable(link)) throw new Unreachable(unreachableLine());
-        final Object plan;
-        try {
-            plan = answer(link, BubbleTask.PREPARE, Json.map("text", text));
-        } catch (Failed error) {
-            if (!(error instanceof Unreachable) && BubbleTask.needsUpdate(error.getMessage())) {
-                throw new Failed(german ? "Nicht gesendet – Autark aktualisieren. Der Entwurf bleibt." : "Not sent – update Autark. Your draft is kept.");
+    /** The company the bubble sends to now (its link's place; an entry waits for that company's link, never another's). */
+    private static String company() {
+        UseLink link = UseLink.linked();
+        return link == null ? "" : link.origin();
+    }
+
+    /**
+     * The one send loop (the main thread): a round on the worker now – oldest entry first, one at a time, the first that
+     * waits ends it – unless one runs; after a round that ended waiting the next comes after Again.againIn(tries,
+     * Again.SEND), and sync() starts one whenever the link stands again. No link: the next link starts it.
+     */
+    private void sendOutbox() {
+        main.removeCallbacks(outboxRound);
+        if (sending) { roundAgain = true; return; } // a round runs: one more right after it (an entry put meanwhile)
+        UseLink link = UseLink.linked();
+        if (closed || link == null || !outbox.has(link.origin())) return;
+        sending = true;
+        roundAgain = false;
+        run(() -> {
+            Outbox.Round round = outbox.round(wire(link), link.origin());
+            List<String[]> taken = new ArrayList<>(); // per entry Autark took: {who got it or null, its name or null, the task's title or null}
+            for (Object result : round.results) {
+                String receiver = BubbleChat.receiverId(result); // the door's own default receiver (rebuild tasks P5/P7): its owner, else the assistant
+                taken.add(new String[] { receiver, receiver == null ? null : agentName(link, receiver), BubbleChat.taskTitle(result) });
             }
-            throw error;
-        }
-        List<Map<String,Object>> rows = BubbleTask.rows(plan);
-        if (rows == null) throw new Failed(german ? "Der Aufgaben-Entwurf konnte nicht vorbereitet werden." : "Could not prepare the task draft.");
-        requireTaskLink(link, epoch);
-        List<String[]> attachments = upload(link, from.shotsWith(currentPage));
-        attachments.addAll(uploadFiles(link, from.files()));
-        List<Map<String,Object>> requests = BubbleTask.posts(rows, attachments, from.clientId(), BubbleLock.noted(choice, wasLocked));
-        if (requests.isEmpty()) throw new Failed(german ? "Schreib oder sag etwas." : "Type or say something.");
-        for (Map<String,Object> request : requests) {
-            requireTaskLink(link, epoch);
-            if (!BubbleLock.shows(lockChoiceNow(), locked())) throw new Failed(german
-                    ? "Nicht gesendet – die Blase ist auf dem Sperrbildschirm aus." : "Not sent – the bubble is off on the lock screen.");
-            Object sent = answer(link, BubbleTask.POST, request);
-            if (!BubbleTask.accepted(sent)) throw new Failed(german ? "Autark hat die Aufgabe nicht bestätigt. Tippe erneut auf Senden." : "Autark did not confirm the task. Tap Send to retry.");
-        }
+            main.post(() -> roundEnded(round, taken));
+        });
     }
 
-    private void requireTaskLink(UseLink link, int epoch) throws Unreachable {
-        if (link == null || link != UseLink.linked() || draftEpoch != epoch) throw new Unreachable(unreachableLine());
+    /** A round ended (the main thread): for what Autark took a toast naming the task and who got it (sentTo), the words of a
+     *  refused entry back in the panel, the clock. */
+    private void roundEnded(Outbox.Round round, List<String[]> taken) {
+        sending = false;
+        if (closed) return;
+        for (int i = 0; i < round.sent.size(); i++) {
+            sentTo(taken.get(i));
+            if (!round.sent.get(i).id.equals(awaiting)) continue;
+            awaiting = null;
+            if (awaitingHold) holdSent(); else if (look == Look.PANEL && field != null && field.getText().length() == 0 && post.bare()) sent();
+        }
+        for (int i = 0; i < round.refused.size(); i++) {
+            if (round.refused.get(i).id.equals(awaiting)) awaiting = null;
+            holdToPanel(round.refused.get(i).text, (german ? "Nicht gesendet – " : "Not sent – ") + round.why.get(i));
+        }
+        if (round.waiting) {
+            outboxTries++;
+            main.postDelayed(outboxRound, Again.againIn(outboxTries, Again.SEND));
+            if (awaiting != null && !awaitingHold && look == Look.PANEL && field != null && field.getText().length() == 0) say(clockLine());
+        } else {
+            outboxTries = 0;
+            if (roundAgain) sendOutbox(); // put while the round ran: it goes now
+        }
+        showClock();
     }
 
-    /** task_244tjyzf: the chat the head showed when the line was sent (`to`) and its agent {chatId, agentId} – never ui.state's
-     *  last chat or any newer target; gone, archived or without an agent: Failed, nothing sent (no other chat is guessed). */
+    /** The link's calls for the outbox: Autark's refusal for good (a bad request, not allowed) ends the entry; no socket, no
+     *  answer or a passing refusal waits – a socket that answered nothing in time is dropped and connects anew (20.11.: six
+     *  recordings arrived after 14 hours on a dead socket), instead of a ping before every send. */
+    private Outbox.Wire wire(UseLink link) {
+        return (method, params) -> {
+            try { return link.request(method, params, CALL_MS); }
+            catch (UseLink.Refused refused) {
+                if (refused.late) link.reconnect();
+                if (!refused.late && Outbox.forGood(refused.code)) throw new Outbox.Refused(refused.getMessage());
+                throw new Outbox.Waiting();
+            }
+        };
+    }
+
+    /** The dot's clock: shown while the outbox holds an entry for this company that Autark has not taken. */
+    private void showClock() {
+        if (dotClock != null) dotClock.setVisibility(outbox.has(company()) ? View.VISIBLE : View.GONE);
+    }
+
+    private String clockLine() {
+        return german ? "🕓 Auf dem Handy gesichert – geht von selbst raus, sobald Autark erreichbar ist."
+                : "🕓 Kept on the phone – it goes out by itself as soon as Autark is reachable.";
+    }
+
+    /** task_244tjyzf: for the call in the bubble only (a send is a task, no chat is looked up for it) – the chat the head
+     *  showed when the call began (`to`) and its agent {chatId, agentId}, never ui.state's last chat or any newer target;
+     *  gone, archived or without an agent: Failed, nothing sent (no other chat is guessed). */
     private String[] chatTarget(UseLink link, String to) throws Failed, InterruptedException {
-        if (link == null) throw new Unreachable(german ? "Autark ist gerade nicht verbunden." : UseLink.UNLINKED);
-        if (to == null) throw new Failed(german ? "Nicht gesendet – kein Empfänger. Tippe oben auf „An:“ und wähle den Chat." : "Not sent – no recipient. Tap “To:” at the top and pick the chat.");
-        if (!reachable(link)) throw new Unreachable(german ? "Der PC hat nicht geantwortet." : "The PC did not answer.");
+        if (link == null) throw new Unreachable(german ? "Gerade nicht mit Autark verbunden." : UseLink.UNLINKED);
+        if (to == null) throw new Failed(german ? "Kein Chat für den Anruf – halte Anrufen gedrückt und wähle den Chat." : "No chat for the call – hold Call and pick the chat.");
         String[] target = BubbleTarget.sendTo(to, answer(link, "chats.get", Json.map("id", to)));
         if (target == null) {
             main.post(() -> { if (to.equals(headId)) { headGone = true; renderHead(); } });
-            throw new Failed(german ? "Nicht gesendet – der Chat oben ist nicht mehr da oder hat keinen Agenten. Tippe auf „An:“ und wähle einen anderen."
-                    : "Not sent – the chat at the top is gone or has no agent. Tap “To:” and pick another.");
+            throw new Failed(german ? "Nicht gesendet – der Chat für den Anruf ist nicht mehr da oder hat keinen Agenten. Halte Anrufen gedrückt und wähle einen anderen."
+                    : "Not sent – the chat for the call is gone or has no agent. Hold Call and pick another.");
         }
         return target;
     }
 
-    /** Every shot up once (named for the agent: BubbleChat.shotName); {fileId, name} in order. */
-    private List<String[]> upload(UseLink link, List<TodoPost.Shot> shots) throws Failed, InterruptedException {
+    /** The call's draft up once – every shot (named for the agent: BubbleChat.shotName), then every file of the plus menu –
+     *  through the outbox's one uploader (Outbox.store, files.uploadChunk pieces); {fileId, name} in order. */
+    private List<String[]> uploadDraft(UseLink link) throws Failed, InterruptedException {
         List<String[]> attachments = new ArrayList<>();
-        for (TodoPost.Shot shot : shots) {
-            String name = BubbleChat.shotName(attachments.size() + 1);
-            if (shot.fileId == null) {
-                String id = TodoPost.fileId(answer(link, "files.upload", TodoPost.upload(name, shot.jpeg)));
-                if (id == null) throw new Failed(german ? "Der PC hat den Screenshot nicht angenommen." : "The PC did not take the screenshot.");
-                shot.fileId = id;
+        Outbox.Wire wire = wire(link);
+        try {
+            for (TodoPost.Shot shot : post.shots()) {
+                String name = BubbleChat.shotName(attachments.size() + 1);
+                if (shot.fileId == null) shot.fileId = taken(Outbox.store(wire, shot.jpeg, name, "image/jpeg"), name);
+                attachments.add(new String[] { shot.fileId, name });
             }
-            attachments.add(new String[] { shot.fileId, name });
+            for (TodoPost.Item item : post.files()) {
+                if (item.fileId == null) {
+                    File file = new File(item.path);
+                    try (InputStream in = new FileInputStream(file)) { item.fileId = taken(Outbox.store(wire, in, file.length(), item.name, item.mime), item.name); }
+                    catch (IOException gone) {
+                        throw new Failed(german ? "„" + item.name + "“ ist nicht mehr auf dem Handy – entferne es und hänge es neu an."
+                                : "“" + item.name + "” is no longer on the phone – remove it and attach it again.");
+                    }
+                }
+                attachments.add(new String[] { item.fileId, item.name });
+            }
+        } catch (Outbox.Waiting waiting) {
+            throw new Unreachable(german ? "Autark hat nicht geantwortet." : "Autark did not answer.");
+        } catch (Outbox.Refused refused) {
+            throw new Failed(refused.getMessage());
         }
         return attachments;
     }
 
-    /** Every file of the plus menu up once, in pieces (uploadFile); {fileId, name} in order. */
-    private List<String[]> uploadFiles(UseLink link, List<TodoPost.Item> items) throws Failed, InterruptedException {
-        List<String[]> attachments = new ArrayList<>();
-        for (TodoPost.Item item : items) {
-            if (item.fileId == null) {
-                String id = TodoPost.fileId(uploadFile(link, item));
-                if (id == null) throw new Failed(german ? "Der PC hat „" + item.name + "“ nicht angenommen." : "The PC did not take “" + item.name + "”.");
-                item.fileId = id;
-            }
-            attachments.add(new String[] { item.fileId, item.name });
-        }
-        return attachments;
+    /** A stored file's id, or Failed when Autark kept none. */
+    private String taken(String fileId, String name) throws Failed {
+        if (fileId == null) throw new Failed(german ? "Autark hat „" + name + "“ nicht angenommen." : "Autark did not take “" + name + "”.");
+        return fileId;
     }
 
-    /** One file up in files.uploadChunk pieces of TodoPost.CHUNK (never whole in memory); the last answer is its FileRef.
-     *  An audio recording goes up as sound like any file – nothing here hears it. */
-    private Object uploadFile(UseLink link, TodoPost.Item item) throws Failed, InterruptedException {
-        File file = new File(item.path);
-        String gone = german ? "„" + item.name + "“ ist nicht mehr auf dem Handy – entferne es und hänge es neu an."
-                : "“" + item.name + "” is no longer on the phone – remove it and attach it again.";
-        if (!file.isFile()) throw new Failed(gone);
-        long size = file.length();
-        int count = TodoPost.chunks(size);
-        String uploadId = TodoPost.uploadId();
-        byte[] piece = new byte[(int) Math.max(1, Math.min(TodoPost.CHUNK, size))];
-        Object stored = null;
-        try (InputStream in = new FileInputStream(file)) {
-            for (int index = 0; index < count; index++) {
-                int length = readFully(in, piece);
-                stored = answer(link, "files.uploadChunk", TodoPost.chunk(uploadId, index, piece, length, index == count - 1, item));
-            }
-        } catch (IOException unreadable) {
-            throw new Failed(gone);
-        }
-        return stored;
+    /** The assistant's name for the line that says who took it; null when Autark does not say. */
+    private String agentName(UseLink link, String agentId) throws InterruptedException {
+        try { return BubbleChat.agentName(link.request("agents.get", Json.map("id", agentId), CALL_MS)); }
+        catch (UseLink.Refused unnamed) { return null; }
     }
 
-    private static int readFully(InputStream in, byte[] into) throws IOException {
-        int filled = 0;
-        while (filled < into.length) {
-            int read = in.read(into, filled, into.length - filled);
-            if (read < 0) break;
-            filled += read;
-        }
-        return filled;
+    /** Which task and who took it, in one short line (a toast over the app the person is in): "✓ Aufgabe „…“ → Mia" (BubbleChat.sentLine). */
+    private void sentTo(String[] taken) {
+        String line = BubbleChat.sentLine(taken == null ? null : taken[2], taken == null ? null : taken[1], german);
+        Toast.makeText(service, line, Toast.LENGTH_SHORT).show();
     }
 
-    private void sentTask() {
-        Toast.makeText(service, german ? "In deinen Aufgaben" : "In your tasks", Toast.LENGTH_SHORT).show();
-    }
-
-    /** One call to the PC, waited for on this worker thread (at most CALL_MS). */
+    /** One call of the call's path to Autark, waited for on this worker thread (at most CALL_MS): no socket or no answer is
+     *  Unreachable – a socket that answered nothing in time is dropped and connects anew –, Autark's refusal is Failed. */
     private Object answer(UseLink link, String method, Map<String, Object> params) throws Failed, InterruptedException {
         try { return link.request(method, params, CALL_MS); }
         catch (UseLink.Refused refused) {
-            String line = refused.late ? (german ? "Der PC hat nicht geantwortet." : "The PC did not answer.") : refused.getMessage();
-            throw Resend.provesAlive(refused.late, refused.getMessage()) ? new Failed(line) : new Unreachable(line);
+            if (refused.late) { link.reconnect(); throw new Unreachable(german ? "Autark hat nicht geantwortet." : "Autark did not answer."); }
+            if (UseLink.UNLINKED.equals(refused.getMessage())) throw new Unreachable(german ? "Gerade nicht mit Autark verbunden." : UseLink.UNLINKED);
+            throw new Failed(refused.getMessage());
         }
-    }
-
-    /**
-     * Before a send (a worker thread): a short ping. A socket that answers nothing is dropped and the link connects anew
-     * (a phone whose network changed holds a dead socket that carries the draft nowhere; 20.11.: six recordings arrived after
-     * 14 hours) - but this try ends: the new socket may sit on another PC below the same address, so only a new tap sends.
-     */
-    private boolean reachable(UseLink link) throws InterruptedException {
-        if (link.alive(Resend.PING_MS)) return true;
-        link.reconnect();
-        return false;
-    }
-
-    /**
-     * The PC did not answer: the draft stays in the panel and goes out only when the person sends it again. The address of the
-     * link (UseLink.origin) does not name the PC - the company proxy can switch its target below the same address - so no
-     * automatic retry: a draft never goes to a PC the person did not see it for.
-     */
-    private void waitForPc(String text, UseLink link) {
-        say(unreachableLine());
-    }
-
-    private String unreachableLine() {
-        return german ? "Nicht gesendet – Autark ist nicht erreichbar. Tippe auf Senden, wenn er wieder da ist."
-                : "Not sent – Autark is not reachable. Tap send when it is back.";
     }
 
     /** The task is there: ✓, the draft empty, back to the dot. */
@@ -2307,10 +2425,13 @@ final class TodoButton {
         main.postDelayed(() -> { setBusy(false); say(null); if (look == Look.PANEL) collapse(); }, DONE_MS);
     }
 
-    /** task_7h78g0xj (main thread): the phone forgot the company this draft was for – a running take or recording ends
-     *  unkept, and the words, shots and files go (their copies too), so nothing of it reaches the next company. */
-    void forgetDraft() {
+    /** task_7h78g0xj (main thread): the phone forgot the company at `origin` this draft was for – a running take or
+     *  recording ends unkept, the words, shots and files go (their copies too) and so do its outbox entries not taken yet,
+     *  so nothing of it reaches a company paired later on that origin. */
+    void forgetDraft(String origin) {
         draftEpoch++;
+        outbox.forget(origin);
+        showClock();
         stopAudio(false);
         dropDictation();
         dropHold();
@@ -2350,9 +2471,9 @@ final class TodoButton {
         dropDictation();
         stopAudio(true); // the call needs the microphone; what was recorded goes with the draft
         UseLink link = UseLink.linked();
-        if (link == null) { say(german ? "Autark ist gerade nicht verbunden." : UseLink.UNLINKED); return; }
-        String problem = headProblem(); // task_244tjyzf: the call too runs only in the chat the head names
-        if (problem != null) { if (pick.getVisibility() != View.VISIBLE) togglePick(); return; }
+        if (link == null) { say(german ? "Gerade nicht mit Autark verbunden." : UseLink.UNLINKED); return; }
+        String problem = headProblem(); // task_244tjyzf: the call runs only in the chat the head names
+        if (problem != null) { say(problem); if (pick.getVisibility() != View.VISIBLE) togglePick(); return; }
         String to = headId;
         String typed = field.getText().toString().trim();
         post.clientId(); // a retry after a failure sends the same one
@@ -2366,17 +2487,17 @@ final class TodoButton {
         calling.start(typed);
     }
 
-    /** BubbleCall's worker (task_cxs4s3pt): the call runs in the chat the person used last, with its agent – never a to-do.
+    /** BubbleCall's worker (task_cxs4s3pt): the call runs in the chat the head named when it began (`to`, task_244tjyzf),
+     *  with its agent (only the call looks a chat up – a send is a task, see put).
      *  The draft's shots go there first as one silent line (the agent sees them with the call's first spoken line, which
      *  BubbleCall sends); the draft empties once they are in. {chatId, agentId}; no such chat: Failed, nothing sent. */
     private String[] route(UseLink link, String text, String to) throws Failed, InterruptedException {
         String[] target;
         try {
             target = chatTarget(link, to);
-            List<String[]> shots = upload(link, post.shots());
-            shots.addAll(uploadFiles(link, post.files())); // the draft's files go with its shots
-            if (!shots.isEmpty() && BubbleChat.messageId(answer(link, "messages.send", BubbleChat.send(target[0], "", shots, post.clientId(), true))) == null) {
-                throw new Failed(german ? "Der PC hat die Screenshots nicht angenommen." : "The PC did not take the screenshots.");
+            List<String[]> shots = uploadDraft(link); // the draft's files go with its shots
+            if (!shots.isEmpty() && BubbleChat.messageId(answer(link, "messages.send", BubbleChat.shotsLine(target[0], shots, post.clientId()))) == null) {
+                throw new Failed(german ? "Autark hat die Screenshots nicht angenommen." : "Autark did not take the screenshots.");
             }
         } catch (Failed | RuntimeException error) {
             main.post(() -> keepSaid(text)); // nothing said is lost
@@ -2429,9 +2550,8 @@ final class TodoButton {
         if (running != null) running.end();
     }
 
-    /** The app on screen where it was (the microphone right is asked there). */
+    /** The app on screen where it was (the microphone right is asked there); on the lock screen after the person unlocked. */
     private void openApp() {
-        Intent intent = new Intent(service, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try { service.startActivity(intent); } catch (RuntimeException error) { say(german ? "Die App ging nicht auf." : "The app did not open."); }
+        if (!UnlockThen.open(service, new Intent(service, MainActivity.class))) say(german ? "Die App ging nicht auf." : "The app did not open.");
     }
 }

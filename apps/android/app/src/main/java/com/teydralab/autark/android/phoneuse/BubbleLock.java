@@ -53,12 +53,12 @@ final class BubbleLock {
         return !locked;
     }
 
-    /** The body of a line: the person's words, with the note below them when noted; null words are none. */
+    /** The text of a send: the person's words, with the note after them when noted – on their last line (BubbleChat.withNote:
+     *  the bubble sends through tasks.addLine, one to-do per line, so the note never becomes a to-do of its own); null words are none. */
     static String body(String text, boolean noted) {
         String words = text == null ? "" : text;
         if (!noted) return words;
-        String note = "_(" + NOTE_TEXT + ")_";
-        return words.trim().isEmpty() ? note : words + "\n\n" + note;
+        return BubbleChat.withNote(words, "_(" + NOTE_TEXT + ")_");
     }
 
     /** The three choices in the order the panel and the settings show them. */

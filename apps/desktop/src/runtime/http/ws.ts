@@ -2,8 +2,8 @@
 // first frame must be a Hello within 10 s; its token decides the scope (owner/device, else an
 // external agent's token through `external` – bridges/external-agents.ts, which also judges the
 // transport) or the socket closes with 4401 (4403 for a removed device or external agent; Sicher-Runde 19.11.2026: 4404 for
-// a phone/browser token this PC does not know at all – `known` says no –, e.g. a PC the company's roster has not reached
-// yet, so the phone tries its next PC and never shows the pairing screen for it);
+// a browser token this PC does not know at all – `known` says no –, e.g. one another PC issued before identity-sync P5,
+// so the page tries its next PC and never shows the pairing screen for it; phones have no token since P8);
 // whether the socket's peer is on a secure transport is passed along for device scopes. The authenticated
 // socket is adapted to an RpcConnection (B-050 K8 d: `view` may wrap it) and attached to the RPC server. External
 // agents hold ≤ 2 sockets each, ≤ 8 together (more close with 1013); one closes with 4403 once its
@@ -51,7 +51,7 @@ export const CLOSE = {
   badHello: 4400,
   unauthorized: 4401,
   revoked: 4403,
-  /** A phone/browser token this PC does not know (never issued here, nor heard of through the roster). */
+  /** A phone/browser token this PC does not know (never issued here). */
   unknown: 4404,
   helloTimeout: 4408,
   slowConsumer: 4429,
@@ -137,7 +137,7 @@ function parseHello(text: string): Hello | 'protocol' | undefined {
 
 /**
  * B-085: the scope with the Hello's `agent` – only on an owner scope, and only for an agent `live` knows (exists, not
- * archived; without `live` the handlers check it: rpc/handlers/chats.ts), and only with this runtime's proof for it
+ * archived; without `live` the handlers check it: rpc/handlers/messages.ts), and only with this runtime's proof for it
  * ('unproven' – a shell that names another agent). A string is the close reason.
  */
 function withAgent(scope: ClientScope, agent: string | undefined, proof: unknown, live: ((agentId: string) => boolean) | undefined): ClientScope | 'not-owner' | 'gone' | 'unproven' {

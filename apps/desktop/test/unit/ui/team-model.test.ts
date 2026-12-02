@@ -1,5 +1,5 @@
 // Pure team view helpers (src/ui/team/model.ts): org tree with cycle safety and "most used" ranking, grouping by
-// space, status lines, search, the archived list and run item pairing.
+// space, status lines, search and run item pairing (the archived list is a filter of the store's one agent list: one-source-16.test.ts).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ import type { ConversationSummary } from '../../../src/shared/model/chat.ts';
 import type { RunItem } from '../../../src/shared/model/runs.ts';
 import type { OrgEntry } from '../../../src/ui/team/model.ts';
 import {
-  activeSpace, agentStatusLine, applyArchived, buildOrg, countReports, effectiveStatus, groupBySpace, interactionScores, matchesAgent, previewData,
+  activeSpace, agentStatusLine, buildOrg, countReports, effectiveStatus, groupBySpace, interactionScores, matchesAgent, previewData,
   reportSpace, runEntries, teamHeadline,
 } from '../../../src/ui/team/model.ts';
 
@@ -18,7 +18,7 @@ const DAY = 86_400_000;
 
 function agent(id: string, patch: Partial<Agent> = {}): Agent {
   return {
-    id, name: patch.name ?? id.toUpperCase(), role: 'Role', avatar: { kind: 'initials', value: id.slice(0, 2) }, instructions: '', mode: 'general',
+    id, name: patch.name ?? id.toUpperCase(), role: 'Role', avatar: { kind: 'initials', value: id.slice(0, 2) }, mode: 'general',
     skills: [], modelPolicy: {}, status: 'idle', createdBy: 'human', createdAt: 0, updatedAt: 0,
     ...patch,
   };
@@ -131,23 +131,26 @@ test('reportSpace: a row names its space only where it differs from the one it s
   assert.equal(activeSpace({ spaceId: 'sp_gone' }, spaces), undefined);
 });
 
-test('teamHeadline: agents, then working and waiting from the live state, zero counts left out', () => {
-  const list = [agent('a'), agent('b', { status: 'waiting' }), agent('c', { status: 'waiting' }), agent('d', { archivedAt: 1, status: 'working' }), agent('e', { status: 'working' })];
-  assert.equal(teamHeadline(list, new Map([['a', {}], ['b', {}]])), '4 agents · 3 working · 1 waiting', 'a live run wins over waiting');
-  assert.equal(teamHeadline([agent('a')], new Map()), '1 agent');
-  assert.equal(teamHeadline([], new Map()), '0 agents');
+test('teamHeadline: agents, then working (a running run) and paused, zero counts left out', () => {
+  const list = [agent('a'), agent('b', { status: 'paused' }), agent('c', { status: 'paused' }), agent('d', { archivedAt: 1 }), agent('e')];
+  const working = (id: string) => ['a', 'b', 'd'].includes(id);
+  assert.equal(teamHeadline(list, working), '4 agents · 2 working · 1 paused', 'a running run wins over a pause; an archived agent counts nowhere');
+  assert.equal(teamHeadline([agent('a')], () => false), '1 agent');
+  assert.equal(teamHeadline([], () => false), '0 agents');
 });
 
-test('status: live activity wins; the line prefers the live note, then status note, then role', () => {
-  const idle = agent('a', { role: 'Video editor', statusNote: 'stale note' });
+test('status: working exactly while a run runs; the line says what its own run does (doingText), else Working, Paused or the role', () => {
+  const idle = agent('a', { role: 'Video editor' });
   const live = { agentId: 'a', runId: 'run_1', note: 'rendering intro (2/5)', startedAt: 0 };
-  assert.equal(effectiveStatus(idle, live), 'working');
-  assert.equal(effectiveStatus(idle, undefined), 'idle');
-  assert.equal(agentStatusLine(idle, live), 'rendering intro (2/5)');
-  assert.equal(agentStatusLine(idle, { ...live, note: '' }), 'Working');
-  assert.equal(agentStatusLine(idle, undefined), 'Video editor'); // idle notes are not shown as status
-  assert.equal(agentStatusLine(agent('b', { status: 'waiting', statusNote: 'waiting for upload' }), undefined), 'waiting for upload');
-  assert.equal(agentStatusLine(agent('c', { status: 'error' }), undefined), 'Error');
+  assert.equal(effectiveStatus(idle, true), 'working');
+  assert.equal(effectiveStatus(idle, false), 'idle');
+  assert.equal(effectiveStatus(agent('p', { status: 'paused' }), false), 'paused');
+  assert.equal(agentStatusLine(idle, live, true), 'Rendering intro (2/5)');
+  assert.equal(agentStatusLine(idle, { ...live, step: 'Reading a.pdf' }, true), 'Reading a.pdf', 'its step before its note – as the live bar');
+  assert.equal(agentStatusLine(idle, { ...live, note: '' }, true), 'Working');
+  assert.equal(agentStatusLine(idle, undefined, true), 'Working', 'only parts of it run');
+  assert.equal(agentStatusLine(idle, undefined, false), 'Video editor');
+  assert.equal(agentStatusLine(agent('b', { status: 'paused' }), undefined, false), 'Paused');
 });
 
 test('matchesAgent searches name, role and team', () => {
@@ -178,17 +181,4 @@ test('previewData formats and truncates', () => {
   assert.equal(previewData('plain'), 'plain');
   assert.equal(previewData({ a: 1 }), '{\n  "a": 1\n}');
   assert.equal(previewData('x'.repeat(10), 5), 'xxxx…');
-});
-
-test('applyArchived: an archived agent comes in newest first, a restored one goes out, active ones never join', () => {
-  const one = agent('ag_1', { archivedAt: 10 });
-  const two = agent('ag_2', { archivedAt: 20 });
-  let list = applyArchived([], one);
-  list = applyArchived(list, two);
-  assert.deepEqual(list.map((entry) => entry.id), ['ag_2', 'ag_1']);
-  list = applyArchived(list, { ...one, archivedAt: 30 });
-  assert.deepEqual(list.map((entry) => entry.id), ['ag_1', 'ag_2'], 'archived again: moved to the top, not doubled');
-  list = applyArchived(list, { ...one, archivedAt: undefined });
-  assert.deepEqual(list.map((entry) => entry.id), ['ag_2'], 'restored: out');
-  assert.deepEqual(applyArchived(list, agent('ag_3')).map((entry) => entry.id), ['ag_2'], 'active agents never join');
 });

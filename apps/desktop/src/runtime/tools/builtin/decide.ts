@@ -62,6 +62,8 @@ const decide = defineTool<DecideArgs>({
     additionalProperties: false,
   },
   category: 'think',
+  needs: {},
+  hideArgs: ['context'], // the facts handed over may be private: the journal shows the question and the options
   describe: (args) => internal(`Decide${args.source ? ` over ${args.source.tool}` : ''}: ${clip(args.question, 80)}`),
   async run(args, ctx) {
     const options = distinctOptions(args.options);

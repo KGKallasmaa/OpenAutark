@@ -1,10 +1,10 @@
 // Safety copies of the whole database (repair/safety-copies.ts, repair/service.ts restore): a restore refuses a copy
 // newer than this app's schema and moves nothing; the set-aside folders are pruned to KEEP_REPLACED at each restore
-// (never the one just made); the copies are listed with their path and time and say they hold the secrets encrypted.
+// (never the one just made).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Db } from '../../../src/runtime/db/database.ts';
@@ -12,7 +12,7 @@ import { migrate, SCHEMA_VERSION } from '../../../src/runtime/db/migrate.ts';
 import { backupDir, openDatabase } from '../../../src/runtime/db/upgrade.ts';
 import { BootJournal } from '../../../src/runtime/repair/journal.ts';
 import { RepairService } from '../../../src/runtime/repair/service.ts';
-import { KEEP_REPLACED, pruneReplaced, replacedFolders, safetyCopies } from '../../../src/runtime/repair/safety-copies.ts';
+import { KEEP_REPLACED, pruneReplaced, replacedFolders } from '../../../src/runtime/repair/safety-copies.ts';
 import type { Host } from '../../../src/runtime/host.ts';
 import type { StartProblem } from '../../../src/shared/model/repair.ts';
 import { WorkforceError } from '../../../src/shared/errors.ts';
@@ -23,11 +23,11 @@ function tempData(t: { after(fn: () => void): void }): string {
   return dir;
 }
 
-/** Old data (schema 104) migrated once by 0.9.0: one pre-update copy '0.9.0-s104'. */
+/** Old data (schema 113) migrated once by 0.9.0: one pre-update copy '0.9.0-s113'. */
 function upgraded(dir: string): void {
   const file = path.join(dir, 'workforce.db');
   const db = new Db(file);
-  migrate(db, { until: 104 });
+  migrate(db, { until: 113 });
   db.close();
   openDatabase({ file, dataDir: dir, version: '0.9.0', now: () => 1_000 }).close();
 }
@@ -59,24 +59,10 @@ test('restores keep only the newest set-aside folders (never the one just made)'
   const kept: string[] = [];
   for (let index = 0; index < KEEP_REPLACED + 2; index++) {
     now += 60_000;
-    kept.push((await service(dir, restarts, () => now).restore('0.9.0-s104')).kept);
+    kept.push((await service(dir, restarts, () => now).restore('0.9.0-s113')).kept);
     utimesSync(path.join(kept[index], 'workforce.db'), new Date(now), new Date(now)); // data last written at that restore
   }
   assert.equal(restarts.n, KEEP_REPLACED + 2);
   assert.deepEqual(replacedFolders(dir).map((folder) => folder.path), kept.slice(-KEEP_REPLACED).reverse());
   assert.equal(pruneReplaced(dir, kept.at(-1)!), 0, 'nothing more to prune');
-});
-
-test('the safety copies are listed with their path and time and say they hold the secrets encrypted', (t) => {
-  const dir = tempData(t);
-  upgraded(dir);
-  const aside = path.join(dir, 'before-repair-2026-10-23-101500');
-  mkdirSync(aside);
-  writeFileSync(path.join(aside, 'workforce.db'), 'x');
-  const copies = safetyCopies(dir);
-  assert.deepEqual(copies.map((copy) => [copy.kind, copy.label]), [['backup', 'Safety copy before an update'], ['backup', 'Data set aside by a restore']]);
-  assert.equal(copies[0].path, backupDir(dir), 'Show in folder opens the folder, not the database file');
-  assert.equal(copies[0].at, 1_000);
-  for (const copy of copies) assert.match(copy.detail, /including secrets \(encrypted with this PC's key\) and anything forgotten since/);
-
 });

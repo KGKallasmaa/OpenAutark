@@ -1,6 +1,6 @@
 // The commands of the wf terminal client (C7): call, chats, read, send (B-050 K4: --important or
 // --silent), todos, tasks, agents here; the streaming ones (watch, events, send --wait) in stream.ts;
-// export and import of chat folders (B-050 K8) in chat-files.ts; the team's feedback mailbox (B-055:
+// the export of chat folders (B-050 K8) in chat-files.ts; the team's feedback mailbox (B-055:
 // feedback setup | receive | status; 16.11.2026: list | show | mark) in feedback.ts. Every command goes through the
 // runtime's normal RPC with owner scope – the same methods and checks as the desktop window;
 // nothing here skips a runtime rule.
@@ -18,6 +18,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ConversationSummary, Message } from '../../shared/model/chat.ts';
 import type { Agent } from '../../shared/model/org.ts';
+import type { AgentActivity } from '../../shared/model/runs.ts';
 import type { TaskStatus, TaskView } from '../../shared/model/tasks.ts';
 import { flag, integer, text, values, type Parsed } from './args.ts';
 import type { Rpc } from './client.ts';
@@ -29,6 +30,11 @@ import { loadAgents, resolveChat } from './resolve.ts';
 import { checkPersonSend, checkSenderSend, senderCommand } from './sender.ts'; // wf sender (01.12.2026)
 import { events, replyWaiter, watch } from './stream.ts';
 import { externalAgentName } from '../../shared/model/external-agents.ts';
+
+/** The running runs – who works, and for which chats (agents.activity); none when they cannot be read. */
+function running(rpc: Rpc): Promise<AgentActivity[]> {
+  return (rpc.call('agents.activity') as Promise<AgentActivity[]>).then((list) => (Array.isArray(list) ? list : []), () => []);
+}
 
 export interface Out {
   line(text: string): void;
@@ -158,12 +164,13 @@ const chats: Command = {
   options: ['all'],
   arity: [0, 0],
   async run(ctx) {
-    const [list, agents] = await Promise.all([
+    const [list, agents, active] = await Promise.all([
       ctx.rpc.call('chats.list', flag(ctx.parsed, 'all') ? { includeHidden: true } : undefined) as Promise<ConversationSummary[]>,
       loadAgents(ctx.rpc),
+      running(ctx.rpc),
     ]);
     if (ctx.json) ctx.out.json(list);
-    else ctx.out.lines(formatChats(list, namesOf(agents), ctx.now()));
+    else ctx.out.lines(formatChats(list, namesOf(agents), ctx.now(), active));
   },
 };
 
@@ -284,10 +291,10 @@ const agents: Command = {
   options: ['all'],
   arity: [0, 0],
   async run(ctx) {
-    const all = await loadAgents(ctx.rpc);
+    const [all, active] = await Promise.all([loadAgents(ctx.rpc), running(ctx.rpc)]);
     const list: Agent[] = flag(ctx.parsed, 'all') ? all : all.filter((agent) => !agent.archivedAt);
     if (ctx.json) ctx.out.json(list);
-    else ctx.out.lines(formatAgents(list, namesOf(all)));
+    else ctx.out.lines(formatAgents(list, namesOf(all), active));
   },
 };
 

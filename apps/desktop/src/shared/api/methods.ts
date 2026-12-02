@@ -12,7 +12,7 @@
 import type { Agent, AgentTemplate, OrgNode, Space } from '../model/org.ts';
 import type { Attachment, Conversation, ConversationSettings, ConversationSummary, Member, Message, SendMessageInput } from '../model/chat.ts';
 import type { CreateTaskInput, Schedule, ScheduleSpec, Task, TaskFilter, TaskStatus, TaskView, TodoRepeat } from '../model/tasks.ts';
-import type { KnowledgeHit, KnowledgeItem, KnowledgeKind, KnowledgeQuery, ModeInfo, ModeSaveInput, ModeSaveResult, SkillInfo } from '../model/knowledge.ts';
+import type { KnowledgeItem, KnowledgeKind, ModeInfo, ModeSaveInput, ModeSaveResult, SkillInfo } from '../model/knowledge.ts';
 import type { AgentActivity, Run, RunItem } from '../model/runs.ts';
 import type { FileRef, ResourceState, Settings, SettingsPatch, SystemInfo } from '../model/system.ts';
 import type { Topic } from './protocol.ts';
@@ -75,10 +75,12 @@ export interface Methods {
   'spaces.archive': { params: { id: string }; result: { ok: true } };
   'agents.list': { params: { includeArchived?: boolean } | void; result: Agent[] };
   'agents.get': { params: { id: string }; result: Agent };
+  /** The agent's instructions: its SYSTEM.md as it is now ('' without one) – the agent page reads them here, no list carries them. */
+  'agents.instructions': { params: { id: string }; result: { text: string } };
   'agents.org': { params: void; result: OrgNode[] };
   'agents.templates': { params: void; result: AgentTemplate[] };
   'agents.create': { params: { name?: string; template?: string; role?: string; managerId?: string; spaceId?: string; instructions?: string; mode?: string }; result: Agent };
-  'agents.update': { params: { id: string; patch: Partial<Pick<Agent, 'name' | 'role' | 'avatar' | 'instructions' | 'mode' | 'skills' | 'modelPolicy' | 'spaceId' | 'team' | 'deviceId' | 'voice'>> & { /** null: no manager (the top of the org). */ managerId?: string | null; /** Pause ('paused') or Resume ('idle') – the runtime's own statuses are refused. */ status?: 'paused' | 'idle' }; /** Wave 3: the instructions an editor started from – changed meanwhile (SYSTEM.md, another edit) = 'conflict'. */ base?: { instructions: string } }; result: Agent };
+  'agents.update': { params: { id: string; patch: Partial<Pick<Agent, 'name' | 'role' | 'avatar' | 'mode' | 'skills' | 'modelPolicy' | 'spaceId' | 'team' | 'deviceId' | 'voice'>> & { /** The whole new SYSTEM.md. */ instructions?: string; /** null: no manager (the top of the org). */ managerId?: string | null; /** Pause ('paused') or Resume ('idle') – the runtime's own statuses are refused. */ status?: 'paused' | 'idle' }; /** Wave 3: the instructions an editor started from – changed meanwhile (SYSTEM.md, another edit) = 'conflict'. */ base?: { instructions: string } }; result: Agent };
   'agents.archive': { params: { id: string }; result: { ok: true } };
   /** O6: brings an archived agent back (under its old manager while active, else the person). */
   'agents.restore': { params: { id: string }; result: Agent };
@@ -97,11 +99,13 @@ export interface Methods {
   'chats.members': { params: { id: string; add?: string[]; remove?: string[]; lead?: string }; result: Member[] };
   'chats.archive': { params: { id: string }; result: { ok: true } };
   'chats.delete': { params: { id: string }; result: { ok: true } };
-  'chats.markRead': { params: { id: string; seq: number }; result: { ok: true } };
+  /** Up to `seq` – or, from a phone that reads its local store (its seqs are its own), up to the line `messageId` (phone-local 02.12.2026). */
+  'chats.markRead': { params: { id: string; seq?: number; messageId?: string }; result: { ok: true } };
   'chats.search': { params: { text: string; conversationId?: string; limit?: number }; result: Array<{ message: Message; conversationTitle: string; snippet: string }> };
   'chats.direct': { params: { memberId: string }; result: ConversationSummary }; // B-050 K1: the caller's default 1:1 with memberId (agent, person or the owner), created on first open
   'chats.export': { params: { conversationIds: string[]; dir?: string }; result: { dir: string; chats: number; messages: number; files: number } }; // B-050 K8 (b): chat folders and their files
-  'messages.list': { params: { conversationId: string; beforeSeq?: number; limit?: number }; result: Message[] };
+  /** The newest page, or the one before `beforeSeq` – or, from a phone that reads its local store, before the line `before` (its id). */
+  'messages.list': { params: { conversationId: string; beforeSeq?: number; before?: string; limit?: number }; result: Message[] };
   'messages.send': { params: SendMessageInput; result: Message };
   'messages.edit': { params: { id: string; body: string }; result: Message };
   'messages.delete': { params: { id: string }; result: { ok: true } };
@@ -125,6 +129,8 @@ export interface Methods {
    * restarts. `expiresAt` is runtime time. The desktop uses wf-sandbox:// instead.
    */
   'blocks.sandboxUrl': { params: { messageId: string; blockIndex: number }; result: { url: string; expiresAt: number } };
+  /** identity-sync P8: the sandbox document of an ```app fence and its policy, for a phone that frames it from its own origin. */
+  'blocks.sandboxDoc': { params: { messageId: string; blockIndex: number }; result: { html: string; policy: string } };
 
   // ----------------------------------------------------------------- tasks
   'tasks.list': { params: TaskFilter | void; result: TaskView[] };
@@ -138,7 +144,6 @@ export interface Methods {
   /** Ends a task: done (default; a to-do with a widget is answered) or dropped. */
   'tasks.undo': { params: { id: string; changeId?: string }; result: TaskView }; // 17.11.2026: takes back the latest logged change of a task within 24 hours (the person's "Undo"; tasks/changes.ts)
   'tasks.finish': { params: { id: string; status?: 'done' | 'dropped'; answer?: unknown; note?: string; clientId?: string }; result: TaskView };
-  'tasks.reorder': { params: { ids: string[] }; result: { ok: true } };
   'tasks.answerCard': { params: { ids: string[]; reply?: string; choice?: string; decline?: boolean }; result: TaskView[] }; // P7: one answer for a "Waiting on you" card – every task on it hears it and stops waiting (tasks/cards.ts)
   'tasks.laterCard': { params: { ids: string[]; until?: number }; result: TaskView[] }; // P7 "Later": the card rests until its follow-up (default tomorrow 09:00 local)
   'tasks.handOverItem': { params: { id: string; itemId: string; to: string }; result: TaskView };
@@ -160,23 +165,17 @@ export interface Methods {
   /** T11: `body`/`priority`/`mentions` reword a scheduled message (an agent's too) – `body` alone an agent's reminder note; `conversationId` moves a message to another chat (owner 21.11.2026). */
   'schedules.update': { params: { id: string; conversationId?: string; active?: boolean; spec?: ScheduleSpec; title?: string; body?: string; priority?: 'normal' | 'important' | 'silent'; mentions?: string[] }; result: Schedule };
   'schedules.delete': { params: { id: string }; result: { ok: true } };
-  'schedules.runNow': { params: { id: string }; result: { ok: true } };
   /** T11: the next fire times of a spec (default 3, at most 10; `runs` already made count against maxRuns). Read-only. */
   'schedules.preview': { params: { spec: ScheduleSpec; count?: number; runs?: number }; result: { times: number[] } };
 
   // ----------------------------------------------------------------- knowledge, skills, modes
-  'knowledge.search': { params: KnowledgeQuery; result: KnowledgeHit[] };
   /** `kinds` (CTX5): several kinds at once. B-044: `before` = saved before ("Older than"); the first page names the kinds stored at all (`kinds`). */
   'knowledge.list': { params: { scope?: string; scopeId?: string; kind?: string; kinds?: string[]; pinned?: boolean; cursor?: string; limit?: number; before?: number }; result: Page<KnowledgeItem> & { kinds?: KnowledgeKind[] } };
-  'knowledge.save': { params: Partial<KnowledgeItem> & { title: string; body: string; scope: KnowledgeItem['scope'] }; result: KnowledgeItem };
-  'knowledge.expire': { params: { id: string; reason?: string }; result: { ok: true } };
-  'knowledge.history': { params: { id: string }; result: KnowledgeItem[] };
-  /** CTX5: pin/unpin the current version in place (no new version); 'chat' tier like knowledge.save. */
-  'knowledge.pin': { params: { id: string; pinned: boolean }; result: KnowledgeItem };
   /** CTX5: forget permanently – every version of the item and its search rows. Owner only; `confirm` must be true. */
   'knowledge.forget': { params: { id: string; confirm: true }; result: { ok: true; ids: string[] } };
   'skills.list': { params: { every?: boolean } | void; result: SkillInfo[] }; // every: one row per copy, not per name (Settings › Skills & memory)
-  'skills.get': { params: { name: string }; result: { info: SkillInfo; body: string } };
+  /** One copy's text by its SkillInfo.id – Settings › Skills where no file tab opens SKILL.md (the phone); read-only. */
+  'skills.open': { params: { id: string }; result: { info: SkillInfo; body: string } };
   /** `modes` (CTX4): modes whose skill index lists the skill ([] = every mode); absent keeps the current ones. */
   'skills.save': { params: { name: string; description: string; body: string; ownerAgentId?: string; modes?: string[] }; result: SkillInfo };
   'skills.delete': { params: { name: string }; result: { ok: true } };
@@ -184,8 +183,6 @@ export interface Methods {
   /** CTX8, owner only: save a mode of your own (left-out fields keep the mode's or `from`'s values) / delete it (`restored`: the built-in is back). */
   'modes.save': { params: ModeSaveInput; result: ModeSaveResult };
   'modes.delete': { params: { key: string }; result: { ok: true; restored: boolean } };
-  /** B-044, owner only: opens <data>/modes (the own modes as files) in this PC's file manager. */
-  'modes.openFolder': { params: void; result: { ok: true } };
 
   // ----------------------------------------------------------------- files
   'files.upload': { params: { name: string; mime?: string; dataBase64: string }; result: FileRef };
@@ -198,6 +195,8 @@ export interface Methods {
   'files.uploadPath': { params: { path: string; device?: string }; result: FileRef }; // the owner and the phone ('manage'); B-076 `device`: a linked PC's file
   'files.get': { params: { id: string }; result: FileRef };
   'files.read': { params: { id: string; maxBytes?: number }; result: { dataBase64: string; mime: string } };
+  /** identity-sync P8: a stored file's bytes at `offset` (at most 1 MiB, base64) with the whole size – a phone reads big files in pieces. */
+  'files.piece': { params: { id: string; offset?: number }; result: { data: string; size: number; mime: string } };
   'files.open': { params: { id: string; reveal?: boolean }; result: { ok: true } }; // owner scope
   /** Added by package C2: open a deliverable by its workspace path (`file` block: Open / Show in folder). Owner scope. */
   'files.openPath': { params: { path: string; reveal?: boolean; anywhere?: boolean }; result: { ok: true } }; // anywhere: outside the workspace and data folder too (the file tab)
@@ -207,4 +206,4 @@ export type MethodName = keyof Methods;
 export type ParamsOf<M extends MethodName> = Methods[M]['params'];
 export type ResultOf<M extends MethodName> = Methods[M]['result'];
 
-export type { AccessTicket, AccessWait, SessionInfo } from './methods-devices.ts';
+export type { SessionInfo } from './methods-devices.ts';

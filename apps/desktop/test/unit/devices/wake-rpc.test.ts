@@ -27,8 +27,7 @@ test('devices.list RPC retains wake capability on an unbound CLI without the key
 
 test('devices.list RPC retains the wake key for desktop and secure device sessions', async () => {
   assert.deepEqual(await call({ kind: 'owner', person: true }), devices);
-  const phone = { kind: 'device', deviceId: 'dev_phone', capabilities: ['settings'], secure: true } as const;
-  const scope = { ...phone, capabilities: [...phone.capabilities] };
-  assert.ok(allowedScope(entry.scope, scope));
+  const scope = { kind: 'device', deviceId: 'dev_phone', secure: true } as const; // a device's rights come from its row (identity-sync P8)
+  assert.ok(allowedScope(entry.rule, scope));
   assert.deepEqual(await call(scope), devices);
 });

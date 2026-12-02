@@ -11,8 +11,7 @@ import { route } from '../../../src/ui/lib/store.ts';
 import { isAndroidApp } from '../../../src/ui/pwa/native.ts';
 import { EDGE_PX, OWNS_SIDEWAYS, SWIPED_MESSAGE, chatSwipe, swipeTurn } from '../../../src/ui/workspace/phone-swipe.ts';
 import { readFileSync } from 'node:fs';
-import { incomingText, phoneDot, PHONE_IN_USE_MS, PHONE_QR_HINT } from '../../../src/ui/settings/connect-text.ts';
-import type { RemoteIncoming } from '../../../src/shared/model/remote.ts';
+import { incomingWords, phoneDot, PHONE_IN_USE_MS } from '../../../src/ui/settings/connect-text.ts';
 
 const none = { overlay: false, sheet: false, area: false };
 
@@ -26,11 +25,10 @@ test('Back closes layers first, then goes up, and is done on Tasks', () => {
   assert.deepEqual(nextBack({ view: 'team', agentId: 'ag_1' }, none), { view: 'team' });
   assert.deepEqual(nextBack({ view: 'tasks', task: 'tk_1' }, none), { view: 'tasks' });
   assert.deepEqual(nextBack({ view: 'settings', section: 'devices' }, none), { view: 'settings' });
-  assert.deepEqual(nextBack({ view: 'settings' }, none), { view: 'home' });
-  assert.deepEqual(nextBack({ view: 'chats' }, none), { view: 'home' });
-  assert.deepEqual(nextBack({ view: 'team' }, none), { view: 'home' });
-  assert.equal(nextBack({ view: 'home' }, none), false);
-  assert.equal(nextBack({ view: 'tasks' }, none), false, 'the Tasks page is the tab root, like Home');
+  assert.deepEqual(nextBack({ view: 'settings' }, none), { view: 'tasks' });
+  assert.deepEqual(nextBack({ view: 'chats' }, none), { view: 'tasks' });
+  assert.deepEqual(nextBack({ view: 'team' }, none), { view: 'tasks' });
+  assert.equal(nextBack({ view: 'tasks' }, none), false, 'the Tasks page is the tab root');
 });
 
 // 30.11.2026 (S9, 0.3.24): Back with the profile menu open on Tasks put the app in the background – popovers and menus
@@ -59,7 +57,7 @@ test('on Chats with the profile sheet open one Back closes the sheet and the tab
   assert.equal(open, false, 'the sheet closed');
   assert.deepEqual(route.value, { view: 'chats' }, 'still on Chats');
   assert.equal(backLayerOpen(), false);
-  assert.deepEqual(nextBack(route.value, none), { view: 'home' }, 'only the next Back leaves Chats');
+  assert.deepEqual(nextBack(route.value, none), { view: 'tasks' }, 'only the next Back leaves Chats (for the Tasks page, the tab root)');
 });
 
 test('a swipe counts only away from the edges, clearly sideways and long enough', () => {
@@ -92,12 +90,11 @@ test('the Android app is told by its user agent', () => {
   assert.equal(isAndroidApp('Mozilla/5.0 (Linux; Android 15) Chrome/140 Mobile Safari/537.36'), false);
 });
 
-test('Settings › Devices: the phone asks in its own words; its dot needs no switch', () => {
-  const phone = { role: 'phone', name: 'Pixel 8', code: '4821' } as unknown as RemoteIncoming;
-  assert.deepEqual(incomingText(phone), { label: 'Phone Pixel 8 asks to connect', hint: 'Accept only if the phone shows the code 4821' });
-  assert.deepEqual(incomingText({ role: 'employee', name: 'Tower', code: '1234' }), { label: 'Tower wants to join as a new member', hint: 'Accept only if Tower shows the code 1234' });
-  assert.match(PHONE_QR_HINT, /^This PC · in the Autark app on Android scan this or type My ID/, 'F17 + two IDs: the QR is this PC\'s own, typing My ID works too');
-  assert.match(PHONE_QR_HINT, /on an iPhone in the web app from openautark\.com, added to the Home Screen from Safari/, '16.11.: the iPhone way too');
+test('Settings › Devices: a phone asking to join says it is a phone (identity-sync P5); its dot needs no switch', () => {
+  assert.deepEqual(incomingWords({ kind: 'personal', deviceKind: 'phone', name: 'Pixel 8', user: { n: 1, name: 'Mara' } }), {
+    label: 'Pixel 8 asks to join', hint: 'Phone · as Mara’s device · accept only if it shows this code',
+  });
+  assert.equal(incomingWords({ kind: 'company', deviceKind: 'pc', name: 'Tower' }).hint, 'PC · as a device of the company · accept only if it shows this code');
   assert.equal(phoneDot({ lastSeenAt: 1_000 }, 1_000 + PHONE_IN_USE_MS - 1), 'online');
   assert.equal(phoneDot({ lastSeenAt: 1_000 }, 1_000 + PHONE_IN_USE_MS), 'offline');
   assert.equal(phoneDot({}), 'offline');

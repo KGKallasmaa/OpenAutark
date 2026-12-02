@@ -67,7 +67,6 @@ test("bind 'tailscale': a LAN peer gets 403 on every client route; pairing route
     }
     const rpc = await request(port, { method: 'POST', path: '/rpc', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 1, method: 'pwa.exchange', params: { secret: 's' } }) });
     assert.equal(rpc.status, 403);
-    assert.equal(f.rpc.http.length, 0, 'the pairing exchange never ran');
     await assert.rejects(openSocket(`ws://127.0.0.1:${port}/ws`), /status 403/);
     assert.equal((await request(port, { path: '/.well-known/workforce' })).status, 200, 'linked-PC discovery keeps its own rules');
   } finally {
@@ -101,7 +100,7 @@ test('device scopes carry secure: true on loopback/tailnet and false on plain LA
       ws.send(hello(DEVICE_TOKEN));
       ws.send(JSON.stringify({ id: 1, method: 'session.info' }));
       assert.deepEqual(await nextMessage(ws), { id: 1, result: { method: 'session.info', scope: 'device' } });
-      assert.deepEqual(f.rpc.attached[0].scope, { kind: 'device', deviceId: 'dev_phone0000001', capabilities: ['todo'], secure }, remote);
+      assert.deepEqual(f.rpc.attached[0].scope, { kind: 'device', deviceId: 'dev_phone0000001', secure }, remote);
       ws.close();
     } finally {
       await f.close();

@@ -16,8 +16,7 @@
 // then not read; it stays in the chat); speech while the last line is still heard or a reply is read waits and goes out
 // as the next line, in the order it was said. The page discards what its microphone picks up while it reads (the echo
 // guard), so a take that arrives here during a reading is the person's own words from before it. Talking
-// never stops agent work. Besides the agents' lines, a system line of the chat's own call is read (the program says
-// that no model can answer, runtime/calls/no-lane.ts).
+// never stops agent work. Besides the agents' lines, a system line of the chat's own call is read (runtime/calls/no-lane.ts).
 // B-081: start with a callId takes that call (an agent's ring, or a call on another device): from then on every new
 // agent line of the chat is read – the agent's opening line first. When the speaker changes, its name goes in front
 // (one reading voice for every agent). A chat whose call row shows another holder (another device took it over) ends
@@ -36,6 +35,7 @@
 import { HUMAN_ID } from '../ids.ts';
 import { callMember, callRecord, type CallRecord } from '../model/call.ts';
 import type { Attachment, Message } from '../model/chat.ts';
+import { runsFor } from '../model/runs.ts';
 import { CALL_LOST, MAX_VOICE_SESSIONS, REPLY_TIMEOUT_MS, REPEAT_HINT, SESSIONS_FULL, TRANSCRIBE_TIMEOUT_MS, echoOf, languageHint, lostCalls, noLineOut, sentencesDone, speakable, spokenMeta } from './conversation-parts.ts';
 import type { TalkingChat as Chat, Reading, VoiceSessionEntry, VoiceSessionView, VoiceSessionsDeps } from './conversation-parts.ts';
 
@@ -395,7 +395,7 @@ export class VoiceSessions {
     this.publish();
   }
 
-  /** The wait ends after the reply time – unless an agent of the chat still works (its row streams): then it goes on. */
+  /** The wait ends after the reply time – unless an agent still works for the chat (a running run: agents.activity): then it goes on. */
   private armTimer(chat: Chat): void {
     this.clearTimer(chat);
     chat.cancelTimer = this.deps.after(this.deps.replyTimeoutMs ?? REPLY_TIMEOUT_MS, () => {
@@ -405,7 +405,7 @@ export class VoiceSessions {
   }
 
   private async waitOn(chat: Chat): Promise<void> {
-    const working = await this.deps.rpc.call('chats.get', { id: chat.conversationId }).then((summary) => (summary.working?.length ?? 0) > 0, () => false);
+    const working = await this.deps.rpc.call('agents.activity').then((runs) => Array.isArray(runs) && runsFor(runs, chat.conversationId).length > 0, () => false);
     if (!chat.awaiting || chat.cancelTimer || !this.chats.includes(chat)) return;
     if (working) { this.armTimer(chat); return; }
     chat.awaiting = false; // no reply at all (nobody was addressed): listen again

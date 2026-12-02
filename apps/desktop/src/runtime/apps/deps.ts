@@ -8,7 +8,7 @@ import type { Bus } from '../bus.ts';
 import type { Logger } from '../contracts.ts';
 import type { SecretService } from '../contracts/safety.ts';
 import type { RootWatcher } from '../root/watcher.ts';
-import type { Timers } from '../schedules/scheduler.ts';
+import type { Timers } from '../../shared/flow/timers.ts';
 import type { ToolDef } from '../tools/types.ts';
 import type { NewMailInfo } from './connections.ts';
 import type { AppKv, AppOAuth, McpConnectOptions, McpConnection, McpTarget } from './types.ts';
@@ -21,8 +21,8 @@ export interface AppsServices {
   tools: { register(tool: ToolDef): void; unregister?(name: string): void };
   log?: Logger;
   settings?: Pick<import('../contracts.ts').SettingsService, 'get'>;
-  /** The data folder watcher (absent: the files are read at start only). */
-  rootWatcher?: Pick<RootWatcher, 'register'>;
+  /** The data folder watcher (absent: the files are read at start only); `wrote` keeps the service's own writes from counting as edits. */
+  rootWatcher?: Pick<RootWatcher, 'register'> & Partial<Pick<RootWatcher, 'wrote'>>;
 }
 
 export type MailAutoconfig = { imap: MailServer; smtp: MailServer; user?: string } | { unsupported: string };

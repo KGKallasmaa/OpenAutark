@@ -1,16 +1,13 @@
 // Chat model: conversations (WhatsApp-like channels), members and the canonical message log.
-// Owns: shapes for chats/messages/attachments, message levels (B-050), sub-chats and threads (B-078), what a task's own
-// thread is (Quests 20.11.2026: the conversation whose id is the task's – runtime/tasks/thread.ts) and the chat's live bar
-// (LiveRun: who works for the chat now – never a row in the history). A chat is NOT an agent; agents are members.
+// Owns: shapes for chats/messages/attachments, message levels (B-050), sub-chats (B-078; rebuild tasks P6: no message threads), the mark of a task's
+// room (Quests 20.11.2026: the conversation whose id is the task's – runtime/tasks/thread.ts; rebuild tasks P1, 30.11.2026:
+// found by its task – ConversationSummary.task –, never by the id's form). Who works for a chat now is no part of it: the
+// running runs say so (AgentActivity.chats). A chat is NOT an agent; agents are members.
 // Never: duplicates message text anywhere else (tasks reference messages by id) – except a call row's transcript lines
 // (shared/model/call.ts), kept in step by runtime/calls/call-log.ts.
 
-import { isId } from '../ids.ts';
 import type { StepKind } from '../text/step-label.ts';
 import type { TextMarks } from '../voice/marks.ts';
-
-/** A task's own thread: the conversation whose id is a task id (runtime/tasks/thread.ts). */
-export const isTaskThread = (conversationId: string): boolean => isId(conversationId, 'task');
 
 export type MemberKind = 'human' | 'agent' | 'external';
 
@@ -66,21 +63,28 @@ export interface ConversationSummary extends Conversation {
   unread: number;
   /** B-041: how many of the unread messages are marked important (priority 'important'); left out when none. */
   importantUnread?: number;
-  lastPreview?: { authorId: string; text: string; at: number };
-  /** B-078, threads only (settings.anchorId): its real replies – finished, non-silent lines that are no status line – and who wrote the last one. */
-  replies?: { count: number; authorId?: string };
-  working: string[]; // agent ids at work for this chat (the agents of `live`)
+  /**
+   * Einfach-Runde 29.11.2026: the newest non-silent row of the chat, whole – the row `messages.list` returns. A client puts it
+   * into the chat's line list and reads every preview from that list; it keeps no second copy of the line (ui/lib/store.ts).
+   */
+  last?: Message;
+  /** A task's room: a task with this id exists (computed by the runtime, chat/summary.ts – never read from the id's form). */
+  task?: true;
   openTasks: number;
   draft?: string;
 }
 
 export type MessageKind =
   | 'text' // normal message (markdown + fenced blocks)
-  | 'task' // anchors a task (tasks.message_id)
+  | 'task' // an older task card (no new one is posted since rebuild tasks P2); drawn as the task's live chip (ui/tasks/TaskChip.tsx)
   | 'status' // quiet system line: model switch, member joined, task done …
   | 'answer'; // a human's answer to an ask block / widget (rendered as a receipt)
 
-export type MessageState = 'streaming' | 'final' | 'failed' | 'stopped';
+/**
+ * 'sending' (Einfach-Runde 29.11.2026): a line on its way – it exists on the device that wrote it only, in the chat's list
+ * (ui/lib/store.ts) under the id the outbox keeps for it, until the row of a PC with the same id replaces it. A PC never stores or sends it.
+ */
+export type MessageState = 'streaming' | 'final' | 'failed' | 'stopped' | 'sending';
 
 export interface Attachment {
   fileId: string; // sha256 of content
@@ -94,8 +98,6 @@ export interface Attachment {
 
 export interface Message {
   id: string;
-  /** Present on the originating PC's own sends; matches the composer request, not the message id. */
-  clientId?: string;
   conversationId: string;
   seq: number;
   authorId: string; // 'human', agent id, 'system'
@@ -151,14 +153,16 @@ export interface SendMessageInput {
   /** Suggested model for the addressed agent (a hint stored on the message as meta.modelHint and as the chat's model hint); 'auto' clears; pin: true pins it. */
   model?: string;
   effort?: string;
-  clientId?: string; // idempotency key from the client (double-send guard)
+  /** The sender's key for this line: a message id it made, or any key of its own (runtime/chat/message-repo.ts
+   *  messageIdFor). The same key again is the same message on every PC. */
+  clientId?: string;
 }
 
 // ------------------------------------------------------------------ spoken messages
 
-/** A dictated or spoken message (meta.speech, with meta.via 'voice'); `source` 'windows' only on older rows. */
+/** A dictated or spoken message (meta.speech, with meta.via 'voice'); the transcription runs on an endpoint (a row from before 0.3.x may still say 'windows'; nothing reads it). */
 export interface SpeechMeta {
-  source: 'windows' | 'endpoint';
+  source: 'endpoint';
 }
 
 export interface SendMessageInput {
@@ -199,8 +203,8 @@ declare module '../api/methods.ts' {
   interface Methods {
     /** C2 ('chat'): the chat comes back into the list (archiving only hides it; its agents keep working). */
     'chats.unarchive': { params: { id: string }; result: { ok: true } };
-    /** B-078 ('chat'): the thread on a message – found, or opened now with its chat's members (runtime/chat/children.ts); with `taskId` the task's own thread, whose id is the task's (runtime/tasks/thread.ts). */
-    'chats.thread': { params: { messageId: string } | { taskId: string }; result: ConversationSummary };
+    /** Quests 20.11.2026 ('chat'): a task's room, whose id is the task's – a part's is its top task's (one log per task, runtime/tasks/thread.ts); found, or made now. Rebuild tasks P6: no message threads. */
+    'chats.thread': { params: { taskId: string }; result: ConversationSummary };
     /** Quests 20.11.2026 ('chat'): the tasks whose thread holds lines the caller has not read – the dot on a task. */
     'chats.threadNews': { params: void; result: string[] };
   }
@@ -262,7 +266,7 @@ export interface MessageMeta {
   modelHint?: ModelTag; // the model asked for with this message – a recommendation for whoever takes the work, shown small under it; absent = Auto
 }
 
-// ------------------------------------------------------------------ the chat's live bar (13.11.2026)
+// ------------------------------------------------------------------ a run's step
 
 /**
  * A run step as a value: a step label (shared/text/step-label.ts) – never a tool's input or output. `thought`: a
@@ -270,35 +274,13 @@ export interface MessageMeta {
  */
 export interface LiveStep { kind: StepKind; verb: string; active: string; target: string; running?: true; failed?: true; thought?: true }
 
-/**
- * One agent – or one part of a split agent (`split`) – at work for a chat right now: a line of the live bar above the
- * chat's composer (runtime/chat/live.ts decides where it shows). `step`: what it does at this moment ("Reading
- * invoices.pdf"); `note`: the dispatcher's live note (also a waiting note); `model` (display name) · `effort` and the
- * turn's temperature (B-083: `temperatureSent` false – the model samples at its own setting). `deviceId` (F10,
- * 16.11.2026): the run is on another of the person's PCs (devices/sync/live.ts); absent: on this PC.
- */
-export interface LiveRun {
-  runId: string; agentId: string; startedAt: number; step?: string; note?: string; model?: string; effort?: string;
-  temperature?: number; temperatureSent?: boolean; taskId?: string;
-  split?: { id: string; groupId: string; idx: number; of: number; parentRunId: string; title: string };
-  deviceId?: string;
-  /** 22.11.2026: a context fold's run (AgentActivity.fold) – the bar shows "Folding its context". */
-  fold?: true;
-}
-
-export interface ConversationSummary {
-  /** The chat's live bar (absent when nobody works for it); `working` names its agents. */
-  live?: LiveRun[];
-}
-
-// ------------------------------------------------------------------ added by B-078 (sub-chats and threads)
+// ------------------------------------------------------------------ added by B-078 (sub-chats)
 
 export interface ConversationSettings {
   /**
    * A sub-chat: the chat it sits under in the list (one level – the parent is never a sub-chat itself; checked by
-   * runtime/chat/children.ts). Set by the person (chats.update) or an agent (chat.update, chat.thread).
+   * runtime/chat/children.ts). Set by the person (chats.update) or an agent (chat.update). Rebuild tasks P6: the message threads that
+   * also used it are plain sub-chats now (migration 119 dropped their anchorId).
    */
   parentId?: string;
-  /** A thread: the message of the parent chat it answers (always with parentId). A thread is never in the chat list. */
-  anchorId?: string;
 }

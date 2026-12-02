@@ -29,7 +29,7 @@ public final class UseStateTest {
         onlyTheCurrentOwnerCanFinish();
         completionAndAdmissionAreAtomic();
         endStopsTheJobForGood();
-        endWithoutJobIds();
+        stepWithoutJob();
         lateStepOfEndedJobAfterNewerJob();
         personPauseHolds();
         agreedOpensTheJob();
@@ -43,9 +43,9 @@ public final class UseStateTest {
         UseState.Run prior = run("before");
         UseState.Run active = run("shared-id");
         Object other = new Object();
-        state.step(prior, 1);
+        state.step(prior);
         state.present(prior, same -> main.add("before"));
-        state.step(active, 2);
+        state.step(active);
         state.present(active, same -> main.add("active"));
         check(!state.presenting(prior), "old worker has no rendering ticket");
         state.link(PC, () -> main.add("lost"));
@@ -54,13 +54,13 @@ public final class UseStateTest {
         state.finished(run(null), () -> main.add("legacy finished"));
         state.link(other, () -> main.add("foreign reattached"));
         check(main.equals(List.of("before", "active", "lost")), "other PC, late job, and missing id cannot change the active display");
-        check(state.presenting(active) && state.inSession(3), "foreign done with the same id cannot release the active update hold");
+        check(state.presenting(active) && state.inSession(), "foreign done with the same id cannot release the active update hold");
         state.link(PC, () -> main.add("reattached"));
         state.finished(run("shared-id"), () -> main.add("done"));
         state.link(PC, () -> main.add("close"));
         state.finished(run("shared-id"), () -> main.add("duplicate done"));
         check(main.equals(List.of("before", "active", "lost", "reattached", "done")), "genuine done immediately before close stays queued, duplicate stays silent");
-        check(!state.inSession(4) && !state.presenting(active), "accepted completion releases the update hold and revokes old redraws");
+        check(!state.inSession() && !state.presenting(active), "accepted completion releases the update hold and revokes old redraws");
     }
 
     private static void completionAndAdmissionAreAtomic() throws Exception {
@@ -69,7 +69,7 @@ public final class UseStateTest {
         UseState.Run first = run("same");
         Object nextPc = new Object();
         UseState.Run next = new UseState.Run(nextPc, "same");
-        state.step(first, 1);
+        state.step(first);
         state.present(first, same -> main.add("first"));
         CountDownLatch inCompletion = new CountDownLatch(1);
         CountDownLatch admissionAttempted = new CountDownLatch(1);
@@ -84,7 +84,7 @@ public final class UseStateTest {
             await(inCompletion);
             admissionAttempted.countDown();
             synchronized (state) {
-                state.step(next, 2);
+                state.step(next);
                 state.present(next, same -> main.add("next"));
             }
             state.link(nextPc, () -> main.add("next lost"));
@@ -98,7 +98,7 @@ public final class UseStateTest {
         finisher.join(5_000);
         starter.join(5_000);
         check(!finisher.isAlive() && !starter.isAlive() && failed.get() == null, "parallel transitions finish under one lock: " + failed.get());
-        check(main.equals(List.of("first", "done first", "next", "next lost")) && state.presenting(next) && state.inSession(3),
+        check(main.equals(List.of("first", "done first", "next", "next lost")) && state.presenting(next) && state.inSession(),
                 "completion's wake/UI effects finish before the next PC takes ownership");
     }
 
@@ -113,56 +113,51 @@ public final class UseStateTest {
 
     private static void protectsPhoneJobsAcrossSteps() {
         UseState s = new UseState();
-        check(!s.inSession(0), "idle until the first step");
-        s.step(run("job-one"), 1);
-        s.step(run("job-two"), 2);
+        check(!s.inSession(), "idle until the first step");
+        s.step(run("job-one"));
+        s.step(run("job-two"));
         s.finished(run("job-two"), () -> {});
-        check(s.inSession(UseState.SESSION_MS * 10), "an earlier named job still holds the phone");
+        check(s.inSession(), "an earlier named job still holds the phone");
         s.finished(run("job-one"), () -> {});
-        check(!s.inSession(UseState.SESSION_MS * 10), "all named jobs sent done");
-        s.step(run("job-three"), 3);
+        check(!s.inSession(), "all named jobs sent done");
+        s.step(run("job-three"));
         s.end();
-        check(!s.inSession(4), "the person's X ends this job");
-        s.step(run(null), 10);
-        check(s.inSession(10 + UseState.SESSION_MS), "legacy job gets the idle window");
-        check(!s.inSession(11 + UseState.SESSION_MS), "ancient legacy job without done can expire");
+        check(!s.inSession(), "the person's X ends this job");
+        s.step(run(null));
+        check(s.inSession(), "a step without a job is a job of its own (Einfach-Runde 2 point 30): it holds the phone");
+        s.finished(run(null), () -> {});
+        check(!s.inSession(), "until its done");
     }
 
     private static void personPauseHolds() {
         UseState s = new UseState();
-        s.step(run("run_l"), 0);
+        s.step(run("run_l"));
         check(s.pause(), "the person's Pause");
-        check(code(s.step(run("run_l"), UseState.SESSION_MS * 100)).equals("paused"), "Pause holds however long");
-        check(code(s.step(run("run_other"), UseState.SESSION_MS * 100)).equals("paused"), "also for another job: the person has the phone");
-        check(s.resume() && code(s.step(run("run_l"), UseState.SESSION_MS * 101)).equals("run"), "Continue lifts it");
+        check(code(s.step(run("run_l"))).equals("paused"), "Pause holds however long");
+        check(code(s.step(run("run_other"))).equals("paused"), "also for another job: the person has the phone");
+        check(s.resume() && code(s.step(run("run_l"))).equals("run"), "Continue lifts it");
         UseState e = new UseState();
-        e.step(run("run_n"), 0);
+        e.step(run("run_n"));
         e.end();
         check(!e.pause() && !e.resume(), "ended stays ended: Pause and Continue change nothing");
-        check(code(e.step(run("run_n"), 50_000)).equals("ended"), "its steps stay refused");
+        check(code(e.step(run("run_n"))).equals("ended"), "its steps stay refused");
     }
 
     private static void agreedOpensTheJob() {
         UseState s = new UseState();
-        s.step(run("run_o"), 0);
+        s.step(run("run_o"));
         s.pause();
-        s.agreed(run("run_o"), 1_000);
-        check(s.acting() && code(s.step(run("run_o"), 1_001)).equals("run"), "✓ to the AI's question ends the person's Pause for that job");
+        s.agreed(run("run_o"));
+        check(s.acting() && code(s.step(run("run_o"))).equals("run"), "✓ to the AI's question ends the person's Pause for that job");
         s.end();
-        check(code(s.step(run("run_o"), 2_000)).equals("ended"), "✕ ends the job");
-        s.agreed(run("run_o"), 3_000);
-        check(code(s.step(run("run_o"), 3_001)).equals("run"), "✓ after ✕ opens that job again");
-        UseState old = new UseState();
-        old.step(run(null), 0);
-        old.end();
-        check(code(old.step(run(null), 1_000)).equals("ended"), "an older PC without job ids: ended within the session");
-        old.agreed(run(null), 2_000);
-        check(code(old.step(run(null), 2_001)).equals("run"), "and ✓ opens it again");
+        check(code(s.step(run("run_o"))).equals("ended"), "✕ ends the job");
+        s.agreed(run("run_o"));
+        check(code(s.step(run("run_o"))).equals("run"), "✓ after ✕ opens that job again");
     }
 
     private static void refusalsAreFacts() {
         UseState s = new UseState();
-        s.step(run("run_q"), 0);
+        s.step(run("run_q"));
         s.pause();
         String held = s.midStep().message;
         s.end();
@@ -177,60 +172,64 @@ public final class UseStateTest {
 
     private static void explicitPauseThenContinue() {
         UseState s = new UseState();
-        s.step(run("run_e"), 0);
+        s.step(run("run_e"));
         check(s.pause(), "the person's Pause");
         check(s.mode() == UseState.Mode.PAUSED, "paused by the person");
-        UseState.Refusal r = s.step(run("run_e"), 1_000);
+        UseState.Refusal r = s.step(run("run_e"));
         check(code(r).equals("paused") && r.message.contains("Pause") && r.message.contains("Continue"), "the AI reads why and what lifts it");
         check(!s.pause(), "Pause twice changes nothing");
         check(s.resume(), "Continue");
         check(!s.resume(), "Continue while active changes nothing");
-        check(code(s.step(run("run_e"), 2_000)).equals("run"), "the job goes on");
+        check(code(s.step(run("run_e"))).equals("run"), "the job goes on");
     }
 
     private static void endStopsTheJobForGood() {
         UseState s = new UseState();
-        s.step(run("run_f"), 0);
+        s.step(run("run_f"));
         check(s.end(), "✕");
         check(!s.acting(), "the running step stops");
         check(code(s.midStep()).equals("ended"), "a cut step says ended");
-        for (int i = 1; i <= 5; i++) check(code(s.step(run("run_f"), i * 1_000)).equals("ended"), "every further step of that job is refused (" + i + ")");
-        check(code(s.step(run("run_f"), UseState.SESSION_MS * 10)).equals("ended"), "also much later: ✕ is for good for that job");
+        for (int i = 1; i <= 5; i++) check(code(s.step(run("run_f"))).equals("ended"), "every further step of that job is refused (" + i + ")");
+        check(code(s.step(run("run_f"))).equals("ended"), "also much later: ✕ is for good for that job");
         check(!s.resume(), "Continue does not undo ✕");
-        check(code(s.step(run("run_g"), UseState.SESSION_MS * 10 + 1)).equals("run"), "a new job may use the phone");
+        check(code(s.step(run("run_g"))).equals("run"), "a new job may use the phone");
         UseState p = new UseState();
-        p.step(run("run_h"), 0);
+        p.step(run("run_h"));
         p.pause();
         check(p.end(), "✕ while paused");
-        check(code(p.step(run("run_h"), 1_000)).equals("ended"), "ended, not paused");
+        check(code(p.step(run("run_h"))).equals("ended"), "ended, not paused");
     }
 
-    private static void endWithoutJobIds() {
+    /** Einfach-Runde 2 point 30: every PC from 0.3.6 on names its run, phones assume 0.3.21 – no session guess for steps without
+     *  one: a step without a job is one job of its own, ended until the person's ✓, however long it waits. */
+    private static void stepWithoutJob() {
         UseState s = new UseState();
-        s.step(run(null), 0);
+        s.step(run(null));
         s.end();
-        check(code(s.step(run(null), 60_000)).equals("ended"), "an older PC without job ids: refused within the session");
-        check(code(s.step(run(null), 60_000 + UseState.SESSION_MS)).equals("ended"), "each refused try keeps the session");
-        check(code(s.step(run(null), 60_000 + 2 * UseState.SESSION_MS + 1)).equals("run"), "after a quiet session a new job starts");
+        check(code(s.step(run(null))).equals("ended"), "a step without a job after ✕: refused");
+        check(code(s.step(run(""))).equals("ended"), "no job and an empty job are the same one");
+        check(code(s.step(run("run_x"))).equals("run"), "a named job may run");
+        s.agreed(run(null));
+        check(code(s.step(run(null))).equals("run"), "✓ opens it again");
     }
 
     // Konrad's repro 10.11.2026 21:16: A, ✕, B, then a late step of A was let through.
     private static void lateStepOfEndedJobAfterNewerJob() {
         UseState s = new UseState();
-        s.step(run("A"), 0);
+        s.step(run("A"));
         s.end();
-        check(code(s.step(run("A"), 1)).equals("ended"), "A right after ✕ is refused");
-        check(code(s.step(run("B"), 2)).equals("run"), "a new job B may run");
-        check(code(s.step(run("A"), 3)).equals("ended"), "a late step of A stays refused after B");
-        check(code(s.step(run("B"), 4)).equals("run"), "B goes on");
+        check(code(s.step(run("A"))).equals("ended"), "A right after ✕ is refused");
+        check(code(s.step(run("B"))).equals("run"), "a new job B may run");
+        check(code(s.step(run("A"))).equals("ended"), "a late step of A stays refused after B");
+        check(code(s.step(run("B"))).equals("run"), "B goes on");
         check(s.mode() == UseState.Mode.ACTIVE, "A's refusal does not touch B's state");
         s.end();
-        check(code(s.step(run("B"), 5)).equals("ended") && code(s.step(run("A"), 6)).equals("ended"), "both ended jobs stay refused");
-        check(code(s.step(run("C"), 7)).equals("run"), "a third job may run");
+        check(code(s.step(run("B"))).equals("ended") && code(s.step(run("A"))).equals("ended"), "both ended jobs stay refused");
+        check(code(s.step(run("C"))).equals("run"), "a third job may run");
         UseState many = new UseState();
-        many.step(run("first"), 0); many.end();
-        for (int i = 0; i < UseState.ENDED_KEPT - 1; i++) { many.step(run("job" + i), i + 1); many.end(); }
-        check(code(many.step(run("first"), 1_000)).equals("ended"), "the oldest of ENDED_KEPT ended jobs is still refused");
+        many.step(run("first")); many.end();
+        for (int i = 0; i < UseState.ENDED_KEPT - 1; i++) { many.step(run("job" + i)); many.end(); }
+        check(code(many.step(run("first"))).equals("ended"), "the oldest of ENDED_KEPT ended jobs is still refused");
     }
 
 }

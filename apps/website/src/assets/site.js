@@ -131,7 +131,7 @@
     if (dl) setTimeout(() => dl.click(), 300);
   }
 
-  /* ── /pair/: show the Remote ID the PC's QR code carries (#<id>) ── */
+  /* ── /pair/: show the code a device's QR code carries (#<code>: a Company ID or My ID) ── */
   const pairId = $('[data-pair-id]');
   if (pairId) {
     const id = decodeURIComponent(location.hash.slice(1)).replace(/[^0-9A-Za-z -]/g, '').trim().slice(0, 32);

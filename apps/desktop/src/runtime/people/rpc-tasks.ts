@@ -1,15 +1,15 @@
 // What a person's device may call, part 3: tasks. A person's For you holds their own to-dos (assigneeKind 'human',
-// assigneeId = them); they read the tasks of their chats and those they own, made or gave; they create and give work
+// assigneeId = them); they read the tasks they own, made or gave and those whose room they are in (rebuild tasks P3); they create and give work
 // with the one give path (tasks/give.ts) – to themselves ("me"), a colleague, the owner, "team" or an agent of their
 // spaces (scope assignAgents) – where people/task-rules.ts lets them; they change, give on or drop only work that is
 // theirs (they own it, made it or gave it) and finish what they own – recorded as theirs ('reported_by_human', by their
 // id), never as the owner's answer or approval; a form asking for a password or key is never theirs to answer (secrets
 // go into the owner's vault). Ids are seen from the person's perspective.
-// tasks.quickCreate (the Tasks page's line, the to-do button): one quick task with the person's own uploads as files –
-// their own to-do at once, sorted by their assistant (in a quest they read, at a time and length; "Only me": they do it,
-// it is never handed to an agent) or, with Send to…, for an agent, a branch or a
-// team they may give to (people/task-rules.ts decides). A quest is made with tasks.create (kind), a to-do moved into one
-// or timed with tasks.update (parentId, at, minutes).
+// tasks.addLine (Einfach-Runde 29.11.2026: the one task door – the Tasks page's line, the to-do button; runtime/tasks/line.ts):
+// per line of a raw text one quick task with the person's own uploads as files – their own to-do at once, sorted by their
+// assistant (in a quest they read, at a slot's time; "Only me": they do it, it is never handed to an agent) or, with Send
+// to…, for an agent, a branch or a team they may give to (people/task-rules.ts decides). A quest is made with tasks.create
+// (kind), a to-do moved into one or timed with tasks.update (parentId, at, minutes).
 // F13: a CEO reads the company's work (people/access.ts readsTask) and changes, gives on and drops it like the owner;
 // they finish as done what is not another human's to-do (people answer their own).
 // Owns: these person variants. Never: the owner's handlers, or a change to work that is not theirs.
@@ -17,16 +17,15 @@
 import { WorkforceError } from '../../shared/errors.ts';
 import type { Person } from '../../shared/model/people.ts';
 import { TASK_KINDS, type TaskFilter, type TaskStatus, type TaskView } from '../../shared/model/tasks.ts';
-import { prepareTaskLine } from '../../shared/text/task-line.ts';
-import { dayZone } from '../day/clock.ts';
 import type { TaskPatch } from '../tasks/service.ts';
 import { formsOf } from '../secrets/capture.ts';
 import { MAX_DECLINE_REASON, declineAnswer } from '../tasks/decline.ts';
 import { bad, capJson, id, input, notFound, onlyKeys, optBool, optId, oneOf, optNum, optObj, optOneOf, optStrings, optText, text, type Obj } from '../rpc/params.ts';
 import type { HandlerContext, HandlerTable } from '../rpc/table.ts';
-import { quickCreate } from '../tasks/quick.ts';
+import { addLine } from '../tasks/line.ts';
 import { attachmentsOf } from '../rpc/handlers/chats.ts';
-import { chatAccess, membership, readsTask, uploadedBy } from './access.ts';
+import { LINE_KEYS, lineOf } from '../rpc/handlers/task-center.ts';
+import { chatAccess, readsTask, uploadedBy } from './access.ts';
 import { realId, viewTaskFor } from './perspective.ts';
 import { caller } from './rpc-base.ts';
 import { mayChange } from './task-rules.ts';
@@ -88,8 +87,7 @@ export function registerPersonTasks(table: HandlerTable): void {
     const conversationId = optId(o, 'conversationId');
     const chat = conversationId ? ctx.services.chats.get(conversationId) : undefined;
     const reads = chat ? chatAccess(ctx.services.db, person.id, chat) : undefined;
-    if (conversationId && !reads) notFound('Chat', { conversationId });
-    if (chat && reads && !reads.member) ctx.services.chats.setMembers(chat.id, { add: [person.id] }, person.id); // F13: a CEO giving work in a company chat joins it, as when writing there
+    if (conversationId && !reads) notFound('Chat', { conversationId }); // the chat it is started from – its origin; the task never enters it
     const parentId = optId(o, 'parentId');
     if (parentId) readable(ctx, person, parentId);
     const priority = optNum(o, 'priority', { min: 0, max: 2 });
@@ -102,34 +100,21 @@ export function registerPersonTasks(table: HandlerTable): void {
     }, toOf(person, o));
     return viewTaskFor(ctx.services, person.id, view);
   });
-  table.addPerson('tasks.prepareLine', (params, ctx) => {
-    caller(ctx);
-    const o = input(params);
-    onlyKeys(o, ['text']);
-    const line = optText(o, 'text', { max: 8000, multiline: true, allowEmpty: true }) ?? '';
-    return prepareTaskLine(line, ctx.services.clock.now(), dayZone(ctx.services));
-  });
-  table.addPerson('tasks.quickCreate', async (params, ctx) => {
+  table.addPerson('tasks.addLine', async (params, ctx) => { // Einfach-Runde 29.11.2026: one task door (tasks/quick.ts quickCreate per line)
     const person = caller(ctx);
     const o = input(params);
-    onlyKeys(o, ['text', 'attachments', 'target', 'priority', 'at', 'minutes', 'quest', 'private', 'clientId']);
+    onlyKeys(o, LINE_KEYS);
     const raw = optObj(o, 'target');
     if (raw) onlyKeys(raw, ['kind', 'id'], 'target');
     const kind = raw ? oneOf(raw, 'kind', ['me', 'agent', 'branch', 'team'] as const) : undefined; // a colleague: through tasks.create
     const target = kind ? { kind, id: kind === 'me' ? person.id : text(raw!, 'id', { max: 120 }) } : undefined;
     const attachments = attachmentsOf(ctx.services, o.attachments);
     if (attachments.some((file) => !uploadedBy(ctx.services.db, person.id, file.fileId))) bad('attachments', 'files you uploaded');
-    const priority = optNum(o, 'priority', { min: 0, max: 2 });
-    const minutes = optNum(o, 'minutes', { min: 1, max: MAX_MINUTES });
     const onlyMe = optBool(o, 'private');
     const quest = optId(o, 'quest');
     if (quest) readable(ctx, person, quest);
-    const { task } = await quickCreate(ctx.services, {
-      text: optText(o, 'text', { max: 8000, multiline: true, allowEmpty: true }) ?? '', attachments, ...(target ? { target } : {}),
-      priority: priority === undefined ? undefined : ([0, 1, 2] as const)[priority], at: optNum(o, 'at', { min: 0 }), clientId: optText(o, 'clientId', { max: 100 }),
-      ...(minutes !== undefined ? { minutes } : {}), ...(quest ? { quest } : {}), ...(onlyMe !== undefined ? { private: onlyMe } : {}),
-    }, person.id);
-    return { task: viewTaskFor(ctx.services, person.id, task) };
+    return addLine(ctx.services, { ...lineOf(o), attachments, ...(target ? { target } : {}), ...(quest ? { quest } : {}), ...(onlyMe !== undefined ? { private: onlyMe } : {}) }, person.id,
+      (task) => viewTaskFor(ctx.services, person.id, task));
   });
   table.addPerson('tasks.update', (params, ctx) => {
     const person = caller(ctx);
@@ -163,8 +148,8 @@ export function registerPersonTasks(table: HandlerTable): void {
     onlyKeys(o, ['id', 'to', 'note']);
     const task = readable(ctx, person, id(o));
     const to = toOf(person, o);
-    // their own work, or an older PC's work without an owner in a chat they are in (they take it)
-    const legacy = to === person.id && task.assigneeKind === 'team' && !!task.conversationId && membership(ctx.services.db, person.id, task.conversationId) !== undefined;
+    // their own work, or an older PC's work without an owner that they read (they take it)
+    const legacy = to === person.id && task.assigneeKind === 'team';
     if (!legacy) changeable(task, person);
     return viewTaskFor(ctx.services, person.id, await ctx.services.tasks.give(task.id, to, person.id, { note: optText(o, 'note', { max: 4000, multiline: true }) }));
   });

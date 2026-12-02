@@ -10,7 +10,7 @@ import type { Logger } from '../../../src/runtime/contracts.ts';
 import { DeviceIdentity } from '../../../src/runtime/devices/identity.ts';
 import { b64url } from '../../../src/runtime/devices/keys.ts';
 import { DevicesRepo, type DeviceRecord } from '../../../src/runtime/devices/repo.ts';
-import { boxText, newBox } from '../../../src/runtime/devices/rendezvous/seal.ts';
+import { boxText, newBox } from '../../../src/shared/link/index.ts';
 import { Meeting } from '../../../src/runtime/devices/rendezvous/service.ts';
 import { systemClock } from '../../../src/runtime/system/clock.ts';
 import { fakeHost, memoryDb, recordingBus } from '../devices/fakes.ts';
@@ -51,11 +51,16 @@ test("a phone's own server link going and coming back is one line each, with its
   const ws = sockets[0];
   assert.ok(ws, 'the PC dials the meeting server');
   ws.frame({ t: 'challenge', v: 1, n: 'n' });
-  const entry = (who: DeviceIdentity) => { const box = newBox().pub; return { fp: who.fingerprint, box, boxSig: b64url(who.sign(Buffer.from(boxText(box), 'utf8'))) }; };
-  ws.frame({ t: 'ready', fp: me.fingerprint, online: [entry(handset), entry(other)] });
+  // the server's frames are handled in order through one queue (the link core's box is asynchronous WebCrypto)
+  const handled = () => new Promise((resolve) => setTimeout(resolve, 50));
+  await handled();
+  const entry = async (who: DeviceIdentity) => { const box = (await newBox()).pub; return { fp: who.fingerprint, box, boxSig: b64url(who.sign(Buffer.from(boxText(box), 'utf8'))) }; };
+  ws.frame({ t: 'ready', fp: me.fingerprint, online: [await entry(handset), await entry(other)] });
+  await handled();
   ws.frame({ t: 'presence', fp: handset.fingerprint, online: false }); // the phone's link ended at the server
-  ws.frame({ t: 'presence', online: true, ...entry(handset) }); // and its next one registered
+  ws.frame({ t: 'presence', online: true, ...(await entry(handset)) }); // and its next one registered
   ws.frame({ t: 'presence', fp: other.fingerprint, online: false });
+  await handled();
   const seen = lines.filter((line) => line.message === 'phone at the meeting server').map((line) => line.data);
   assert.deepEqual(seen, [
     { deviceId: 'dev_phone0000001', online: true },

@@ -8,7 +8,8 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { ManualClock } from '../fakes.ts';
-import { STALL_IDLE_MS, STALL_MESSAGE, STALL_TOOL_MS, StallWatch, stallError, type StallTimers } from '../../../src/runtime/agents/stall-watch.ts';
+import { STALL_IDLE_MS, STALL_MESSAGE, STALL_TOOL_MS, StallWatch, stallError } from '../../../src/runtime/agents/stall-watch.ts';
+import type { Timers } from '../../../src/shared/flow/timers.ts';
 import { canFailover, runAttempt } from '../../../src/runtime/agents/turn-attempt.ts';
 import { accountFailure, recordAccountFailure } from '../../../src/runtime/accounts/failure.ts';
 import { account } from '../models/harness.ts';
@@ -23,7 +24,7 @@ const MINUTE = 60_000;
 function rig(options: { parent?: AbortController } = {}) {
   const clock = new ManualClock(0);
   let pending: { fn: () => void; at: number } | undefined;
-  const timers: StallTimers = { set: (fn, ms) => { pending = { fn, at: clock.now() + ms }; return pending; }, clear: () => { pending = undefined; } };
+  const timers: Timers = { set: (fn, ms) => { pending = { fn, at: clock.now() + ms }; return pending; }, clear: () => { pending = undefined; } };
   const parent = options.parent ?? new AbortController();
   const watch = new StallWatch({ now: () => clock.now(), parent: parent.signal, timers });
   const run = (ms: number) => {
@@ -98,7 +99,7 @@ test('runAttempt: a silent engine is cut after 10 minutes, ends unavailable and 
     mock.timers.tick(STALL_IDLE_MS);
     const result = await attempt;
     assert.equal(result.result.stop, 'error');
-    assert.deepEqual(result.result.error, { code: 'unavailable', message: STALL_MESSAGE, details: { stalled: true } });
+    assert.deepEqual(result.result.error, { code: 'unavailable', message: STALL_MESSAGE, details: { stalled: true, quietMs: STALL_IDLE_MS } });
     assert.equal(accountFailure(result.result), 'overload', 'a short cooling for the account, not a sign-in');
     assert.equal(canFailover(result, new AbortController().signal), true, 'no tool ran: another account may take it');
     assert.ok(h.items.some((item) => item.kind === 'note' && (item.data as { stalled?: unknown }).stalled), 'the run journal names the cut');

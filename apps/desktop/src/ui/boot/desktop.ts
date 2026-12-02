@@ -14,11 +14,10 @@ import { chatTitle } from '../lib/chat-naming.ts';
 import { dictationLive } from '../lib/dictation.ts';
 import { bridge, platform } from '../lib/platform.ts';
 import { rpc } from '../lib/rpc.ts';
-import { callRequest, chatRoute, navigate, route } from '../lib/router.ts';
+import { callRequest, navigate, route } from '../lib/router.ts';
 import { feedbackOpen, focusMessage, newChatOpen, paletteOpen, voiceSession, voiceSessions } from '../lib/shell-state.ts';
 import { activeConversationId, conversationMap, tasks, todos, updateState } from '../lib/store.ts';
 import { draftFor, flushAllDrafts, hasRestartDraft } from '../chat/composer/draft.ts';
-import { pendingSends } from '../chat/pending-sends.ts';
 import { attachingIn } from '../chat/composer/record-take.ts';
 import { heldTakes } from '../blocks/ui/media-devices.ts';
 import { cancelDictation, dictateIntoDraft, dictating, dictationStarting, stopVoice, transcribing } from '../chat/composer/voice.ts';
@@ -44,7 +43,7 @@ function watchDialogs(): void {
  * its own thread, its tool and its line in the chat); a chat with a task's message there (the floating bar's request).
  */
 export async function openTarget(request: NavigateRequest): Promise<void> {
-  if (request.taskId && !request.conversationId) { navigate(chatRoute(request.taskId)); return; }
+  if (request.taskId && !request.conversationId) { navigate({ view: 'tasks', task: request.taskId }); return; }
   let conversationId = request.conversationId;
   let messageId: string | undefined;
   if (request.taskId) {
@@ -134,7 +133,8 @@ export function startDesktopBridge(): void {
         overlayOpen: !!document.querySelector('dialog[open]') || paletteOpen.peek() || !!newChatOpen.peek() || !!feedbackOpen.peek(),
         composerDirty: hasRestartDraft(),
         listening: voice.live.peek() || !!dictationStarting.peek(),
-        unfinishedWork: heldTakes.peek().size > 0 || attachingIn.peek().size > 0 || pendingSends.peek().length > 0 || transcribing.peek().size > 0,
+        // a line on its way is no unfinished work: the chat outbox keeps it on the device across the update (pending-sends.ts)
+        unfinishedWork: heldTakes.peek().size > 0 || attachingIn.peek().size > 0 || transcribing.peek().size > 0,
       });
       sendNative({ t: 'update.idle', id, ready });
     });

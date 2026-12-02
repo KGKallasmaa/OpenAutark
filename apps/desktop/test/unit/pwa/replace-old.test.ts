@@ -1,6 +1,7 @@
 // 2.12.2026 (S9: ten rows of one phone after reinstalls): a phone that pairs again can end its older rows – same name, same
 // person, not in use – only when Accept ticked "Replace the old …"; the rows are found again at Accept, a live or a foreign
-// row stays, and "not seen for 30 days" takes phones and browsers only (shared/model/device-stale.ts).
+// row stays, and "not seen for 30 days" takes phones and browsers only (shared/model/device-stale.ts). identity-sync P8: a phone
+// has no token – an ended row is a removed row of the devices list.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +11,8 @@ import { PwaService } from '../../../src/runtime/pwa/service.ts';
 import { oldTwins, PHONE_IN_USE_MS, unseenDevices } from '../../../src/shared/model/device-stale.ts';
 import type { Device } from '../../../src/shared/model/devices.ts';
 import { replaceable, replaceText, unseenText } from '../../../src/ui/settings/connect-text.ts';
+import { DevicesRepo } from '../../../src/runtime/devices/repo.ts';
+import { readDecide } from '../../../src/runtime/remote/shown.ts';
 import { ManualClock, memoryDb, recordingBus, silentLog } from '../devices/fakes.ts';
 
 const DAY = 24 * 60 * 60_000;
@@ -19,19 +22,22 @@ function setup() {
   const push = new PushService({ db: memoryDb(), clock: new ManualClock(), log: silentLog, vapid: async () => { throw new Error('not in these tests'); } });
   const { bus } = recordingBus();
   const clock = new ManualClock();
+  const db = memoryDb();
   const pwa = new PwaService({
-    db: memoryDb(), clock, bus, log: silentLog, push, port: () => 47811, qr: async () => 'data:image/png;base64,',
+    db, clock, bus, log: silentLog, push, port: () => 47811, qr: async () => 'data:image/png;base64,',
     settings: { get: () => settings, update: () => settings } as unknown as SettingsService, interfaces: () => ({}),
     serveStatus: async () => undefined as unknown as string,
   });
-  return { pwa, clock };
+  const repo = new DevicesRepo(db);
+  const ended = (id: string) => Boolean(repo.get(id)?.revokedAt);
+  return { pwa, clock, repo, ended };
 }
 
 const key = (byte: number) => Buffer.alloc(32, byte).toString('base64url');
 const SM = 'samsung SM-G960U';
 
 test('Accept with "Replace the old …" ends the older rows of the same name, and only those', async () => {
-  const { pwa, clock } = setup();
+  const { pwa, clock, ended } = setup();
   const first = pwa.pairPhone({ id: 'dev_old000000001', name: SM, publicKey: key(1) });
   const second = pwa.pairPhone({ id: 'dev_old000000002', name: SM, publicKey: key(2) });
   const other = pwa.pairPhone({ id: 'dev_pixel0000001', name: 'Pixel 8', publicKey: key(3) });
@@ -39,22 +45,24 @@ test('Accept with "Replace the old …" ends the older rows of the same name, an
   assert.deepEqual(pwa.twinsOf(SM).map((row) => row.id).sort(), ['dev_old000000001', 'dev_old000000002'], 'the offer lists both old rows');
   const fresh = pwa.pairPhone({ id: 'dev_new000000001', name: SM, publicKey: key(4), replace: true });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(pwa.authenticate(first.token), undefined, 'the old token ends (revoked, not just hidden)');
-  assert.equal(pwa.authenticate(second.token), undefined);
-  assert.equal(pwa.authenticate(other.token)?.kind, 'device', 'another phone model stays');
-  assert.equal(pwa.authenticate(fresh.token)?.kind, 'device');
+  assert.equal(ended(first.deviceId), true, 'the old row ends (removed, not just hidden)');
+  assert.equal(ended(second.deviceId), true);
+  assert.equal(ended(other.deviceId), false, 'another phone model stays');
+  assert.equal(ended(fresh.deviceId), false);
 });
 
 test('without the tick nothing ends, and a row in use or of another person stays even with it', async () => {
-  const { pwa, clock } = setup();
+  const { pwa, clock, repo, ended } = setup();
   const old = pwa.pairPhone({ id: 'dev_old000000001', name: SM, publicKey: key(1) });
   clock.advance(PHONE_IN_USE_MS + 1000);
   pwa.pairPhone({ id: 'dev_new000000001', name: SM, publicKey: key(2) });
-  assert.equal(pwa.authenticate(old.token)?.kind, 'device', 'no tick: both rows stay');
-  // authenticate just used the old row: it is in use now, so "Replace" leaves it alone
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ended(old.deviceId), false, 'no tick: both rows stay');
+  // the old phone was just in touch: it is in use now, so "Replace" leaves it alone
+  repo.upsert({ ...repo.get(old.deviceId)!, lastSeenAt: clock.now() });
   pwa.pairPhone({ id: 'dev_new000000002', name: SM, publicKey: key(3), replace: true });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(pwa.authenticate(old.token)?.kind, 'device', 'a row used in the last minutes is not replaced');
+  assert.equal(ended(old.deviceId), false, 'a row used in the last minutes is not replaced');
   assert.deepEqual(pwa.twinsOf('nobody'), []);
 });
 
@@ -89,4 +97,11 @@ test('the Accept row shows the older rows of the picked person, and the confirma
   assert.equal(text.title, 'Remove 8 devices not seen for 30 days?');
   assert.match(text.body, /Phone 0 \(last used t1\), .*Phone 5 \(last used t6\) and 2 more\./);
   assert.equal(unseenText([{ name: 'Browser' }], time).title, 'Remove 1 device not seen for 30 days?');
+});
+
+test('the one pairing flow carries the tick: remote.decide takes replace, never on by default', () => {
+  const id = 'rr_0123456789abcdef';
+  assert.equal(readDecide({ id, accept: true, replace: true }, true).replace, true);
+  assert.equal(readDecide({ id, accept: true }, true).replace, undefined);
+  assert.equal(readDecide({ id, accept: true, replace: false }, true).replace, undefined);
 });

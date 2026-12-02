@@ -1,5 +1,5 @@
-// The Tasks page's calendar at 360 px in a paired PWA (Mika's S9 review of 0.3.21, 27.11.2026): the day head keeps its date,
-// "AI lane on", "Logbook before now" and – on another day – the "Today" button inside the screen (it wraps into a second line);
+// The Tasks page's calendar at 360 px in the phone-width PWA (Mika's S9 review of 0.3.21, 27.11.2026): the day head keeps its date,
+// "Logbook before now" and – on another day – the "Today" button inside the screen (it wraps into a second line);
 // two agents' notes at the same time on the AI lane stand one below the other and stay readable; and a quest with a very
 // long name is a chip that ends in an ellipsis inside the screen, its whole name in the tooltip and the accessible name.
 // Uses an installed Chrome or Edge through playwright-core (never downloads one); skipped without.
@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
-import { startRuntime } from './lib/runtime-client.mjs';
+import { ownPageUrl, startRuntime } from './lib/runtime-client.mjs';
 import { detectChannel } from '../../src/runtime/browser/channel.ts';
 
 function installedChannel() {
@@ -31,8 +31,6 @@ test('the calendar head, the AI lane and a long quest chip hold at 360 px', { ti
   const runtime = await startRuntime();
   t.after(() => runtime.stop());
   const rpc = runtime.client;
-  await rpc.call('pwa.enable', { enabled: true, bind: 'lan' });
-  const link = await rpc.call('pwa.link', { name: 'Narrow calendar fixture' });
   const manager = (await rpc.call('agents.list')).find((agent) => agent.template === 'manager');
   const mika = await rpc.call('agents.create', { name: 'Mika', managerId: manager.id });
   const lena = await rpc.call('agents.create', { name: 'Lena', managerId: manager.id });
@@ -50,7 +48,7 @@ test('the calendar head, the AI lane and a long quest chip hold at 360 px', { ti
   const browser = await chromium.launch({ channel, headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 360, height: 740 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark' });
-  await page.goto(`http://localhost:${new URL(link.url).port}/${new URL(link.url).hash}`);
+  await page.goto(ownPageUrl(runtime)); // identity-sync P5/P8: the profile's own token on loopback (ownPageUrl)
   await page.locator('.mobile-shell').waitFor();
   await page.evaluate(() => { location.hash = '#/tasks'; });
   const view = page.locator('.mobile-shell .tasks-page');
@@ -64,15 +62,13 @@ test('the calendar head, the AI lane and a long quest chip hold at 360 px', { ti
   assert.ok(cut, 'a name this long ends in an ellipsis');
   if (shots) await page.screenshot({ path: path.join(shots, 'tasks-quest-chip-360.png') });
 
-  // the calendar of today with the AI lane (the "At work" bar of the list turns it on)
-  await view.getByRole('button', { name: /At work/ }).click();
+  // the calendar of today with the AI lane (rebuild tasks P5: always on – the others' work stands open on the list)
   await view.getByRole('tab', { name: 'Calendar' }).click();
   const head = view.locator('.cal-head');
   await head.waitFor();
   await view.locator('.cal-ai').first().waitFor();
   // the S9 sets its type wider than this headless Chrome: a 15 % larger text size is what Mika's screenshot shows
   await page.evaluate(() => document.documentElement.style.setProperty('--ui-text', '1.15'));
-  assert.match(await head.innerText(), /AI lane on/);
   assert.match(await head.innerText(), /Logbook before now/);
   assert.deepEqual(await inside(page, '.mobile-shell .cal-head, .mobile-shell .cal-head > *'), { scroll: 0, out: [] });
   const marks = await view.locator('.cal-ai').evaluateAll((els) => els.map((el) => { const box = el.getBoundingClientRect(); return { text: el.textContent.trim(), top: box.top, bottom: box.bottom, left: box.left, right: box.right, clipped: el.scrollWidth > el.clientWidth + 1 }; }));
@@ -133,8 +129,7 @@ test('the calendar head, the AI lane and a long quest chip hold at 360 px', { ti
   // the desktop, for comparison: the head stays one line, the lane its place
   if (shots) {
     const wide = await browser.newPage({ viewport: { width: 1100, height: 740 }, deviceScaleFactor: 1, colorScheme: 'dark' });
-    const second = await rpc.call('pwa.link', { name: 'Narrow calendar fixture, desktop' }); // a pairing link serves one device
-    await wide.goto(`http://localhost:${new URL(second.url).port}/${new URL(second.url).hash}`);
+    await wide.goto(ownPageUrl(runtime));
     await wide.locator('.tasks-page').waitFor();
     await wide.evaluate(() => { location.hash = '#/tasks'; });
     await wide.locator('.cal-head').waitFor();

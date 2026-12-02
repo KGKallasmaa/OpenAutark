@@ -6,7 +6,7 @@
 package com.teydralab.autark.android;
 
 import com.teydralab.autark.android.relay.PhoneConnection;
-import com.teydralab.autark.android.relay.StreamProxy;
+import com.teydralab.autark.android.relay.Entrance;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -18,7 +18,7 @@ public final class ForgetJournalTest {
     private static int checks;
 
     public static void main(String[] args) {
-        String a = StreamProxy.originOf(47920), b = StreamProxy.originOf(47921);
+        String a = Entrance.originOf(47920), b = Entrance.originOf(47921);
         check(a.equals("http://127.0.0.1:47920"), "a company's origin is its entrance on 127.0.0.1:<port>");
 
         // A Forget that ends normally, confirmed and proven: nothing is left.
@@ -85,8 +85,8 @@ public final class ForgetJournalTest {
         Companies companies = new Companies(store(rows), store(new HashMap<>()));
         List<PhoneConnection.Pc> pcs1 = Collections.singletonList(new PhoneConnection.Pc(hex('1'), "pk1", "PC one", "d1"));
         List<PhoneConnection.Pc> pcs2 = Collections.singletonList(new PhoneConnection.Pc(hex('2'), "pk2", "PC two", "d2"));
-        String first = companies.add(new PhoneConnection.Paired("wss://relay", "seed1", "dev1", "tok1", pcs1));
-        String second = companies.add(new PhoneConnection.Paired("wss://relay", "seed2", "dev2", "tok2", pcs2));
+        String first = companies.add(new PhoneConnection.Paired("wss://relay", "seed1", "dev1", pcs1));
+        String second = companies.add(new PhoneConnection.Paired("wss://relay", "seed2", "dev2", pcs2));
         check(companies.portOf(first) == Companies.FIRST_PORT && companies.portOf(second) == Companies.FIRST_PORT + 1, "each company's own port");
         check(companies.portOf("nope") == -1, "no port for a company not paired");
         check(companies.ports().equals(Arrays.asList(Companies.FIRST_PORT, Companies.FIRST_PORT + 1)), "the ports of every paired company");
@@ -97,8 +97,8 @@ public final class ForgetJournalTest {
         // the disk later – lost when the process ends first), putNow = commit (on the disk, or false).
         Prefs disk = new Prefs();
         Companies paired = new Companies(disk, store(new HashMap<>()));
-        String keep = paired.add(new PhoneConnection.Paired("wss://relay", "seed1", "dev1", "tok1", pcs1));
-        String drop = paired.add(new PhoneConnection.Paired("wss://relay", "seed2", "dev2", "tok2", pcs2));
+        String keep = paired.add(new PhoneConnection.Paired("wss://relay", "seed1", "dev1", pcs1));
+        String drop = paired.add(new PhoneConnection.Paired("wss://relay", "seed2", "dev2", pcs2));
         disk.flush();
         paired.remove(drop);
         disk.die();

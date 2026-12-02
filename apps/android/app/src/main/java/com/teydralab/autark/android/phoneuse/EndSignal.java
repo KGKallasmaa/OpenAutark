@@ -39,8 +39,8 @@ final class EndSignal {
      *  to the PC that sent the steps is gone – honest that nothing comes now, the person's Pause and ✕ stay. */
     static String lost(boolean german, String by) {
         String name = by == null || by.trim().isEmpty() ? null : by.trim();
-        if (german) return "Keine Verbindung zum PC – " + (name == null ? "die KI" : name) + " kann gerade nichts tun";
-        return "No connection to your PC – " + (name == null ? "the AI" : name) + " can't do anything right now";
+        if (german) return "Keine Verbindung zu Autark – " + (name == null ? "die KI" : name) + " kann gerade nichts tun";
+        return "No connection to Autark – " + (name == null ? "the AI" : name) + " can't do anything right now";
     }
 
     /** "✓ Mika ist fertig mit dem Handy" / "✓ Mika is done with your phone"; without a name the AI. */

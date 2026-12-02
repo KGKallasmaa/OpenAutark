@@ -8,7 +8,7 @@
 // tasks/answer-files.ts, tasks/answer-receipt.ts; the person's decline {declined, reason} drops the to-do instead –
 // tasks/decline.ts, never a mini-app's own data),
 // widget switching ("Show as…"; mini-apps keep theirs; a typed line is tasks/quick.ts), "Later" (F03: the
-// to-do's `at` moves – it rings then; no receipt, nobody woken; a snooze answer of older widgets is routed here) and repeating timers
+// to-do's `at` moves – it rings then; no receipt, nobody woken) and repeating timers
 // (Done posts a receipt and the to-do's `at` moves to its next time; the author hears only the first Done; "Stop repeating"
 // ends it); every widget goes through tasks/timers.ts (validated when an agent wrote it, a timer's time is the to-do's `at`). B-054: a to-do needs no chat – one typed into the
 // list is chat-free, and an answer to a chat-free to-do is stored on its row (no receipt; the author's wake has
@@ -42,7 +42,7 @@ import { releaseAppFiles } from './app-files.ts';
 import { evidenceFor, postAnswer } from './answer-receipt.ts';
 import { blockTodo } from './block-todo.ts';
 import { declineFrom, declineTodo } from './decline.ts';
-import { nextRepeat, prepareWidget, repeatOf, snoozeUntil } from './timers.ts';
+import { nextRepeat, prepareWidget, repeatOf, repeats } from './timers.ts';
 import { isAskBlock, titleForBlock, widgetOfType } from './widgets.ts';
 import { parseWhen } from '../tools/builtin/util.ts';
 import { askTarget } from '../people/ask-target.ts';
@@ -120,9 +120,10 @@ export class HumanTodos {
     return out;
   }
 
-  /** The message's open top-level task: a to-do from its blocks becomes a step of it. */
+  /** The open top task of the task the message is about (a part's line: its top task's, P4): a to-do from its blocks becomes a part of it. */
   private openParent(message: Message): string | undefined {
-    const parent = message.taskId ? this.t.repo.get(message.taskId) : undefined;
+    const about = message.taskId ? this.t.repo.get(message.taskId) : undefined;
+    const parent = about?.parentId ? this.t.repo.get(about.parentId) : about;
     return parent && !isFinished(parent.status) && !parent.parentId ? parent.id : undefined;
   }
 
@@ -135,12 +136,9 @@ export class HumanTodos {
     if (task?.status === 'done' && task.result?.answer !== undefined) return this.t.views([task])[0]; // double answer
     const approval = task ? approvalIdOf(s.db, task.id) : undefined; // a security request: its answer goes to the service, no chat line
     if (task && approval) return this.answerApproval(task, approval, approvalAnswer(input.answer, declineFrom(input, task) !== undefined));
-    // A snooze answer (older widgets) snoozes the to-do instead of finishing it.
-    const snooze = task?.widget?.type === 'timer' ? snoozeUntil(input.answer, s.clock.now()) : undefined;
-    if (task && snooze !== undefined) return this.snooze(task.id, snooze);
     const messageId = input.messageId ?? task?.messageId;
     const message = messageId ? s.chats.message(messageId) : undefined;
-    const conversationId = task?.conversationId ?? message?.conversationId; // B-054: none for a chat-free to-do
+    const conversationId = message?.conversationId ?? task?.conversationId; // the message's own chat (P6); B-054: none for a chat-free to-do
     if (!task && !message) throw new WorkforceError('not_found', 'Message not found.');
     const block = task?.widget;
     const blockKey = typeof block?.id === 'string' && block.id ? block.id
@@ -162,9 +160,10 @@ export class HumanTodos {
     let view: TaskView | undefined;
     let receiptKey = blockKey;
     let first = true;
-    const repeat = task ? repeatOf(task.widget) : undefined;
+    const repeat = task ? repeatOf(task.widget, task.at, dayZone(s)) : undefined;
     if (task && repeat) {
-      // A repeating timer is done for now: its `at` moves to its next time (each Done has its own receipt).
+      // A repeating timer is done for now: its `at` moves to its schedule's next time (each Done has its own receipt); a
+      // word an older row held is stored as its schedule now (one repeat form, P8).
       const count = (task.ledger.doneCount ?? 0) + 1;
       first = count === 1;
       receiptKey = `${blockKey}@${count}`;
@@ -173,14 +172,14 @@ export class HumanTodos {
       view = this.t.emit(this.t.mutate(task.id, draft => {
         draft.ledger = { ...draft.ledger, doneCount: count };
         draft.at = next;
-        if (draft.widget?.type === 'timer') draft.widget = { ...draft.widget, at: new Date(next).toISOString() };
+        if (draft.widget?.type === 'timer') draft.widget = { ...draft.widget, at: new Date(next).toISOString(), repeat };
       }));
     } else if (task) {
       view = this.t.finish(task.id, { status: 'done', summary, evidence: evidenceFor(summary, files, input.answer), answer: input.answer }, input.by);
     }
     // The person's line (with the answer's files; only in a chat) and, for the first answer, the author's wake.
     const question = asked ? titleForBlock(asked) : task?.title; // review fix: which ask this line answers
-    postAnswer(s, { conversationId, text, summary, question, by: input.by, message, task, blockKey, receiptKey, clientId: input.clientId, files, wake: first });
+    postAnswer({ ...s, tasks: this.t }, { conversationId, text, summary, question, by: input.by, message, task, blockKey, receiptKey, clientId: input.clientId, files, wake: first });
     releaseAppFiles(s, block, files.map((file) => file.attachment.fileId)); // the takes it did not hand back go
     return view;
   }
@@ -222,14 +221,15 @@ export class HumanTodos {
   /** "Stop repeating": the repeating timer ends and the to-do is done. */
   stopRepeating(id: string, by: string): TaskView {
     const task = this.t.require(id);
-    if (task.assigneeKind !== 'human' || !repeatOf(task.widget)) throw new WorkforceError('bad_request', 'This to-do does not repeat.');
+    if (task.assigneeKind !== 'human' || !repeats(task.widget)) throw new WorkforceError('bad_request', 'This to-do does not repeat.');
     const { repeat: _ended, ...widget } = task.widget!;
     this.t.mutate(id, (draft) => { draft.widget = widget as UiBlock; });
     return this.t.finish(id, { status: 'done', summary: 'Stopped repeating', evidence: [{ kind: 'note', label: 'Stopped repeating' }] }, by);
   }
 
   /** "Show as" another widget (mini-apps keep theirs). With `repeat` (the menu's Repeat › Daily · Weekdays · Weekly, type
-   *  'timer') the to-do repeats at its own time – without one from the start of the next working day. */
+   *  'timer') the to-do repeats at its own time – without one from the start of the next working day; the preset is stored
+   *  as its schedule (prepareWidget, one repeat form – P8). */
   changeWidget(id: string, type: string, repeat?: TodoRepeat): TaskView {
     const task = this.t.require(id);
     if (task.assigneeKind !== 'human') throw new WorkforceError('bad_request', 'Only human to-dos have a widget.');

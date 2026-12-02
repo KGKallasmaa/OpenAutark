@@ -1,8 +1,9 @@
 // Live work between the CEO's own PCs (feedback F10, 16.11.2026: "Der arbeitet gerade, obwohl ich hier nichts vom
 // Arbeiten sehe"; owner 22.11.2026: "nur das, was eben neu ist … mit den IDs … kurzen Befehlen", a start notice that
 // gets through on a bad line, and no line that stays for minutes once no sign of work comes). Runs do not travel between
-// PCs (tables.ts); each PC tells its online 'ceo' links what it runs (chat/live.ts snapshot: each running run or split
-// part with its activity, step and chats) over the mesh method 'sync.live', in the short form of live-wire.ts:
+// PCs (tables.ts); each PC tells its online 'ceo' links its running runs – the one source of who is working
+// (chat/live.ts snapshot: each running run or split part with its step and chats) – over the mesh method 'sync.live', in
+// the short form of live-wire.ts:
 // - commands, each with this PC's counter `s` (+1 per change): start {s, a: the run}, change {s, i: its id, d: only the
 //   fields that changed}, end {s, e: its id} – the changes of GAP_MS gathered into one message, an end at once;
 // - a pulse {s, h: a short hash of the whole state} every LIVE_PULSE_MS while this PC has running work – in that round a
@@ -13,25 +14,22 @@
 // only when it is the next number (an older one is in what it holds already); a gap, or a pulse whose `s` or hash is not
 // what it holds, makes its answer ask for the whole state (`w`), which goes at once. It announces a PC's runs only when
 // they changed, and drops them LIVE_TTL_MS after the last message from that PC – a
-// timer per PC, armed while it shows that PC's runs – and when the link goes (device.upserted not online,
-// device.removed). A PC on an older version (0.3.16) sends and expects the whole state {runs} and never repeats it: its
-// state stays until its next one or its link goes, it hears this PC's state in the answer as before, and it gets the
-// whole state on every change until it answers in this form (`v`) – the one branch for it.
-// What changes the live bar of a chat is announced there (ChatLive.setRemote) and on the bus as this PC's own activity
-// again – windows and phones hear it with the other PCs' runs added (rpc/server.ts, chat/live.ts allActivity). F21:
+// timer per PC, armed while it shows that PC's runs – and when the link goes (device.upserted not online). Every linked PC
+// speaks this form (identity-sync P2, 30.11.2026: a PC from before links only for its update – the 0.3.16 branch went).
+// A PC's runs go to ChatLive.setRemote, which announces a change – windows and phones hear them beside this PC's own
+// (agent.activity, rpc/server.ts, chat/live.ts allActivity). F21:
 // 'sync.live.cancel' stops one run on the PC that runs it (runs.cancel forwards a run it does not have here –
 // cancelOn); 20.11.2026: with the bar's agent and chat, so a run that is over there by then stops the same agent's run
-// that chat shows there now (rpc/handlers/org.ts stopShown). A PC without either method is asked again after its next
-// link-up.
+// that chat shows there now (rpc/handlers/org.ts stopShown).
 // Owns: this exchange, its counter, pulse and expiry, and the forwarding of a Stop. Never: talks to a PC that is no
 // 'ceo' link, stores anything, or sends more than the live bar's own fields (no tool input or output, no message text).
 
 import { WorkforceError } from '../../../shared/errors.ts';
-import { GAP_MS, type ChatLive, type LiveShare } from '../../chat/live.ts';
+import { GAP_MS, type ChatLive } from '../../chat/live.ts';
 import type { RuntimeServices } from '../../contracts.ts';
 import type { StopHere } from '../../rpc/handlers/org.ts';
 import { isCeoPc, links } from './home.ts';
-import { diffOf, pack, patched, shareOf, stateHash, unpack, validPacked, type Packed } from './live-wire.ts';
+import { diffOf, pack, patched, runOf, shareFrom, stateHash, unpack, validPacked, type LiveShare, type Packed } from './live-wire.ts';
 
 export const LIVE_METHOD = 'sync.live';
 export const CANCEL_METHOD = 'sync.live.cancel';
@@ -46,12 +44,12 @@ const CALL_MS = 15_000;
 
 /** One command: start (`a`), change (`i` + `d`) or end (`e`), with the sender's counter. */
 type Command = { s: number; a?: Packed; i?: string; d?: Packed; e?: string };
-type Live = Pick<ChatLive, 'snapshot' | 'onChange' | 'setRemote' | 'remoteActivity' | 'of'>;
+type Live = Pick<ChatLive, 'snapshot' | 'onChange' | 'setRemote' | 'all' | 'of'>;
 /** The live bar's Stop: the agent of its line and the chat it shows in. */
 export interface ShownStop { agentId: string; chatId: string }
-type Services = Pick<RuntimeServices, 'db' | 'devices' | 'bus' | 'log' | 'dispatcher'>;
+type Services = Pick<RuntimeServices, 'db' | 'devices' | 'log'>;
 type Timer = ReturnType<typeof setTimeout>;
-/** What this PC holds of another PC: its runs as they came, the counter they are at (none from an older PC), the expiry. */
+/** What this PC holds of another PC: its runs as they came, the counter they are at (none: the whole state comes next), the expiry. */
 interface From { s?: number; runs: Map<string, Packed>; timer?: Timer }
 
 type Plain = Record<string, unknown>;
@@ -96,8 +94,6 @@ export class LiveSync {
   private readonly fresh = new Set<string>();
   /** PCs whose last message did not arrive: the next pulse round brings them the whole state. */
   private readonly missed = new Set<string>();
-  /** PCs without the method (an older version): asked again after their next link-up. */
-  private readonly older = new Set<string>();
   /** What this PC holds of the other PCs. */
   private readonly peers = new Map<string, From>();
 
@@ -126,7 +122,6 @@ export class LiveSync {
 
   /** A CEO PC came online: it gets this PC's whole live state at once (its form is learned again from its answer). */
   linkUp(peer: string): void {
-    this.older.delete(peer);
     this.fresh.delete(peer);
     this.missed.delete(peer);
     if (!this.off || !isCeoPc(this.s.db, peer)) return;
@@ -144,21 +139,17 @@ export class LiveSync {
   }
 
   /** 'sync.live' from a CEO PC: its whole state, commands or a pulse. The answer says this form (`v`) and asks for the whole state when what came does not follow on (`w`). */
-  receive(params: unknown, from: string): { v: 2; w?: 1 } | { ok: true; runs?: LiveShare[] } {
+  receive(params: unknown, from: string): { v: 2; w?: 1 } {
     if (!isCeoPc(this.s.db, from)) throw new WorkforceError('forbidden', 'Live work comes only from the CEO\'s own PCs.');
     const body = plain(params) ? params : {};
     const s = typeof body.s === 'number' ? body.s : undefined;
-    if (Array.isArray(body.runs)) {
+    if (Array.isArray(body.runs) && s !== undefined) {
       const runs = new Map<string, Packed>();
       for (const run of body.runs.slice(0, MAX_RUNS)) {
         const packed = plain(run) ? pack(run as unknown as LiveShare) : undefined; // as it came: trimmed only for the bar (shares)
         if (validPacked(packed)) runs.set(packed.i as string, packed);
       }
       this.take(from, runs, s);
-      if (s === undefined) { // an older PC: it gets the whole state, and hears this PC's state back as it expects
-        this.fresh.delete(from);
-        return this.off ? { ok: true, runs: this.shares(this.current()) } : { ok: true };
-      }
       this.speaks(from);
       return { v: 2 };
     }
@@ -191,7 +182,7 @@ export class LiveSync {
     this.pace();
   }
 
-  /** `from`'s runs as they are now (`s`: its counter; none from an older PC, whose runs never expire); announced only when they changed. */
+  /** `from`'s runs as they are now (`s`: its counter); announced only when they changed. */
   private take(from: string, runs: Map<string, Packed>, s: number | undefined): void {
     const before = this.peers.get(from);
     if (before?.timer) clearTimeout(before.timer);
@@ -205,14 +196,11 @@ export class LiveSync {
     if (stateHash(before?.runs ?? new Map()) !== stateHash(runs)) this.show(from, runs);
   }
 
-  /** The live bars here show `runs` for `from` (none: that PC's runs leave). */
+  /** Who is working here shows `runs` for `from` (none: that PC's runs leave); ChatLive announces it. */
   private show(from: string, runs: Map<string, Packed>): void {
     const held = this.peers.get(from);
     if (held) held.runs = runs;
-    this.live.setRemote(from, runs.size ? this.shares(runs) : undefined);
-    try { this.s.bus.emit('agent.activity', { active: this.s.dispatcher.activity() }); } catch (error) {
-      this.s.log.warn('live work not announced', { error: errorText(error) });
-    }
+    this.live.setRemote(from, runs.size ? this.shares(runs).map(runOf) : undefined);
   }
 
   private shares(runs: ReadonlyMap<string, Packed>): LiveShare[] {
@@ -240,7 +228,7 @@ export class LiveSync {
 
   /** F21: the PC whose live state names this run (never this PC's own). */
   deviceOf(runId: string): string | undefined {
-    return this.live.remoteActivity().find((entry) => entry.runId === runId)?.deviceId;
+    return this.live.all().find((entry) => entry.runId === runId)?.deviceId;
   }
 
   /** F21: the Stop of a run `peer` runs – true when that PC stopped it or had it over; false when it did not answer or did not know it. */
@@ -259,21 +247,21 @@ export class LiveSync {
   /** This PC's runs now, in the normal form, by id. */
   private current(): Map<string, Packed> {
     const runs = new Map<string, Packed>();
-    for (const share of this.live.snapshot().map(shareOf)) if (share) runs.set(share.activity.runId, pack(share));
+    for (const share of this.live.snapshot().map(shareFrom)) if (share) runs.set(share.activity.runId, pack(share));
     return runs;
   }
 
   /** This PC's work changed: the changes of GAP_MS go together, a run's end at once. */
   private changed(): void {
     if (!this.off) return;
-    const ended = [...this.held.keys()].some((id) => !this.live.snapshot().some((share) => share.activity.runId === id));
+    const ended = [...this.held.keys()].some((id) => !this.live.snapshot().some((run) => run.runId === id));
     if (this.timer && !ended) return;
     if (this.timer) clearTimeout(this.timer);
     const wait = ended ? 0 : Math.max(0, this.sentAt + this.gapMs - Date.now());
     this.timer = unref(setTimeout(() => { this.timer = undefined; this.flush(); }, wait));
   }
 
-  /** The commands from what was told to what runs now go to every online CEO PC (the whole state to one on an older form). */
+  /** The commands from what was told to what runs now go to every online CEO PC (the whole state to one that holds none yet). */
   private flush(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
@@ -294,7 +282,7 @@ export class LiveSync {
 
   /** The online CEO PCs that take live work. */
   private targets(): string[] {
-    return links(this.s.db).filter(({ record, link }) => link.kind === 'ceo' && !this.older.has(record.id) && this.s.devices.online(record.id)).map(({ record }) => record.id);
+    return links(this.s.db).filter(({ record, link }) => link.kind === 'ceo' && this.s.devices.online(record.id)).map(({ record }) => record.id);
   }
 
   /**
@@ -341,16 +329,11 @@ export class LiveSync {
       if (plain(answer) && answer.v === 2) {
         this.speaks(peer);
         if (answer.w) this.queue(peer, 'whole');
-      } else {
-        // an answer without `v` to a command or a pulse: that PC does not speak this form (a rollback behind a link swap) and
-        // blanked our line – it gets the whole state again, and commands only after it answers with `v`
-        if (!Array.isArray(message.runs)) { this.fresh.delete(peer); this.queue(peer, 'whole'); }
-        if (plain(answer) && Array.isArray(answer.runs)) this.receive({ runs: answer.runs }, peer); // a session build answers with its whole state (0.3.16 / 6b6414b answer {ok:true})
       }
     } catch (error) {
       const text = errorText(error);
-      if (/Unknown (peer|device) method/.test(text)) this.older.add(peer);
-      else { this.missed.add(peer); this.pace(); } // the next pulse round brings it the whole state
+      this.missed.add(peer);
+      this.pace(); // the next pulse round brings it the whole state
       this.s.log.info('live work not sent', { peer, error: text.slice(0, 200) });
     }
   }

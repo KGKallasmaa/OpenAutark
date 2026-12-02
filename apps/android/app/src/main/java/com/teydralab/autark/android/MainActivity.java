@@ -1,6 +1,7 @@
 // Owns: the native shell – the companies this phone is paired with (Companies; each its own local port and origin) and
-// the switch between them, pairing by the PC's Remote ID through the native screens (pair/PairScreens: scanner, photo
-// strip, code; the same screens for "Add a company", where Back returns), the one live link of the current company
+// the switch between them, pairing by a code (identity-sync P5: a Company ID or My ID) through the native screens
+// (pair/PairScreens: scanner, photo strip, "Enter a code"; the same screens for "Add a company", where Back returns) – a
+// re-enrolment's certificate and company stored like the PC list (CompanyLink.Events) –, the one live link of the current company
 // (CompanyLink; linked to every PC of the company, the page's data on one of them, B-084 M1), the WebView (PhoneWeb)
 // that shows the app's own interface on the company's origin (owner 27.11.2026) and its one page↔app channel (NativePort),
 // the system bar strips (SystemBars), places opened from notifications, shortcuts and a recreation (PhoneRoutes), shares
@@ -12,7 +13,7 @@
 // Above them all, the update line (UpdateBar, UpdateCheck) when a newer Autark is there. Before everything, the last
 // start's crash report when there is one (CrashReport; its Report hands the trace to the page through NativePort); a
 // failing optional part (bar colours, the foreground service, the notification question, the update line) never keeps
-// the app from showing its screen. A PC that refused the page's token (the page's 'refused') hands the page to the
+// the app from showing its screen. A PC that refused the page (the page's 'refused', 4401) hands the page to the
 // company's next PC (CompanyLink). The old company's link closes off the main thread. Feedback 16.11.2026 (F15): the
 // feedback video over the pairing screens from their "How feedback works" only (IntroTour; owner 26.11.2026: no start of its own), and on
 // the page volume up and volume down pressed together as the feedback cell's press (VolumePair → the page's
@@ -51,7 +52,7 @@ import com.teydralab.autark.android.pair.PairRun;
 import com.teydralab.autark.android.pair.PairScreens;
 import com.teydralab.autark.android.usage.UsageCount;
 import com.teydralab.autark.android.relay.PhoneConnection;
-import com.teydralab.autark.android.relay.StreamProxy;
+import com.teydralab.autark.android.relay.Entrance;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -67,6 +68,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         @Override public void status(String text, boolean connected) { on(shown -> shown.linkStatus(connected)); }
         @Override public void linked() { on(shown -> shown.port.resume()); }
         @Override public void pcs(String company, List<PhoneConnection.Pc> pcs) { on(shown -> { shown.companies.setPcs(company, pcs); shown.sendCompanies(); }); }
+        @Override public void enrolled(String company, PhoneConnection.Paired paired) { on(shown -> { shown.companies.setCompany(company, paired); shown.sendCompanies(); }); }
     };
 
     private WebView web;
@@ -107,7 +109,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         preferences = getSharedPreferences("pairing", MODE_PRIVATE);
         getSharedPreferences("connection", MODE_PRIVATE).edit().clear().apply(); // 0.1.0's https origin is no longer used
         companies = CompanyLink.companies(this, preferences);
-        port = new NativePort(this, () -> origin, this);
+        port = new NativePort(this, () -> origin, () -> link == null ? null : link.connection, this); // P8: the page's frames go over its link
         content = new FrameLayout(this);
         updates = new UpdateBar(this);
         LinearLayout root = new LinearLayout(this);
@@ -127,7 +129,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         String left = forgetting == null ? owed.leftover() : null;
         if (left != null) forgetNative(this, companies, left, owed.leftoverOrigin(), false, false);
         List<String> live = new ArrayList<>();
-        for (int used : companies.ports()) live.add(StreamProxy.originOf(used));
+        for (int used : companies.ports()) live.add(Entrance.originOf(used));
         List<String> wipes = owed.due(live, forgettingOrigin);
         Runnable proceed = () -> {
             PhoneConnection.Paired paired = companies.current();
@@ -202,8 +204,8 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         content.addView(web, new FrameLayout.LayoutParams(-1, -1));
         web.onResume();
         resetHistory = true;
-        // The page keeps the token itself (lib/rpc-token.ts reads #token=, stores it and clears the address); a place follows in pageReady.
-        web.loadUrl(origin + "/#token=" + Uri.encode(paired.token));
+        // identity-sync P8: the page reaches the company over this app's link, which names the phone (no token); a place follows in pageReady.
+        web.loadUrl(origin + "/");
         optional(() -> AppNotices.askOnce(this, preferences));
     }
 
@@ -224,11 +226,11 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
     }
 
     /** The pairing levels; adding: Back on the first level returns to the current company. */
-    private void showPair(String remoteId, boolean adding) {
+    private void showPair(String code, boolean adding) {
         closeTour();
         leaveWeb();
         if (pairing != null) { pairing.cancel(); pairing = null; } // a new pair link replaces a running pairing
-        PairScreens.show(this, content, remoteId, adding, this::pairOrCancel, adding ? () -> { PhoneConnection.Paired p = companies.current(); if (p != null) open(p); else showPair(null, false); } : null);
+        PairScreens.show(this, content, code, adding, this::pairOrCancel, adding ? () -> { PhoneConnection.Paired p = companies.current(); if (p != null) open(p); else showPair(null, false); } : null);
     }
 
     /** The feedback video over the pairing screens (their "How feedback works" link only); closing it leaves them as they were. */
@@ -241,7 +243,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         tour = null;
     }
 
-    /** An ID from the levels starts the pairing (its success adds the company); null cancels the wait. */
+    /** A code from the levels starts the pairing (its success adds the company); null cancels the wait. */
     private void pairOrCancel(String id) {
         if (pairing != null) { pairing.cancel(); pairing = null; }
         if (id == null) return;
@@ -272,13 +274,13 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
 
     /** task_7h78g0xj: the confirm says before what goes with the pairing – nothing unsent is deleted unsaid. */
     static final String FORGET_TEXT = "Sign this phone out of this company and remove its pairing here? Messages not sent yet, drafts "
-            + "(the bubble's too) and everything this company's app kept on this phone are deleted too. A PC of the company that "
-            + "is reachable now signs this phone out as well; otherwise remove it there under Settings › Devices.";
+            + "(the bubble's too) and everything this company's app kept on this phone are deleted too. A device of the company "
+            + "that is reachable now signs this phone out as well; otherwise remove it there under Settings › Devices.";
 
-    /** The PC did not confirm phone.forget in time (or was not reached): what is left to do there. */
-    static final String FORGET_NOT_ON_PC = "Forgotten on this phone. Your PC did not confirm it: remove this phone there too (Settings › Devices).";
+    /** No device of the company confirmed phone.forget in time (or none was reached): what is left to do there. */
+    static final String FORGET_NOT_ON_PC = "Forgotten on this phone. No device of the company confirmed it: remove this phone there too (Settings › Devices on a device of the company).";
 
-    /** How long Forget waits for the PC to take this phone's token back; a PC that is not reached never holds it up longer. */
+    /** How long Forget waits for the company to remove this phone's row; a device that is not reached never holds it up longer. */
     static final long FORGET_PC_MS = 3_000;
 
     /** The company's page storage on this phone was not proven empty (PhoneWeb.wipeOrigin): said, never claimed as done. */
@@ -305,16 +307,17 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
     }
 
     /**
-     * Konrad 1.12.2026 (task_7h78g0xj): first the company's PC takes this phone's token back (phone.forget – a device can
-     * only end its own row there; the roster carries it to the company's other PCs), at most FORGET_PC_MS; then the phone
-     * forgets the company locally whatever the PC said – with the screen on it (forgetLocally) or, when none is open by then,
+     * Konrad 1.12.2026 (task_7h78g0xj): first the device the link is on removes this phone's row (phone.forget over the
+     * link – a device can only end its own row there, identity-sync P8: no token; the sync carries it to the company's other
+     * devices; the answer comes before the link ends), at most FORGET_PC_MS; then the phone forgets the company locally
+     * whatever the device said – with the screen on it (forgetLocally) or, when none is open by then,
      * without one (forgetNative). The journal holds the Forget from the confirm on: a process that ends before its end
      * finishes it at the next start.
      */
     private void forgetConfirmed() {
         String company = companies.currentId();
         if (company == null || forgetting != null || companies.portOf(company) < 0) return;
-        String gone = StreamProxy.originOf(companies.portOf(company)); // from the record: known with the entrance closed too
+        String gone = Entrance.originOf(companies.portOf(company)); // from the record: known with the entrance closed too
         forgetting = company;
         forgettingOrigin = gone;
         journal(this).begin(company, gone);
@@ -370,7 +373,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
         PhoneWeb.forgetOrigin(web, gone, companies.size() == 0); // B1: the shared gate cookie only with the last company
         origin = null;
         pendingShare = null;
-        forgetKept(this);
+        forgetKept(this, gone);
         if (saved) journal(this).ended(company, gone, revoked, wiped);
         else Log.w("Autark", "forget: the company list was not written; the next start finishes the Forget");
         forgetting = null;
@@ -388,9 +391,9 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
     }
 
     /** What the phone kept for the company on screen besides its web storage. */
-    private static void forgetKept(android.content.Context context) {
+    private static void forgetKept(android.content.Context context, String gone) {
         ShareIn.clear();
-        com.teydralab.autark.android.phoneuse.UseService.forgetDraft(); // written for this company: never to go out to the next one
+        com.teydralab.autark.android.phoneuse.UseService.forgetDraft(context, gone); // written for this company (its outbox entries too): never to go out to the next one
         CaptureFiles.clear(context); // camera files the page or bubble asked for, not uploaded yet
         AppNotices.clear(context); // its message notices and a ringing call's notice
         // task_244tjyzf: the bubble's recipients (chat ids and titles) are the companies' own – none stays after a Forget
@@ -408,7 +411,7 @@ public final class MainActivity extends Activity implements PhoneNavigation.Host
      */
     private static void forgetNative(android.content.Context app, Companies list, String company, String gone, boolean revoked, boolean wiped) {
         if (link != null && company.equals(link.company)) { link.stop(app); link = null; }
-        forgetKept(app);
+        forgetKept(app, gone);
         SharedPreferences pairing = app.getSharedPreferences("pairing", android.content.Context.MODE_PRIVATE);
         Companies rows = list != null ? list : CompanyLink.companies(app, pairing);
         boolean saved = rows.removeNow(company); // B2: the pairing is off the disk before the journal ends

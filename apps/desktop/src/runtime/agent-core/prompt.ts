@@ -1,5 +1,5 @@
-// The agent core in the prompt: the agent's instructions as SYSTEM.md holds them (AgentCore.instructions – the cached
-// last good text when the file cannot be used); "# My SYSTEM.md" (stable): the file with one line on its folder; the
+// The agent core in the prompt: the agent's instructions as SYSTEM.md holds them (org.instructions → AgentCore.read – the
+// text read last while the app runs when the file cannot be used); "# My SYSTEM.md" (stable): the file with one line on its folder; the
 // main-skill lines of "## Skills" (stable): every enabled Main Skill by name and description, never its full text
 // (knowledge.open loads it); "Home project" (volatile, prompt-volatile.ts): the folder turns start in, the project's
 // instruction files in every vendor convention (short ones whole, long ones by description) and its skills by name and
@@ -19,6 +19,7 @@ import type { ProjectFile } from '../skills/project-files.ts';
 import { externalMarker } from '../../shared/text/external.ts';
 import { describedText } from '../knowledge/describe.ts';
 import { isCoreFolderName } from './layout.ts';
+import { withoutOldStandard } from '../org/standard.ts';
 
 const DESCRIPTION_CHARS = 300;
 /** An instruction file up to this size stands whole in "Home project"; all of them together at most PROJECT_CHARS. */
@@ -29,20 +30,18 @@ export const HOME_SKILLS = 12;
 const HOME_DESCRIPTION_CHARS = 160;
 const oneLine = (text: string): string => text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
 
-/** What a model reads of a SYSTEM.md: every HTML comment gone (org/standard.ts keeps the team's standard in one). */
+/** What a model reads of a SYSTEM.md: every HTML comment gone (files from before the standard left the file carry it in one). */
 export function withoutComments(text: string): string {
   return text.replace(/<!--[\s\S]*?-->/g, '').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-/** The instructions the prompt (and every other reader that acts on them: a voice call's brief, a saved pattern) uses: SYSTEM.md (agent-core), else the agent row's text – without comments. */
-export function coreInstructions(services: Pick<RuntimeServices, 'agentCore'>, agent: Agent): string {
-  let text: string;
+/** The instructions the prompt (and every other reader that acts on them: a voice call's brief, a saved pattern) uses: SYSTEM.md (org.instructions) without comments. */
+export function coreInstructions(services: Pick<RuntimeServices, 'org'>, agent: Pick<Agent, 'id'>): string {
   try {
-    text = services.agentCore?.instructions(agent) ?? agent.instructions;
+    return withoutComments(withoutOldStandard(services.org.instructions(agent.id))); // an untouched old standard copy is converted here too (org/standard.ts)
   } catch {
-    text = agent.instructions;
+    return '';
   }
-  return withoutComments(text);
 }
 
 /** The agent's enabled Main Skills (none without an agent core). */
@@ -78,7 +77,7 @@ export function systemMdSection(services: RuntimeServices, agent: Agent, text: s
   try { if (services.agentCore && isCoreFolderName(agent.id)) folder = services.agentCore.folder(agent.id); } catch { folder = ''; }
   if (!folder && !text.trim()) return '';
   const where = folder ? `, in my folder ${folder} beside my main skills (skills/)` : '';
-  return ['# My SYSTEM.md', `My whole standing text${where}; the team's standard stands as a comment at its end. I rewrite it as I learn the work.`, text.trim()].filter(Boolean).join('\n');
+  return ['# My SYSTEM.md', `My whole standing text${where}. Its "# How I work" is the team's standard as the app ships it now, until I write my own under that heading; the rest is mine, and I rewrite it as I learn the work.`, text.trim()].filter(Boolean).join('\n');
 }
 
 /**

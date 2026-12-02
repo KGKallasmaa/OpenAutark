@@ -10,7 +10,7 @@ import type { ParamsOf } from '../../shared/api/methods.ts';
 import { MAX_SYSTEM_MD } from '../../shared/model/agent-core.ts';
 import type { Agent } from '../../shared/model/org.ts';
 import { Button } from '../lib/ui.tsx';
-import { agents, upsertById } from '../lib/store.ts';
+import { allAgents, upsertById } from '../lib/store.ts';
 import { rpc } from '../lib/rpc.ts';
 import { toastError } from '../lib/toasts.ts';
 import { AvatarPicker } from './AvatarPicker.tsx';
@@ -29,13 +29,19 @@ function Field(props: { id: string; label: string; hint?: string; children: Comp
 
 const text = (event: Event) => (event.currentTarget as HTMLInputElement | HTMLTextAreaElement).value;
 
-export function AgentEditor(props: { agent: Agent; onDone: () => void }) {
+/**
+ * `instructions`: its SYSTEM.md as the page read it when the editor opened – the text the draft starts from and is
+ * compared with (what the page reads later is no edit of this draft, so an untouched field never saves over it);
+ * `onDone` gets the instructions it saved (undefined: none changed).
+ */
+export function AgentEditor(props: { agent: Agent; instructions: string; onDone: (saved?: string) => void }) {
   const { agent } = props;
-  const [draft, setDraft] = useState<EditorDraft>(() => draftOf(agent));
+  const [started] = useState(props.instructions);
+  const [draft, setDraft] = useState<EditorDraft>(() => draftOf(agent, started));
   const [busy, setBusy] = useState(false);
   const ids = useId();
   const set = <K extends keyof EditorDraft>(key: K, value: EditorDraft[K]) => setDraft((current) => ({ ...current, [key]: value }));
-  const patch = editorPatch(agent, draft);
+  const patch = editorPatch(agent, started, draft);
   const valid = draft.name.trim().length > 0;
 
   const save = async () => {
@@ -43,8 +49,8 @@ export function AgentEditor(props: { agent: Agent; onDone: () => void }) {
     if (!hasChanges(patch)) { props.onDone(); return; }
     setBusy(true);
     try {
-      upsertById(agents, await rpc.call('agents.update', { id: agent.id, patch: patch as ParamsOf<'agents.update'>['patch'] }));
-      props.onDone();
+      upsertById(allAgents, await rpc.call('agents.update', { id: agent.id, patch: patch as ParamsOf<'agents.update'>['patch'] }));
+      props.onDone(patch.instructions);
     } catch (error) {
       toastError(error, 'Could not save');
     } finally {
@@ -68,7 +74,7 @@ export function AgentEditor(props: { agent: Agent; onDone: () => void }) {
           onInput={(event) => set('instructions', text(event))} />
       </Field>
       <div class="agent-editor-actions">
-        <Button variant="ghost" onClick={props.onDone}>Cancel</Button>
+        <Button variant="ghost" onClick={() => props.onDone()}>Cancel</Button>
         <Button variant="primary" type="submit" busy={busy} disabled={!valid || !hasChanges(patch)}>Save</Button>
       </div>
     </form>

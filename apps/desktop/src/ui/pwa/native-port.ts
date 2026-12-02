@@ -20,6 +20,9 @@
 // or {t:'heard', id, error} (lib/dictation-direct.ts).
 // USAGE 25.11.2026: page → app {t:'usage', on?} sets this phone's anonymous usage count switch (when `on` is given) and asks
 // for its state; app → page {t:'usage', on, text} (replayed; settings/phone-usage.ts).
+// identity-sync P8: page → app {t:'link', f: frame} (the page's RPC frames over the app's channel) and {t:'frame', key, html,
+// policy} (an ```app frame for the local entrance); app → page {t:'link', f}, {t:'link.state', up, pc?} (replayed) and
+// {t:'frame', key, ok} (pwa/phone-link.ts).
 // PHONE AUDIO 28.11.2026: page → app {t:'phoneAudio', on?}, app → page {t:'phoneAudio', on, available, title, text}
 // (replayed); a dictation take's mixed source: page → app mix.start {id}, mix.stop {id}; app → page mix.started, mix.pcm,
 // mix.failed, mix.alone, mix.lost, each with the take's id (lib/phone-audio.ts).
@@ -30,8 +33,9 @@
 
 /** The lowest bridge number of the phone app this interface needs (owner 27.11.2026: an app takes a fetched interface
  *  only when its own number, Android relay/UiUpdate.SHELL, is at least this; scripts/ui-list.mjs writes it into
- *  ui.json). Raised in the change that makes the page need a message or ability of the app that older apps lack. */
-export const SHELL = 1;
+ *  ui.json). Raised in the change that makes the page need a message or ability of the app that older apps lack. 2: identity-sync
+ *  P8 – the page's RPC goes over the app's link ({t:'link'}, {t:'link.state'}, {t:'frame'}; pwa/phone-link.ts), no /ws. */
+export const SHELL = 2;
 
 type NativeMessage = Record<string, unknown>;
 type Handler = (msg: NativeMessage) => void;
@@ -40,7 +44,7 @@ let port: MessagePort | null = null;
 let started = false;
 const handlers = new Map<string, Set<Handler>>();
 const last = new Map<string, NativeMessage>();
-const REPLAYED = new Set(['companies', 'status', 'crash', 'usage', 'phoneAudio', 'bubble.state']);
+const REPLAYED = new Set(['companies', 'status', 'crash', 'usage', 'link.state', 'phoneAudio', 'bubble.state']);
 
 /** True once the app handed the page its port. */
 export function hasNativePort(): boolean {

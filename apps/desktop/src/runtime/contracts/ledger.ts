@@ -33,19 +33,7 @@ export interface RebuildNeed {
   saves: number;
 }
 
-export interface TrimReplay {
-  view: LedgerView;
-  lines: LedgerItem[];
-  need?: RebuildNeed;
-  /** Check again before using this view if the caller has yielded to other runtime work. */
-  current(): boolean;
-  /** Accept a still-current snapshot when the trim completes or first uses it. */
-  accept(): boolean;
-}
-
 export interface ContextLedger {
-  /** Warm trim: use a fenced asynchronous snapshot when supported. Null defers the optional trim. */
-  prepareTrim?(agentId: string, conversationId: string): Promise<TrimReplay | null> | undefined;
   /** Capture: a new item, or – same ref, or an m item's seq again – the existing row (title, tokens and bytes refreshed). */
   record(agentId: string, conversationId: string, item: NewLedgerItem): LedgerItem;
   /** In order; `since`: items whose order is ≥ since (inclusive); `kinds`: only these. */
@@ -57,12 +45,12 @@ export interface ContextLedger {
   /** Unknown ids are skipped; the subconscious never marks a pinned item; 'restore' pins for PIN_TURNS turns, or for good with keep (KEEP_PIN, within KEEP_TOKENS per agent and chat); keep: false ends a pin for good; a plain restore never shortens a longer pin. */
   mark(agentId: string, conversationId: string, marks: LedgerMark[]): void;
   /**
-   * Addition (KI-Runde 17.11.2026, the fold): the hand-over `runId` wrote – its checkpoint items – is pinned for good and everything of
-   * the agent's own work before it is hidden by 'fold' (the chat lines, the tasks.update calls that finished a task since the hand-over before it
-   * and pinned items stay); returns the checkpoint's ids and how many items it hid, undefined when the run left no checkpoint
-   * (nothing is marked then).
+   * Addition (owner 29.11.2026, the agent's own fold – context/ledger/fold.ts): the hand-over `runId` wrote – its checkpoint
+   * items – is pinned for good, so no window lean touches it; returns their ids (none: the run left no checkpoint).
    */
-  fold?(agentId: string, conversationId: string, runId: string): { checkpoint: string[]; hidden: number } | undefined;
+  handover?(agentId: string, conversationId: string, runId: string): string[];
+  /** Addition (owner 29.11.2026): a mark the agent set itself ('fold') that its native session does not hold yet – its next turn starts the session anew (agents/rebuild.ts). */
+  foldPending?(agentId: string, conversationId: string): boolean;
   /**
    * Addition (KI-Runde 17.11.2026): the thread's chat lines in order – the others' lines and the agent's own words it posted in
    * a chat; they share one reach (context/ledger/window.ts oldChatLines).

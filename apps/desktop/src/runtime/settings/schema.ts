@@ -84,6 +84,7 @@ export const PATTERNS = {
   language: '^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$',
   provider: '^[a-z][a-z0-9-]{1,39}$',
   googleClientId: '^[A-Za-z0-9._-]{1,200}$',
+  microsoftClientId: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
   navKey: '^[a-z][a-z0-9-]{0,39}$',
   stun: '^stun:([A-Za-z0-9.-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(:[0-9]{1,5})?$',
 } as const;
@@ -174,19 +175,20 @@ export const SECTIONS: readonly SectionDef[] = [
     clock('workEnd', 'End of your working hours (after workStart)', DEFAULT_DAY_SETTINGS.workEnd),
     int('bufferMin', 'Minutes kept free around your appointments when a free time is looked for', 0, MAX_BUFFER_MIN, DEFAULT_DAY_SETTINGS.bufferMin),
     clock('planAt', 'End of the night: from workEnd until then the PC stays awake while agent work is queued (with preferences.keepPcAwake)', DEFAULT_DAY_SETTINGS.planAt),
-    flag('aiHelps', 'Each line of the Tasks page stands at once as your to-do and your assistant sorts it, the AI\'s part to an agent (false: every line is "Only me" – sorted too, never handed to an agent)', DEFAULT_DAY_SETTINGS.aiHelps),
+    flag('aiHelps', 'Each line of the Tasks page goes to your assistant, which does it or hands it on – a line with a time you confirmed stays yours and your assistant sorts it (false: every line is "Only me" – yours, sorted too, never handed to an agent)', DEFAULT_DAY_SETTINGS.aiHelps),
   ] },
-  { key: 'calendar', title: 'Calendar – your own Google client (calendars are connected with the tool calendar.connect)', optional: true, keys: [
+  { key: 'calendar', title: 'Calendar – your own Google or Microsoft app (calendars are connected with the tool calendar.connect)', optional: true, keys: [
     text('googleClientId', 'Your own Google OAuth client id for Google Calendar', 'a client id, or null (none)', { pattern: PATTERNS.googleClientId }),
     text('googleSecretId', 'The vault id of that client\'s secret – never the secret itself', 'a secret id, or null (none)', { maxLength: 80 }),
+    text('microsoftClientId', 'Your own Microsoft app (client) id for Outlook / Microsoft 365 calendars (a public client, no secret)', 'a GUID, or null (none)', { pattern: PATTERNS.microsoftClientId }),
   ] },
   { key: 'devices', title: 'Linked PCs', keys: [
     choice('peer', 'Where this PC listens for linked PCs: lan = every network, tailscale = the tailnet only, off = never', ['lan', 'tailscale', 'off'], 'lan'),
     int('peerPort', 'Port for linked PCs (with a router forward of it, PCs connect directly over the internet)', 0, 65535, 47812, '0 = any free port'),
     flag('findable', 'Other PCs may find this PC and ask to connect (you accept each)', true),
-    text('relay', 'Meeting server where PCs in other networks find each other by Remote ID (it only passes addresses)', '"wss://host", or "" (off); null = Autark\'s own', { default: DEFAULT_RELAY }),
-    flag('rtc', 'Phone apps reach this PC directly over WebRTC, set up through the meeting server (also on mobile data); false = only through the meeting server or a direct socket on the same network', true),
-    { key: 'stun', about: 'STUN servers the phone and this PC ask for their public address for WebRTC', type: 'array', allowed: 'up to 4 "stun:host:port" addresses; [] = none (then direct only on the same network or tailnet)', default: DEFAULT_STUN, schema: { maxItems: 4, items: { type: 'string', pattern: PATTERNS.stun } } },
+    text('relay', 'Meeting server where devices in other networks find each other by their codes (it only passes addresses)', '"wss://host", or "" (off); null = Autark\'s own', { default: DEFAULT_RELAY }),
+    flag('rtc', 'Linked PCs reach each other directly over WebRTC, set up through the meeting server, when no address answers; false = then only through the meeting server\'s tunnel (phones link by address or the tunnel either way)', true),
+    { key: 'stun', about: 'STUN servers this PC asks for its public address for WebRTC between PCs', type: 'array', allowed: 'up to 4 "stun:host:port" addresses; [] = none (then direct only on the same network or tailnet)', default: DEFAULT_STUN, schema: { maxItems: 4, items: { type: 'string', pattern: PATTERNS.stun } } },
     flag('wakeHelper', 'Wake while closed: while the app is closed a small helper waits, so Wake from your phone or another PC and scheduled work start it again', true),
   ] },
   { key: 'pwa', title: 'Browsers on this network or the tailnet (the phone app comes through the meeting server; skill phone-access)', keys: [

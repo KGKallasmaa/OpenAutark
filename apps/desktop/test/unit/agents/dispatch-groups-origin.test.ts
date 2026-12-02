@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addPick, groupKey, groupWakes, nextGroup, REASON_RANK } from '../../../src/runtime/agents/dispatch-groups.ts';
+import { addPick, groupKey, groupWakes, nextGroup } from '../../../src/runtime/agents/dispatch-groups.ts';
+import { REASON_RANK } from '../../../src/runtime/wakes/rank.ts';
 import { RunningTurns } from '../../../src/runtime/agents/dispatch-runs.ts';
 import type { LiveStatus } from '../../../src/runtime/agents/dispatch-live.ts';
 import type { TurnOutcome, TurnRequest } from '../../../src/runtime/agents/turn-types.ts';
@@ -72,7 +73,7 @@ test('the turn request and the activity row carry the group origin', async () =>
     wakes: { done() {}, release() {} },
     runs: { get: () => undefined, finish() {} },
   } as unknown as RuntimeServices;
-  const live = { awake() {}, status() {}, emit() {} } as unknown as LiveStatus;
+  const live = { awake() {}, emit() {} } as unknown as LiveStatus;
   const turns = new RunningTurns({
     services: () => services,
     executor: { execute: (request) => { requests.push(request); return new Promise((resolve) => { release = resolve; }); } },

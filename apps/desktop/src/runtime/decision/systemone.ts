@@ -8,7 +8,8 @@
 //                              | {type, score /* level index */, confidence, legend, probabilities}
 //                              | {type, noul /* 0..1 */}}, usage}
 // routing.decision "<id>:<model>" names the connection; on "auto" the first one with a listed model answers. A connection
-// that fails rests a minute (doubling up to ten) while the next backend answers; the caller ending a call does not count.
+// that fails rests by the work pace (a minute, doubling up to 30 minutes) while the next backend answers; the caller ending
+// a call does not count. Einfach-Runde 29.11.2026: one waiting rule (shared/flow/again.ts); the own 10 minute cap is gone.
 // Protocol as the TypeSafe docs and OpenRouter's reference gave it on 28.10.2026; no live call has been made with a key.
 // 30.11.2026 (feedback 3EF84743): while paid use is off a connection whose key bills per use answers nothing (accounts/
 // paid-lock.ts) – chosen in routing.decision or not, the next backend answers; accounts.try asks it only with the
@@ -21,13 +22,12 @@ import type { DecisionRequest, DecisionResult, RuntimeServices } from '../contra
 import { useValue, USE_AUTO } from '../../shared/model/models-uses.ts';
 import { entryModels } from '../../shared/model/provider-entries.ts';
 import { DECISION_PROVIDER, type Account } from '../../shared/model/providers.ts';
+import { PACE, againIn } from '../../shared/flow/again.ts';
 import type { DecisionBackend } from './types.ts';
 import { levelsOf, num, optionLabels, optionOf, stateText, unitScore } from './wire.ts';
 import { assertChargeAllowed, isPaidLock, paidCause, paidOffText, withinPlan } from '../accounts/paid-lock.ts';
 import { WorkforceError } from '../../shared/errors.ts';
 
-export const BACK_OFF_MS = 60_000;
-export const MAX_BACK_OFF_MS = 10 * 60_000;
 const CALL_MS = 8_000;
 const LOCAL_CALL_MS = 20_000;
 /** Baseten alone wants its own word before the key. */
@@ -138,7 +138,7 @@ export class SystemOneBackend implements DecisionBackend {
     } catch (error) {
       if (!(error instanceof WorkforceError && isPaidLock(error)) && failedItself(signal)) {
         const failures = (this.rest.get(account.id)?.failures ?? 0) + 1;
-        this.rest.set(account.id, { failures, until: this.now() + Math.min(BACK_OFF_MS * 2 ** (failures - 1), MAX_BACK_OFF_MS) });
+        this.rest.set(account.id, { failures, until: this.now() + againIn(failures, PACE.work) });
       }
       throw error;
     }

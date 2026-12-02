@@ -4,7 +4,8 @@
 // (environment.ts), who works nearby (work-presence), the models line, "## My chats" (chat-overview.ts), my split groups
 // still at work, my home project and its skills (agent-core/prompt.ts), "## Pinned" – always-skills and pinned notes
 // with the day they were saved under one cap (knowledge/always.ts) –, "## My quests" (Quests round 20.11.2026: one line per
-// open quest of mine, no cap, then my lone to-dos – context/quest-text.ts), the turn's own quest or to-do as it stands, and
+// open quest of mine, no cap, then my lone to-dos – context/quest-text.ts), "## My calendar" (my "not done" check-in and my
+// schedules ahead, at most 6 lines – context/calendar.ts), the turn's own quest or to-do as it stands, and
 // "## Related open work" when a person's new line is about the work of others. A section says real news only: no counters,
 // no previews of my own lines, times absolute in the person's zone (context/time.ts). One agent, one context: every section
 // reads the agent's own mode (the turn's mode is its own); only the current work and the related work depend on what woke
@@ -30,20 +31,19 @@ import { temperatureText } from '../../shared/model/runs.ts';
 import { dayName, fullDateTime, profileZone } from './time.ts';
 import { TEMPERATURE_FACT, takesTemperature } from '../engines/http/temperature.ts'; // B-083
 import { currentWorkSection, myQuestsSection, relatedSection } from './quest-text.ts'; // Quests round 20.11.2026
+import { calendarSection } from './calendar.ts'; // "## My calendar": my check-in and my schedules ahead
 import { chatOverview } from './chat-overview.ts'; // 13.11.2026: "## My chats"
 import { modelsFactsLine } from './setup-facts.ts';
 import { SPLIT_SKIP, activeSplitsLine, splitFacts, splitSection } from './split-section.ts'; // B-057
-import { ALWAYS_CHARS, alwaysLines, alwaysSet } from '../knowledge/always.ts';
+import { alwaysLines, alwaysSet } from '../knowledge/always.ts';
 import { homeSection } from '../agent-core/prompt.ts'; // B-044: the home project and its skills (names + descriptions)
 import { engineName, environmentNow, ownFileTools } from './environment.ts'; // disk, companies and PCs, sign-ins, connected apps
 import { workNearbySection } from '../work-presence/context-line.ts'; // B-055 G (Q11): who else is changing files near this agent's work
 import { hintsSection, turnHints } from '../subconscious/hints.ts'; // Runde „Halb“ 21.11.2026: "## From my memory"
+import { foldSection } from './ledger/fold.ts'; // owner 29.11.2026: "## My context" past NUDGE_TOKENS
 import { MAIN_THREAD } from '../../shared/model/origin.ts';
 import { SessionStore } from '../agents/sessions.ts'; // Halb 21.11.2026: my context's size in "## Now"
 import { isSplitThread } from '../../shared/model/splits.ts';
-
-/** The one cap of what always stands in the prompt (knowledge/always.ts). */
-export const PINNED_CAP = ALWAYS_CHARS;
 
 export interface VolatileInput {
   agent: Agent;
@@ -123,11 +123,6 @@ function ownMode(services: RuntimeServices, input: VolatileInput): ModeInfo | un
 /** One rendered section of the volatile prompt under its fixed name ('now', 'environment', 'task' …); `failed`: its builder threw (text ''). */
 export interface VolatileSection { name: string; text: string; failed?: true }
 
-/** The volatile prompt as one string (the sections in order, a blank line apart). */
-export function buildVolatile(services: RuntimeServices, input: VolatileInput): string {
-  return volatileSections(services, input).filter((section) => !section.failed).map((section) => section.text).join('\n\n');
-}
-
 /**
  * The volatile prompt's non-empty sections in order, each under its fixed name (B-049 F6: a resumed native session gets
  * only the changed ones, agents/volatile-delta.ts). A section whose builder threw comes back as `failed` with no text,
@@ -150,9 +145,11 @@ export function volatileSections(services: RuntimeServices, input: VolatileInput
     ['home', () => homeSection(services, agent, mode?.key, ownFileTools(services, input.route?.engine))], // B-044: the home project turns start in and the skills found there
     ['pinned', () => pinnedSection(services, agent, zone, reach, mode)],
     ['quests', () => myQuestsSection(services, agent.id, zone)],
+    ['calendar', () => (split ? '' : calendarSection(services, agent.id, zone))],
     ['task', () => (taskId ? currentWorkSection(services, taskId, agent.id, zone) : '')],
     ['related', () => relatedSection(services, agent.id, conversationId, zone)],
     ['memory', () => (split ? '' : hintsSection(turnHints(services, agent.id, input.thread ?? MAIN_THREAD)))], // Runde „Halb“: my subconscious's hints for this turn
+    ['context', () => (split ? '' : foldSection(services, { agentId: agent.id, thread: input.thread ?? MAIN_THREAD }))], // owner 29.11.2026: my size and how I fold it myself
   ];
   const out: VolatileSection[] = [];
   for (const [name, build] of sections) {

@@ -3,9 +3,10 @@
 // Browser · Open in side panel (its browser as a tab of the side pane) · Connect Telegram… · Duplicate… and
 // Change reports-to… (both "set up with AI": the Manager's chat opens with
 // the request, the skill agent-duplicate does the copy) · Export · Pause / Resume (agents.update status) · Archive; an archived agent offers Restore.
-// Person: Message · Edit · Invite a device · Devices and chats · Remove access – F14: for someone who never joined
-// "Remove" instead (people.remove: they leave the team for good); a company colleague on an employee's PC
-// (Person.fromEmployer) offers nothing: no chat here can hold them. Text only, no icons.
+// Person: Message · Edit · Devices and chats · Remove access – F14: for someone who never joined "Remove" instead
+// (people.remove: they leave the team for good); a company colleague on an employee's PC (Person.fromEmployer) offers
+// nothing: no chat here can hold them. identity-sync P5: no "Invite a device" – a device joins with a code (Settings ›
+// Devices) and Accept names whose it is. Text only, no icons.
 // Owns: which items an agent or a person offers and what they call. Never: draws a menu or a dialog (the
 // person dialogs are mounted by person-dialogs.tsx; Browser is shown by AgentView).
 
@@ -19,7 +20,7 @@ import { rpc } from '../lib/rpc.ts';
 import { go, navigate, route } from '../lib/router.ts';
 import { can } from '../lib/session.ts';
 import { setChatPanel } from '../lib/shell-state.ts';
-import { agents, conversations, isMobile, removeById, upsertById } from '../lib/store.ts';
+import { allAgents, isMobile, upsertById, upsertChat } from '../lib/store.ts';
 import { dropPerson, upsertPerson } from '../lib/people.ts';
 import { pushToast, toastError } from '../lib/toasts.ts';
 import { directReachable, messageMember, openDirect } from '../chat/direct.ts';
@@ -44,7 +45,7 @@ export async function exportAgent(agent: Agent): Promise<void> {
 async function connectTelegram(agent: Agent): Promise<void> {
   try {
     const chat = await rpc.call('chats.direct', { memberId: agent.id });
-    upsertById(conversations, chat);
+    upsertChat(chat);
     go.chat(chat.id);
     setChatPanel(chat.id, 'details');
   } catch (error) {
@@ -57,7 +58,7 @@ async function archiveAgent(agent: Agent): Promise<void> {
   if (!ok) return;
   try {
     await rpc.call('agents.archive', { id: agent.id });
-    removeById(agents, agent.id);
+    upsertById(allAgents, { ...agent, archivedAt: Date.now() }); // archived at once; its 'agent.upserted' brings the PC's row
     const current = route.value;
     if (current.view === 'team' && current.agentId === agent.id) navigate({ view: 'team' }, { replace: true });
   } catch (error) {
@@ -66,12 +67,12 @@ async function archiveAgent(agent: Agent): Promise<void> {
 }
 
 async function restoreAgent(agent: Agent): Promise<void> {
-  try { upsertById(agents, await rpc.call('agents.restore', { id: agent.id })); } catch (error) { toastError(error, 'Could not restore'); }
+  try { upsertById(allAgents, await rpc.call('agents.restore', { id: agent.id })); } catch (error) { toastError(error, 'Could not restore'); }
 }
 
 /** Pause / Resume: agents.update's status 'paused' / 'idle' – a paused agent starts no turn, its wakes wait until Resume. */
 async function setPaused(agent: Agent, paused: boolean): Promise<void> {
-  try { upsertById(agents, await rpc.call('agents.update', { id: agent.id, patch: { status: paused ? 'paused' : 'idle' } })); } catch (error) { toastError(error, paused ? 'Could not pause' : 'Could not resume'); }
+  try { upsertById(allAgents, await rpc.call('agents.update', { id: agent.id, patch: { status: paused ? 'paused' : 'idle' } })); } catch (error) { toastError(error, paused ? 'Could not pause' : 'Could not resume'); }
 }
 
 export function agentMenu(agent: Agent): MenuSection[] {
@@ -101,7 +102,7 @@ async function removeAccess(person: Person): Promise<void> {
 
 /** F14: a person who never joined leaves the team for good (people.remove). */
 async function removePerson(person: Person): Promise<void> {
-  if (!(await confirm({ title: `Remove ${person.name}?`, body: 'They never joined: their invite ends and they leave the team. Anyone who reported to them moves up.', confirmLabel: 'Remove', danger: true }))) return;
+  if (!(await confirm({ title: `Remove ${person.name}?`, body: 'No device of theirs ever joined: they leave the team. Anyone who reported to them moves up.', confirmLabel: 'Remove', danger: true }))) return;
   try {
     await rpc.call('people.remove', { id: person.id });
     dropPerson(person.id);
@@ -112,13 +113,6 @@ async function removePerson(person: Person): Promise<void> {
   }
 }
 
-/** 17.11.2026: "Invite a device" is a card on the person's page (PersonJoin.tsx) – that page opens with it, no modal. */
-function inviteDevice(person: Person): void {
-  const current = route.value;
-  if (!(current.view === 'team' && current.personId === person.id)) navigate({ view: 'team', personId: person.id });
-  personDialog.value = { kind: 'invite', id: person.id };
-}
-
 export function personMenu(person: Person): MenuSection[] {
   const admin = can('people.save') && !person.fromEmployer; // Team-Call 21.11.2026: a company colleague on an employee's PC is read-only here
   const others = admin && !person.owner;
@@ -127,7 +121,6 @@ export function personMenu(person: Person): MenuSection[] {
     { items: person.id !== 'human' && person.status === 'active' && !person.fromEmployer && directReachable() ? [{ label: 'Message', onSelect: () => void openDirect(person.id) }] : [] },
     { items: [
       ...(admin ? [{ label: 'Edit', onSelect: () => { personDialog.value = { kind: 'edit', id: person.id }; } }] : []),
-      ...(others ? [{ label: person.status === 'revoked' ? 'Invite again' : 'Invite a device', onSelect: () => inviteDevice(person) }] : []),
       ...(others ? [{ label: 'Devices and chats', onSelect: () => { personDialog.value = { kind: 'details', id: person.id }; } }] : []),
     ] },
     { items: !others ? []

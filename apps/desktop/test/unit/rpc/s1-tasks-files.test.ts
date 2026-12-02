@@ -10,16 +10,15 @@ import { agent } from '../chat/harness.ts';
 import { newId } from '../../../src/shared/ids.ts';
 import { KnowledgeStore } from '../../../src/runtime/knowledge/service.ts';
 import { ChunkUploads } from '../../../src/runtime/rpc/uploads.ts';
-import { KvRepo } from '../../../src/runtime/store/kv.ts';
 import type { TaskView } from '../../../src/shared/model/tasks.ts';
-import type { QuickTaskResult } from '../../../src/shared/model/task-center.ts';
+import type { AddLineResult } from '../../../src/shared/model/task-center.ts';
 import { createHandlerTable } from '../../../src/runtime/rpc/handlers/index.ts';
 import type { FileRef } from '../../../src/shared/model/system.ts';
 import type { KnowledgeItem } from '../../../src/shared/model/knowledge.ts';
 import { OWNER, PHONE, TODO_ONLY, TestClient, rpcFixture } from './s1-helpers.ts';
 
 function setup() {
-  const f = rpcFixture({ table: createHandlerTable() }); // the whole table: the person's line is tasks.quickCreate (task-center.ts)
+  const f = rpcFixture({ table: createHandlerTable() }); // the whole table: the person's line is tasks.addLine (task-center.ts)
   f.org.add(agent('ag_ava', 'Ava'));
   const chat = f.chats.create({ agentIds: ['ag_ava'], createdBy: 'human' });
   return { ...f, chat, owner: new TestClient(f.server, OWNER), phone: new TestClient(f.server, PHONE), todo: new TestClient(f.server, TODO_ONLY) };
@@ -60,10 +59,10 @@ test('chunked uploads above the in-memory size keep the client mime (streamed pu
   assert.equal(file?.size, adts.length);
 });
 
-test('tasks.complete on a widget to-do is an answer; todo-only devices cannot finish agent work', async (t) => {
+test('tasks.complete on a widget to-do is an answer; every phone finishes agent work too (Einfach-Runde 2)', async (t) => {
   const f = setup();
   t.after(f.cleanup);
-  const { task: todo } = await f.todo.call<QuickTaskResult>('tasks.quickCreate', { text: 'Call the bank about the card' });
+  const [todo] = (await f.todo.call<AddLineResult>('tasks.addLine', { text: 'Call the bank about the card', clientId: 'l1' })).tasks;
   assert.equal(todo.assigneeKind, 'human');
   assert.equal(todo.conversationId, undefined, 'B-054: a to-do from the To-do area is chat-free');
   assert.ok(todo.widget);
@@ -74,48 +73,38 @@ test('tasks.complete on a widget to-do is an answer; todo-only devices cannot fi
   assert.ok(!f.db.get("SELECT 1 FROM messages WHERE kind = 'answer'"), 'B-054: no chat, so no receipt – the answer is stored on the to-do');
 
   const agentTask = f.tasks.create({ conversationId: f.chat.id, title: 'Agent work', assigneeKind: 'agent', assigneeId: 'ag_ava', createdBy: 'human' });
-  assert.equal((await f.todo.request('tasks.finish', { id: agentTask.id })).error?.code, 'forbidden');
-  assert.equal((await f.todo.request('tasks.list')).error?.code, 'forbidden', "tasks.* needs the 'tasks' capability");
-  assert.equal((await f.phone.call<TaskView>('tasks.finish', { id: agentTask.id })).status, 'done');
+  assert.equal((await f.todo.request('tasks.list')).error, undefined, 'every phone reads the tasks');
+  assert.equal((await f.todo.call<TaskView>('tasks.finish', { id: agentTask.id })).status, 'done');
 });
 
-test('B-054: a typed line (tasks.quickCreate) makes a chat-free to-do; no hidden To-do chat is made', async (t) => {
+test('B-054: a typed line (tasks.addLine) makes a chat-free to-do; no hidden To-do chat is made', async (t) => {
   const f = setup();
   t.after(f.cleanup);
   const before = f.chats.list({ includeHidden: true }).length;
-  const { task: todo } = await f.owner.call<QuickTaskResult>('tasks.quickCreate', { text: 'Sign the contract' });
+  const [todo] = (await f.owner.call<AddLineResult>('tasks.addLine', { text: 'Sign the contract', clientId: 'l2' })).tasks;
   assert.equal(todo.conversationId, undefined);
   assert.equal(f.chats.list({ includeHidden: true }).length, before, 'no stand-in chat');
-  assert.ok((await f.owner.call<TaskView[]>('todos.list')).some((entry) => entry.id === todo.id), 'on My day');
+  assert.ok((await f.owner.call<TaskView[]>('todos.list')).some((entry) => entry.id === todo.id), 'on For you');
 });
 
-test('todos.changeWidget and tasks.reorder keep other tasks in place', async (t) => {
+test('todos.changeWidget switches the widget; tasks.delete removes a task', async (t) => {
   const f = setup();
   t.after(f.cleanup);
-  const { task: todo } = await f.owner.call<QuickTaskResult>('tasks.quickCreate', { text: 'Record the intro' });
+  const [todo] = (await f.owner.call<AddLineResult>('tasks.addLine', { text: 'Record the intro', clientId: 'l3' })).tasks;
   const switched = await f.owner.call<TaskView>('todos.changeWidget', { id: todo.id, type: 'confirm' });
   assert.equal(switched.widget?.type, 'confirm');
-  const a = f.tasks.create({ conversationId: f.chat.id, title: 'A', createdBy: 'human' });
-  f.clock.advance(10);
   const b = f.tasks.create({ conversationId: f.chat.id, title: 'B', createdBy: 'human' });
-  f.clock.advance(10);
-  const c = f.tasks.create({ conversationId: f.chat.id, title: 'C', createdBy: 'human' });
-  await f.owner.call('tasks.reorder', { ids: [c.id, a.id] });
-  const sorts = new Map(f.tasks.list({ conversationId: f.chat.id }).map((task) => [task.id, task.sort]));
-  assert.ok(sorts.get(c.id)! < sorts.get(b.id)! && sorts.get(b.id)! < sorts.get(a.id)!, 'c takes a’s slot, a takes c’s slot, b stays');
   await f.owner.call('tasks.delete', { id: b.id });
   assert.equal(f.tasks.get(b.id), undefined);
 });
 
-test('schedules: list for devices, update/runNow/delete owner-only', async (t) => {
+test('schedules: list, update and delete for every phone and the owner', async (t) => {
   const f = setup();
   t.after(f.cleanup);
   const schedule = f.scheduler.create({ ownerId: 'human', conversationId: f.chat.id, kind: 'message', title: 'Weekly recap', spec: { cron: '0 9 * * 1' }, payload: { body: 'Recap please' } });
   assert.equal((await f.phone.call<unknown[]>('schedules.list', { conversationId: f.chat.id })).length, 1);
-  assert.equal((await f.phone.request('schedules.update', { id: schedule.id, active: false })).error?.code, 'forbidden');
-  assert.equal((await f.owner.call<{ active: boolean }>('schedules.update', { id: schedule.id, active: false })).active, false);
-  await f.owner.call('schedules.runNow', { id: schedule.id });
-  assert.ok(f.chats.messages(f.chat.id).some((message) => message.body === 'Recap please' && message.meta.via === 'schedule'));
+  assert.equal((await f.phone.call<{ active: boolean }>('schedules.update', { id: schedule.id, active: false })).active, false);
+  assert.equal((await f.owner.call<{ active: boolean }>('schedules.update', { id: schedule.id, active: true })).active, true);
   await f.owner.call('schedules.delete', { id: schedule.id });
   assert.equal((await f.owner.request('schedules.delete', { id: schedule.id })).error?.code, 'not_found');
 });
@@ -123,21 +112,16 @@ test('schedules: list for devices, update/runNow/delete owner-only', async (t) =
 test('runs: items, cancel interrupts only running runs; agents.activity comes from the dispatcher', async (t) => {
   const f = setup();
   t.after(f.cleanup);
-  const retries = new KvRepo(f.db);
-  const retryKey = `ag_ava:${f.chat.id}`;
-  const pending = { agentId: 'ag_ava', conversationId: f.chat.id, runId: 'older_outage', cursor: 0, at: f.clock.now() };
-  retries.set('redelivery', retryKey, pending, f.clock.now());
+  // Einfach-Runde 2 point 3: no chat keeps a retry record of its own any more (agents/redelivery.ts went) – an outage puts
+  // the turn's own wake back and the dispatcher's account gate holds it (test/unit/dispatcher/account-gate.test.ts).
   const run = f.services.runs.start({ id: newId('run'), agentId: 'ag_ava', conversationId: f.chat.id, trigger: 'message' });
   f.services.runs.item(run.id, { kind: 'tool_call', name: 'shell', data: { cmd: 'ls' } });
   assert.equal((await f.owner.call<unknown[]>('runs.items', { runId: run.id })).length, 1);
   await f.owner.call('runs.cancel', { runId: run.id });
   assert.deepEqual(f.dispatcher.interrupts, [{ agentId: 'ag_ava', conversationId: f.chat.id }]);
-  assert.equal(retries.get('redelivery', retryKey), undefined, 'cancelling this chat also removes its older pending retry');
   f.services.runs.finish(run.id, { status: 'done' });
-  retries.set('redelivery', retryKey, pending, f.clock.now());
   await f.owner.call('runs.cancel', { runId: run.id });
   assert.equal(f.dispatcher.interrupts.length, 1, 'finished runs are not interrupted again');
-  assert.deepEqual(retries.get('redelivery', retryKey), pending, 'cancelling an old finished run cannot clear current pending work');
   assert.equal((await f.owner.request('runs.cancel', { runId: 'run_missing' })).error?.code, 'not_found');
   f.dispatcher.active = [{ agentId: 'ag_ava', runId: run.id, note: 'editing', startedAt: 0 }];
   assert.equal((await f.phone.call<unknown[]>('agents.activity')).length, 1);
@@ -145,7 +129,6 @@ test('runs: items, cancel interrupts only running runs; agents.activity comes fr
   for (const fields of [{ taskId: 'task_other' }, { splitId: 'split_other' }]) {
     const other = f.services.runs.start({ id: newId('run'), agentId: 'ag_ava', conversationId: f.chat.id, trigger: 'task', ...fields });
     await f.owner.call('runs.cancel', { runId: other.id });
-    assert.deepEqual(retries.get('redelivery', retryKey), pending, 'task/split cancellation leaves the main chat retry alone');
   }
 });
 
@@ -160,27 +143,24 @@ test('runs.cancel stops the run by id when the dispatcher can (never another tur
   assert.deepEqual(f.dispatcher.interrupts, [], 'no agent-wide interrupt');
 });
 
-test('knowledge: human saves are trusted user items; list pages with a numeric cursor', async (t) => {
+test('knowledge: list pages with a numeric cursor', async (t) => {
   const f = setup();
   t.after(f.cleanup);
-  (f.services as { knowledge: unknown }).knowledge = new KnowledgeStore({ db: f.db, clock: f.clock, bus: f.bus });
+  const store = new KnowledgeStore({ db: f.db, clock: f.clock, bus: f.bus });
+  (f.services as { knowledge: unknown }).knowledge = store;
   for (let i = 0; i < 3; i++) {
     f.clock.advance(1);
-    await f.owner.call('knowledge.save', { title: `Fact ${i}`, body: `Body ${i}`, scope: 'global', kind: 'fact' });
+    store.save({ title: `Fact ${i}`, body: `Body ${i}`, scope: 'global', kind: 'fact', createdBy: 'human' });
   }
   const page1 = await f.owner.call<{ items: KnowledgeItem[]; next?: string }>('knowledge.list', { limit: 2 });
   assert.equal(page1.items.length, 2);
   assert.equal(page1.items[0].createdBy, 'human');
-  assert.deepEqual(page1.items[0].source, { kind: 'user', trusted: true });
   assert.equal(page1.next, '2');
   const page2 = await f.owner.call<{ items: KnowledgeItem[]; next?: string }>('knowledge.list', { limit: 2, cursor: page1.next });
   assert.equal(page2.items.length, 1);
   assert.equal(page2.next, undefined);
-  await f.owner.call('knowledge.expire', { id: page2.items[0].id, reason: 'outdated' });
-  assert.equal((await f.owner.call<{ items: unknown[] }>('knowledge.list', {})).items.length, 2);
   assert.equal((await f.owner.request('knowledge.list', { cursor: 'abc' })).error?.code, 'bad_request');
-  assert.equal((await f.todo.request('knowledge.list', {})).error?.code, 'forbidden', 'knowledge needs the chat capability');
-  assert.equal((await f.phone.request('knowledge.list', {})).error, undefined, 'a chat device may read knowledge (DEV2 tiers)');
+  assert.equal((await f.phone.request('knowledge.list', {})).error, undefined, 'every phone reads knowledge');
 });
 
 test('files: base64 upload, get and read with a size cap', async (t) => {
@@ -325,27 +305,21 @@ test('B-080: files.open opens once – a failed open is that failure, never a se
   assert.deepEqual(calls.map((call) => call.reveal), [true], 'showing it in its folder is asked for on its own');
 });
 
-test('the phone bubble prepares with the Tasks composer and submits the same quick task rows', async (t) => {
+test('the phone bubble gives its draft through the one task door: the Tasks field\'s line rule, files on the first, a retry makes nothing twice', async (t) => {
   const f = setup();
   t.after(f.cleanup);
   const text = 'Call the dentist tomorrow at 9:00\nBuy a stamp';
   const before = await f.todo.call<TaskView[]>('todos.list');
-  const prepared = await f.todo.call<Array<{ title: string; at?: number }>>('tasks.prepareLine', { text });
-  assert.equal(prepared.length, 2);
-  assert.equal(prepared[0].title, 'Call the dentist');
-  assert.equal(typeof prepared[0].at, 'number');
-  assert.deepEqual(prepared[1], { title: 'Buy a stamp' });
-  assert.deepEqual(await f.todo.call<TaskView[]>('todos.list'), before, 'preparing does not write');
   const image = await f.phone.call<FileRef>('files.upload', { name: 'screen.png', dataBase64: b64('test attachment') });
-  const first = { text: prepared[0].title, at: prepared[0].at, clientId: 'bubble:0', attachments: [{ fileId: image.id }] };
-  const second = { text: prepared[1].title, clientId: 'bubble:1' };
-  const { task } = await f.phone.call<QuickTaskResult>('tasks.quickCreate', first);
-  const { task: another } = await f.phone.call<QuickTaskResult>('tasks.quickCreate', second);
-  assert.equal(task.at, prepared[0].at);
+  const send = { text, clientId: 'bubble', attachments: [{ fileId: image.id }], from: 'phone' };
+  const { tasks: [task, another] } = await f.phone.call<AddLineResult>('tasks.addLine', send);
+  assert.equal(task.title, 'Call the dentist');
+  assert.equal(typeof task.at, 'number');
+  assert.equal(another.title, 'Buy a stamp');
   assert.equal(task.conversationId, undefined);
   assert.equal(task.files?.[0]?.fileId, image.id);
   assert.ok(!another.files?.length);
-  assert.equal((await f.phone.call<QuickTaskResult>('tasks.quickCreate', first)).task.id, task.id);
-  assert.equal((await f.phone.call<QuickTaskResult>('tasks.quickCreate', second)).task.id, another.id);
+  const again = (await f.phone.call<AddLineResult>('tasks.addLine', send)).tasks;
+  assert.deepEqual(again.map((made) => made.id), [task.id, another.id], 'the same clientId answers the first tasks');
   assert.equal((await f.todo.call<TaskView[]>('todos.list')).length, before.length + 2);
 });

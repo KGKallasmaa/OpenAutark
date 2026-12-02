@@ -27,6 +27,7 @@ package com.teydralab.autark.android.phoneuse;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Path;
@@ -43,6 +44,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -87,7 +89,7 @@ public final class UseService extends AccessibilityService {
     /** Main thread: protect the AI's run/question and the person's bubble (including a hidden draft). */
     public static boolean updateBusy() {
         UseService service = current;
-        return service != null && (service.asking != null || service.state.inSession(android.os.SystemClock.elapsedRealtime())
+        return service != null && (service.asking != null || service.state.inSession()
                 || service.todo != null && service.todo.updateBusy());
     }
 
@@ -104,12 +106,14 @@ public final class UseService extends AccessibilityService {
 
     static boolean appFront() { return appFront; }
 
-    /** task_7h78g0xj – "Forget this phone" (MainActivity, main thread): the to-do bubble's draft was written for the company
-     *  the phone forgets; it goes with it (the Forget dialog says so) instead of going out to the next company's PC. */
-    public static void forgetDraft() {
+    /** task_7h78g0xj – "Forget this phone" (MainActivity, main thread): the to-do bubble's draft and its outbox entries for the
+     *  company at `origin` were written for the company the phone forgets; they go with it (the Forget dialog says so) instead
+     *  of going out to a company paired later on that origin. */
+    public static void forgetDraft(Context context, String origin) {
         UseService service = current;
         TodoButton button = service == null ? null : service.todo;
-        if (button != null) button.forgetDraft();
+        if (button != null) button.forgetDraft(origin);
+        else new Outbox(new File(context.getFilesDir(), Outbox.FOLDER)).forget(origin); // no bubble running: its entries on the disk go
     }
 
     /** The AI's bubble or its question is on the screen (main thread). */
@@ -217,7 +221,7 @@ public final class UseService extends AccessibilityService {
         UseState.Run step = new UseState.Run(owner, job);
 
         synchronized (state) {
-            UseState.Refusal refused = state.step(step, android.os.SystemClock.elapsedRealtime());
+            UseState.Refusal refused = state.step(step);
             if (refused != null && !question && !(say && "paused".equals(refused.code))) {
                 if ("paused".equals(refused.code)) show();
                 if (say) throw new UseError("ended", "The person ended my phone use for this task with ✕, so the bubble stays closed for it; I tell them in the chat.");
@@ -290,7 +294,7 @@ public final class UseService extends AccessibilityService {
                         AskNotice.cancel(this);
                         boolean agreed = "yes".equals(answer.get()) && state.presenting(step);
                         bubble.askDone(agreed);
-                        if (agreed) { state.agreed(step, android.os.SystemClock.elapsedRealtime()); show(); }
+                        if (agreed) { state.agreed(step); show(); }
                     }
                 }
             }

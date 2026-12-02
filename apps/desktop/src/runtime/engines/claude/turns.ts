@@ -104,7 +104,7 @@ export class ClaudeTurns {
     // Stopped while the turn was being prepared (a look before it, a purge): no CLI and no model call after the Stop, as on Codex (codex/turn.ts).
     if (input.signal.aborted) return { parser: new ClaudeStreamParser(() => {}, this.now), broken: false, interrupted: true, model: input.model, started: false };
     input.beforeDispatch?.();
-    const lease = this.deps.supervisor.spawn({ command, args, owner: `claude:${input.runId}`, kind: 'heavy', cwd: input.cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
+    const lease = this.deps.supervisor.spawn({ command, args, owner: `claude:${input.runId}`, kind: 'heavy', turn: true, cwd: input.cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
     this.running.set(input.runId, lease);
     const emit = (event: EngineEvent) => { try { input.onEvent(event); } catch { /* isolate */ } };
     const parser = new ClaudeStreamParser(emit, this.now);

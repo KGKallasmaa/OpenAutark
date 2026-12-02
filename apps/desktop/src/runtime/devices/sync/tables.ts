@@ -1,5 +1,5 @@
-// The tables linked PCs share, row by row (rows.ts moves them): stored files' metadata (their bytes: blobs.ts),
-// spaces, people, chats with their members, agents, tasks, schedules, accounts (metadata; a plan's login: logins.ts),
+// The tables linked PCs share, row by row (kinds/rows.ts moves them): stored files' metadata (their bytes: blobs.ts),
+// spaces, people, chats with their members, agents, tasks, schedules, accounts (metadata; a plan's login: kinds/logins.ts),
 // messages (a streaming answer too, with its live values), the chats' shared notes and the knowledge rows (old
 // versions of memory files; no embeddings) – in this order, so what a row points at arrives before
 // it. Per table: its key (`key`, default id), what never leaves this PC (`skip`: per-PC counters, cursors, live
@@ -8,13 +8,14 @@
 // (messages, tasks) or as an upsert of its columns – and the service event that follows. Which rows an employee's
 // PC gets: the chats its person is or was in (so a removal arrives), their messages the person may read, the tasks
 // the person may read (people/access.ts – so a reassignment in their chats arrives; what comes back: employee.ts).
-// A schedule's due time is set only on the PC that fires it
+// A schedule's due time is set only on the PCs that fire it
 // (placeSchedules). Not synced (per PC): devices, tokens, push subscriptions, runs, wakes, context items, engine
 // sessions, kv, vectors, drafts, splits, spend, bridges, the model catalog (each PC lists what its accounts run) – the
-// devices, phone tokens and push subscriptions of my own PCs travel in the roster (roster.ts). The owner's read cursor
-// travels with the chat's members as the last read message's id (B-078; a person's stays per PC). Not yet: calendar rows (the calendar service keeps its task blocks in memory),
-// the media library. Secrets travel encrypted (secrets.ts), files and settings in files.ts.
-// Owns: these rules. Never: decides who wins (stamps.ts) or sends anything (rows.ts).
+// users and devices travel as units of their own (kinds/numbers.ts), push subscriptions too (kinds/push.ts); phones have
+// no tokens since identity-sync P8. The owner's read cursor travels with the chat's members as the last read message's id
+// (B-078; a person's stays per PC). Not yet: calendar rows (the calendar service keeps its task blocks in memory),
+// the media library. Secrets travel encrypted (kinds/secrets.ts), files and settings as their own units (kinds/files.ts, kinds/settings.ts).
+// Owns: these rules. Never: decides who wins (apply.ts, the version order) or sends anything (the engine).
 
 import path from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
@@ -33,11 +34,10 @@ import { deleteRows, getRow, toItem } from '../../knowledge/rows.ts';
 import { ownHomes, sharedHome } from '../../accounts/cli-homes.ts';
 import type { Account, ProviderId } from '../../../shared/model/providers.ts';
 import { KvRepo } from '../../store/kv.ts';
-import { firesHere, selfId } from './home.ts';
-import { keepNewerStandard } from '../../org/standard.ts';
+import { scheduleFiresHere, selfId } from './home.ts';
+import { withIntervalStart } from '../../bridge/interval-start-1129.ts';
 import { planFrom } from './employee.ts';
 import { personPlan } from './plan-peers.ts';
-import { olderRow, olderSchedule } from '../../bridge/quests-2011.ts';
 import '../../contracts/people.ts';
 import { SYSTEM_ID } from '../../../shared/ids.ts';
 
@@ -191,21 +191,20 @@ const conversations: Table = {
   employee: (row, personId) => Array.isArray(row.members) && (row.members as Wire[]).some((member) => member.member_id === personId),
 };
 
+// Schlank 26.11.2026: an agent's instructions are its SYSTEM.md, which travels as a file (files.ts) – the old
+// `instructions` column never leaves, and the one a PC on an older release still sends is no change and is not written.
 const agents: Table = {
-  name: 'agents', skip: ['status_note'], soft: ['updated_at'],
-  // A home-less agent lives on this PC; of its live status only a pause travels.
+  name: 'agents', skip: ['status_note', 'instructions'], soft: ['updated_at', 'instructions'],
+  // A home-less agent lives on this PC. Its status is the person's pause or none (store/agents.ts: an older value reads as
+  // 'idle'); whether it works travels as its running runs (sync/live.ts), never in this row.
   view: (row, self) => ({ ...row, device_id: row.device_id ?? self, status: row.status === 'paused' ? 'paused' : 'idle' }),
-  write: (row, { s }, existed) => {
-    const local = existed ? s.db.get<{ status: string }>('SELECT status FROM agents WHERE id = ?', [sqlValue(row.id)])?.status : undefined;
-    const status = row.status === 'paused' ? 'paused' : local && local !== 'paused' ? local : 'idle';
+  write: ({ instructions: _old, ...row }, { s }) => {
+    const status = row.status === 'paused' ? 'paused' : 'idle';
     const manager = row.manager_id && !exists(s.db, 'agents', row.manager_id);
     const space = row.space_id && !exists(s.db, 'spaces', row.space_id);
     // Umzug 21.11.2026: one spelling for "this PC" – a row naming this PC's own id is stored without one (NULL = this PC).
     const here = row.device_id !== null && row.device_id !== undefined && row.device_id === selfId(s.db);
-    // 25.11.2026: a PC on an older release carries its own older standard comment – it never replaces this PC's (standard.ts).
-    const had = existed ? s.db.get<{ instructions: string }>('SELECT instructions FROM agents WHERE id = ?', [sqlValue(row.id)])?.instructions : undefined;
-    const kept = had !== undefined && typeof row.instructions === 'string' ? keepNewerStandard(s, String(row.id), had, row.instructions) : undefined;
-    upsert(s.db, 'agents', { ...row, ...(kept !== undefined ? { instructions: kept } : {}), status, ...(manager ? { manager_id: null } : {}), ...(space ? { space_id: null } : {}), ...(here ? { device_id: null } : {}) });
+    upsert(s.db, 'agents', { ...row, status, ...(manager ? { manager_id: null } : {}), ...(space ? { space_id: null } : {}), ...(here ? { device_id: null } : {}) });
     return Boolean(manager || space);
   },
   drop: () => {}, // agents are archived, never deleted
@@ -222,14 +221,13 @@ const approvalClient = (row: Wire): string | undefined => (typeof row.client_id 
 const tasks: Table = {
   name: 'tasks', soft: ['updated_at', 'client_id'], // client_id: no change on its own (a PC before this one never sends it)
   view: (row) => { if (!approvalClient(row)) delete row.client_id; return row; }, // every other client id stays here
-  write: (sent, { s }) => {
+  write: (row, { s }) => {
     const repo = new TaskRepo(s.db);
-    const row = olderRow(s.db, sent); // bridge 0.3.x: an older PC's row (its time, its piece's quest)
     const chat = row.conversation_id && !exists(s.db, 'conversations', row.conversation_id);
     const parent = row.parent_id && !exists(s.db, 'tasks', row.parent_id);
     const task = toTask({ ...row, ...(chat ? { conversation_id: null } : {}), ...(parent ? { parent_id: null } : {}) });
     const current = repo.get(task.id);
-    if (current) repo.save(task, current.rev); else repo.insert(task, approvalClient(sent));
+    if (current) repo.save(task, current.rev); else repo.insert(task, approvalClient(row));
     return Boolean(chat || parent);
   },
   drop: (id, { s }) => {
@@ -243,18 +241,20 @@ const tasks: Table = {
 };
 
 /**
- * Puts the due time of each active schedule (of `ownerId`, else all) where it fires (home.ts firesHere): armed on that
- * PC, none on every other – after a schedule arrives or leaves, an agent's home moves or a PC is linked or removed.
+ * Puts the due time of each active schedule (of `ownerId`, else all) where it fires (home.ts scheduleFiresHere): an
+ * agent's armed on its one PC and none on every other, the person's posts armed on every PC – after a schedule arrives or
+ * leaves, an agent's home moves or a PC is linked or removed.
  */
 export function placeSchedules(s: RuntimeServices, ownerId?: string): void {
-  const rows = s.db.all<{ id: string; owner_id: string; spec: string; next_at: number | null }>(
-    `SELECT id, owner_id, spec, next_at FROM schedules WHERE active = 1${ownerId ? ' AND owner_id = ?' : ''}`, ownerId ? [ownerId] : []);
+  const rows = s.db.all<{ id: string; owner_id: string; spec: string; next_at: number | null; created_at: number }>(
+    `SELECT id, owner_id, spec, next_at, created_at FROM schedules WHERE active = 1${ownerId ? ' AND owner_id = ?' : ''}`, ownerId ? [ownerId] : []);
   let moved = false;
   for (const row of rows) {
-    const here = firesHere(s, String(row.owner_id));
+    const here = scheduleFiresHere(s, String(row.owner_id));
     if (here === (row.next_at !== null)) continue;
     let next: number | null = null;
-    try { next = here ? s.scheduler.next(JSON.parse(String(row.spec)), s.clock.now()) ?? null : null; } catch { continue; } // a spec that no longer computes stays as it is
+    // bridge 0.3.21: an old interval without a start starts at its synced createdAt – the same due times on every PC
+    try { next = here ? s.scheduler.next(withIntervalStart(JSON.parse(String(row.spec)), Number(row.created_at)), s.clock.now()) ?? null : null; } catch { continue; } // a spec that no longer computes stays as it is
     if (next === row.next_at) continue;
     s.db.run('UPDATE schedules SET next_at = ? WHERE id = ?', [next, row.id]);
     moved = true;
@@ -264,10 +264,8 @@ export function placeSchedules(s: RuntimeServices, ownerId?: string): void {
 
 const schedules: Table = {
   name: 'schedules', skip: ['next_at', 'last_at', 'runs', 'lease'],
-  // One PC fires a schedule; every other PC keeps its copy without a due time (placeSchedules).
-  write: (sent, { s }, existed) => {
-    const row = olderSchedule(s, sent); // bridge 0.3.x: an older PC's routine or timer, as migration 110 makes it
-    if (!row) return;
+  // Each PC keeps its own due time (placeSchedules): an agent's schedule has one only where it fires, the person's posts on every PC.
+  write: (row, { s }, existed) => {
     const spec = existed ? s.db.get<{ spec: string }>('SELECT spec FROM schedules WHERE id = ?', [sqlValue(row.id)])?.spec : undefined;
     upsert(s.db, 'schedules', row);
     if (!row.active || spec !== row.spec) s.db.run('UPDATE schedules SET next_at = NULL WHERE id = ?', [sqlValue(row.id)]);
@@ -288,7 +286,7 @@ const sameLogin = (db: Db, row: Wire): boolean => db.all<{ email: string | null 
 
 const accounts: Table = {
   name: 'accounts', skip: ['state', 'limits', 'cooling_until', 'checked_at', 'device_id', 'this_pc_only'], soft: ['home'], retract: true,
-  // A plan's login travels (logins.ts), also one this PC found in a CLI's default home; its home on another PC is that
+  // A plan's login travels (kinds/logins.ts), also one this PC found in a CLI's default home; its home on another PC is that
   // PC's own folder for it (or the default home of a CLI with one sign-in per PC), and a login the other PC has itself
   // stays one account there. What else a PC found (an environment key, a local model server) stays on it.
   // 17.11.2026: a plan login the person kept on this PC (`this_pc_only`) never leaves it (and goes back from the other PCs when it was shared before)
@@ -318,6 +316,8 @@ const accounts: Table = {
 // A streaming answer travels like any message (its live values in meta). One that ends here after other lines came –
 // or a silent one (a background run's live row, whose seq never took the chat's place) – moves to the end: a fresh seq
 // of this PC, as on the PC where it ran (chat/publish-message.ts), so no colleague's cursor here has passed it.
+// Schlank 26.11.2026 (one id): a line a phone gave to two PCs has the same id on both (chat/message-repo.ts messageIdFor),
+// so the second copy meets the first here as an update – one row. client_id stays behind: only older rows carry one.
 const messages: Table = {
   name: 'messages', skip: ['seq', 'client_id'],
   write: (row, ctx, existed) => {
@@ -355,7 +355,7 @@ const messages: Table = {
     if (s.chats.get(message.conversationId)) s.bus.emit('conversation.upserted', s.chats.summary(message.conversationId));
   },
   // No second delivery here: the PC where a message was written decided once whom it wakes (responders, guards),
-  // and its wakes for agents at home on another PC travel there with the rows (rows.ts hand-over).
+  // and its wakes for agents at home on another PC travel there with the rows (wakes.ts handOver).
   emit: (id, { s }, existed) => {
     const message = s.chats.message(id);
     if (!message) return;

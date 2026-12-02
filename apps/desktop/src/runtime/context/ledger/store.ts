@@ -240,6 +240,11 @@ export class LedgerStore {
     return this.db.all<ReplayChange>(REPLAY_SQL.changed, [agentId, conversationId, from]);
   }
 
+  /** A mark the agent set itself (context.fold) that the native session does not hold yet. */
+  foldPending(agentId: string, conversationId: string): boolean {
+    return this.db.get<{ n: number }>(`SELECT 1 AS n FROM context_items WHERE ${KEY} AND state <> applied AND marked_by = 'fold' AND NOT ${NESTED} LIMIT 1`, [agentId, conversationId]) !== undefined;
+  }
+
   applied(agentId: string, conversationId: string, upTo: number): void {
     this.db.run(`UPDATE context_items SET applied = state WHERE ${KEY} AND "order" <= ? AND state <> applied`, [agentId, conversationId, upTo]);
   }

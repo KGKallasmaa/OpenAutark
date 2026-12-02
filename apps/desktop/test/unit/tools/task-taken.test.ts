@@ -10,7 +10,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Registry } from '../../../src/runtime/tools/registry.ts';
 import { Journal } from '../../../src/runtime/runs/journal.ts';
-import { checkCall } from '../../../src/runtime/security/rpc-guard.ts';
+import { checkCall as guard } from '../../../src/runtime/security/rpc-guard.ts';
+import { createHandlerTable } from '../../../src/runtime/rpc/handlers/index.ts';
+
+/** The guard with what each method declares at its registration (Einfach-Runde 2: the need stands on the method). */
+const table = createHandlerTable();
+const checkCall = (method: string, params: unknown, ctx: Parameters<typeof guard>[3]) => guard(method, table.needOf(method)!, params, ctx);
 import type { RuntimeServices } from '../../../src/runtime/contracts.ts';
 import type { ToolContext } from '../../../src/runtime/tools/types.ts';
 import type { ClientScope } from '../../../src/shared/api/protocol.ts';

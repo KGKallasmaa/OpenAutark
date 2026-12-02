@@ -115,8 +115,8 @@ public final class BubbleTargetTest {
         check(!button.contains("chatTarget(link)") && !button.contains("chatTarget(link, headId)"), "no call reads the target late");
         String submit = method(button, "    private void submit() {");
         check(!submit.contains("headId") && !submit.contains("headProblem()"), "the last chat does not affect a task send");
-        check(button.contains("headLabel.setText(BubbleTask.destination(german))"), "the visible send target is Tasks");
-        check(method(button, "private boolean holdStart()").contains("Toast.makeText(service, BubbleTask.destination(german)"), "the hold shows the task destination while pressed");
+        check(button.contains("headLabel.setText(BubbleChat.destination(german))"), "the visible send target is Tasks");
+        check(method(button, "private boolean holdStart()").contains("Toast.makeText(service, BubbleChat.destination(german)"), "the hold shows the task destination while pressed");
         check(button.contains("TodoButton.this.route(link, text, to)") && button.contains("target = chatTarget(link, to);"), "the call runs in the head's chat");
         String head = method(button, "private void refreshHead()");
         check(head.contains("BubbleTarget.needsSeed(phone)") && head.contains("seed ? BubbleChat.lastChatId(link.request(\"ui.state\""), "ui.state is asked only for the seed");

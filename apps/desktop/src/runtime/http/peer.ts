@@ -7,7 +7,7 @@
 // peer sockets it accepted. B-080: a peer socket the keepalive cuts after a minute without any frame is logged
 // ('peer socket silent') and marked, so the mesh's 'peer link closed' line says code 4008 (devices/channel.ts).
 // F29 stage 1 (16.11.2026): only on the peer listener, `GET /peer/phone` – the Android app's own socket (the pinned
-// handshake, then its streams; devices/rendezvous/phone.ts acceptDirect trusts only accepted phones' keys). It is pinged
+// handshake, then the one frame set – identity-sync P8; devices/rendezvous/phone.ts acceptDirect trusts only accepted phones' keys). It is pinged
 // every 30 s like the meeting server pings the phone, so the direct socket wakes the phone no more often than the server.
 // Sockets before their handshake (both paths): at most MAX_HANDSHAKES_PER_ADDRESS per address, and a closed socket whose
 // other side never answers the close frame is cut after PEER_CLOSE_WAIT_MS – one client cannot fill the MAX_PEERS slots.
@@ -59,9 +59,6 @@ export function misdirected(url: URL, pairing: PairingHttp): boolean {
   return typeof own === 'string' && own !== '' && to.toLowerCase() !== own.toLowerCase();
 }
 
-/** A dial that lost its race (another of the same PC's addresses opened first) closes before its hello: no failure. */
-const lostRace = (error: unknown) => error instanceof Error && error.message === 'Handshake: socket closed';
-
 /** The phone bridge's side of /peer/phone (devices/rendezvous/phone.ts): the device id of an accepted phone, else it throws. */
 export interface PhoneAccept {
   acceptDirect(socket: SocketLike): Promise<string>;
@@ -102,10 +99,22 @@ export async function servePair(req: IncomingMessage, res: ServerResponse, info:
   }
 }
 
+/**
+ * Einfach-Runde 2, point 6: a socket that closed before its first frame lost a race – the other side opened more than one
+ * of this PC's addresses and kept another – which is a debug line, not a failed handshake (live: 1,062 of 1,181
+ * "phone handshake failed" lines). A timeout or a bad hello still logs as a failure.
+ */
+function lostRace(ws: WebSocket): () => boolean {
+  let heard = false;
+  ws.once('message', () => { heard = true; });
+  return () => !heard && ws.readyState !== ws.OPEN && ws.readyState !== ws.CONNECTING;
+}
+
 /** Hands an upgraded `/peer` socket to the mesh; a failed handshake closes it. 'peer connected' only for a link that stays. True once the handshake succeeded. */
 export function acceptPeer(ws: WebSocket, deps: { mesh: MeshAccept; log: () => Logger }, remote: string): Promise<boolean> {
   // `ws` emits 'error' for protocol violations (oversized frame …); without a listener it throws.
   ws.on('error', (error) => deps.log().debug('peer socket error', { remote, error: error.message }));
+  const lost = lostRace(ws);
   return deps.mesh.accept(wrapWs(ws)).then(
     // B-087: a link the mesh closed at once (the other link of a race stays) is no reconnect – agents watch these lines
     (deviceId) => {
@@ -113,7 +122,7 @@ export function acceptPeer(ws: WebSocket, deps: { mesh: MeshAccept; log: () => L
       return true;
     },
     (error: unknown) => {
-      if (lostRace(error)) deps.log().debug('peer socket closed during its handshake (another address answered first)', { remote });
+      if (lost()) deps.log().debug('peer socket closed before its handshake (another way won)', { remote });
       else deps.log().warn('peer handshake failed', { remote, error: error instanceof Error ? error.message : String(error) });
       // B-077: 4000, not the refusal 4003 – a refusal (unknown device, bad key) already closed with 4003 in devices/channel.ts;
       // anything else (a slow handshake) must not stop the other PC from trying again.
@@ -126,11 +135,11 @@ export function acceptPeer(ws: WebSocket, deps: { mesh: MeshAccept; log: () => L
 /** F29: hands an upgraded `/peer/phone` socket to the phone bridge; a refused key was closed with 4003 in the handshake already. True once the handshake succeeded. */
 export function acceptPhone(ws: WebSocket, deps: { phones: PhoneAccept; log: () => Logger }, remote: string): Promise<boolean> {
   ws.on('error', (error) => deps.log().debug('phone socket error', { remote, error: error.message }));
+  const lost = lostRace(ws);
   return deps.phones.acceptDirect(wrapWs(ws)).then(
     (deviceId) => { deps.log().info('phone connected directly', { deviceId, remote }); return true; },
     (error: unknown) => {
-      // 29.11.2026: the phone dials all of this PC's addresses at once and closes the later sockets – not a failure
-      if (lostRace(error)) deps.log().debug('phone socket closed during its handshake (another address answered first)', { remote });
+      if (lost()) deps.log().debug('phone socket closed before its handshake (another way won)', { remote });
       else deps.log().info('phone handshake failed', { remote, error: error instanceof Error ? error.message : String(error) });
       if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(4000, 'handshake failed');
       return false;

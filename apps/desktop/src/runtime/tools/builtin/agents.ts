@@ -1,6 +1,7 @@
 // Org tools: who is in the company and editing agents (hiring, templates and archiving: agents-org.ts; giving work to a
 // colleague is tasks.add / tasks.update for).
-// Owns: agents.list (each agent with its avatar kind and palette colour, B-044),
+// Owns: agents.list (each agent with its avatar kind and palette colour, B-044, and its status: paused, working while it
+// has a running run – chat/live.ts allActivity –, else idle),
 // agents.update (including the PC an agent works on, `device`, B-044 its home project – `home`, agent-home.ts –, who a report reports to, its space,
 // its avatar colour, emoji or – B-044 – a portrait its own run made (rules: agent-avatar.ts), its speaking voice – MM3 – and a start model (`model`) checked against the
 // catalog: exact id, bare provider model id or name, stored as the catalog id, a model several
@@ -24,11 +25,12 @@ import type { ToolContext, ToolDef } from '../types.ts';
 import { MAX_SYSTEM_MD } from '../../../shared/model/agent-core.ts';
 import { failure, json } from '../types.ts';
 import { resolveDevice } from '../registry.ts';
-import type { Agent } from '../../../shared/model/org.ts';
+import type { Agent, AgentPatch } from '../../../shared/model/org.ts';
 import type { Effort } from '../../../shared/model/providers.ts';
 import { paletteIndex } from '../../org/avatar.ts';
 import { homeElsewhere, isCeoPc, liveHomes, selfId } from '../../devices/sync/home.ts'; // Umzug 21.11.2026: where its turns run, the person's own PCs
 import { moveRefused, movingMyself } from '../../agents/move.ts';
+import { allActivity } from '../../chat/live.ts';
 
 /** Review L3: what agents.update says when a part of my work tries to change my own PC. */
 export const OWN_MOVE_IN_PART = 'I change my own PC from my main turn, not from a part of my work – this part goes on where it is.';
@@ -48,15 +50,17 @@ const listAgents = defineTool<{ team?: string; includeArchived?: boolean }>({
   description: 'Lists my colleagues with id, name, role, team, manager, space, PC and status (archivedAt for an archived one, with includeArchived). What one of them or I really did lately is in agents.log.',
   inputSchema: { type: 'object', properties: { team: { type: 'string' }, includeArchived: { type: 'boolean' } }, additionalProperties: false },
   category: 'read',
+  needs: {},
   describe: () => internal('List agents'),
   async run(args, ctx) {
     const agents = ctx.services.org.list({ includeArchived: args.includeArchived }).filter((agent) => !args.team || agent.team === args.team);
     const spaceNames = new Map(ctx.services.org.spaces().map((space) => [space.id, space.name]));
     const severalPcs = otherPcs(ctx); // 21.11.2026: with another PC linked, every colleague names its PC – the same rule as the app's "Runs on"
+    const working = new Set(allActivity(ctx.services.bus, ctx.services.dispatcher.activity()).map((run) => run.agentId)); // a running run, here or on another own PC
     const local = agents.map((agent) => ({
       id: agent.id, name: agent.name, role: agent.role, team: agent.team, managerId: agent.managerId,
       spaceId: agent.spaceId, space: agent.spaceId ? spaceNames.get(agent.spaceId) : undefined,
-      mode: agent.mode, status: agent.status, note: agent.statusNote, me: agent.id === ctx.agent.id || undefined,
+      mode: agent.mode, status: agent.status === 'paused' ? 'paused' : working.has(agent.id) ? 'working' : 'idle', me: agent.id === ctx.agent.id || undefined,
       worksOn: severalPcs || agent.deviceId ? deviceName(ctx, agent.deviceId) : undefined,
       avatar: agent.avatar.kind, color: agent.avatar.color ?? paletteIndex(agent.id), // B-044: skill agent-portrait
       archivedAt: agent.archivedAt, // E1256AE5: with includeArchived an archived colleague says so
@@ -66,7 +70,7 @@ const listAgents = defineTool<{ team?: string; includeArchived?: boolean }>({
 });
 
 type UpdateArgs = {
-  agentId?: string; name?: string; role?: string; instructions?: string; mode?: string; skills?: string[]; team?: string; effort?: Effort | 'auto'; model?: string; device?: string; homes?: string[];
+  agentId?: string; name?: string; role?: string; instructions?: string; mode?: string; skills?: string[]; team?: string; effort?: Effort | 'auto'; model?: string; device?: number; homes?: number[];
   managerId?: string; spaceId?: string; avatar?: AvatarArgs; voice?: string; home?: string; reason?: string;
 };
 
@@ -90,13 +94,13 @@ const updateAgent = defineTool<UpdateArgs>({
     type: 'object',
     properties: {
       agentId: { type: 'string' }, name: { type: 'string', minLength: 1, maxLength: 60 }, role: { type: 'string', maxLength: 120 },
-      instructions: { type: 'string', maxLength: MAX_SYSTEM_MD, description: 'My own SYSTEM.md, whole: "# How I work", my role and what I have here (the app keeps the standard comment at its end).' },
+      instructions: { type: 'string', maxLength: MAX_SYSTEM_MD, description: 'My own SYSTEM.md, whole: my role and what I have here (the app puts the standard "# How I work" on top of it each turn; my own "# How I work" as its first part stands instead).' },
       mode: { type: 'string', description: 'Default mode.' }, skills: { type: 'array', items: { type: 'string' }, maxItems: 50, description: "Skills beyond its mode's." },
       team: { type: 'string' },
       effort: { type: 'string', enum: ['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max'], description: "For all its turns; auto: each turn's work sets it. One hard step or task I raise with model.set." },
       model: { type: 'string', description: "The model it settles on – the smallest that does the hardest step of its work as well as the strongest would; it runs there from its next context (another model rereads the whole context) and stays on it until it, its lead or the person names another. '' = automatic: its kind settles it, leading on the frontier tier, executing on the strong one." },
-      device: { type: 'string', minLength: 1, maxLength: 120, description: "The PC it works on: on one of the person's own PCs its turns run there too, with its record; elsewhere its computer, browser and phone tools use it. An idle PC takes load off a busy one." },
-      homes: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 120 }, maxItems: 20, description: "The person's own PCs it is at home on, by name: while the one it runs on is off, another of them goes on with it from its complete record. A new colleague (agents.create) starts at home on all of them; [] it waits for its PC." },
+      device: { type: 'integer', minimum: 1, description: "The number of the PC it works on: on one of the person's own PCs its turns run there too, with its record; elsewhere its computer, browser and phone tools use it. An idle PC takes load off a busy one." },
+      homes: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 20, description: "The person's own PCs it is at home on, by number: while the one it runs on is off, another of them goes on with it from its complete record. A new colleague (agents.create) starts at home on all of them; [] it waits for its PC." },
       managerId: { type: 'string', description: "'' = the person; this way I hand my team over." }, spaceId: { type: 'string' },
       avatar: {
         type: 'object', properties: { color: { type: 'integer', minimum: 0, maximum: 5 }, emoji: { type: 'string', maxLength: 16 }, fileId: { type: 'string', pattern: '^[a-f0-9]{64}$' } }, additionalProperties: false,
@@ -107,6 +111,7 @@ const updateAgent = defineTool<UpdateArgs>({
     additionalProperties: false,
   },
   category: 'agents',
+  needs: { more: (args, ctx) => (typeof args.agentId === 'string' && args.agentId.trim() && args.agentId.trim() !== ctx.agentId ? [{ capability: 'team' }] : []) }, // another agent: team
   describe: (args, ctx) => {
     const id = args.agentId ?? ctx.agent.id;
     const reason = args.reason?.trim();
@@ -129,7 +134,7 @@ const updateAgent = defineTool<UpdateArgs>({
     const targetId = args.agentId ?? ctx.agent.id;
     const target = ctx.services.org.get(targetId);
     if (!target) return failure('Agent not found.');
-    const patch: Partial<Agent> = {};
+    const patch: AgentPatch = {};
     const ranOn = turnsRunOn(ctx, targetId); // Umzug 21.11.2026: undefined = its turns run here
     if (args.device !== undefined) {
       if (ctx.split && targetId === ctx.agent.id) return failure(OWN_MOVE_IN_PART); // review L3: a part never moves (and so stops) itself
@@ -201,7 +206,7 @@ const updateAgent = defineTool<UpdateArgs>({
  * The ids of the PCs named in `homes` – the person's own PCs only – with the PC the agent runs on (`runsOn`, undefined =
  * this PC) first; none for []. A text says which name is no such PC (`who`: "I am" or "<Name> is").
  */
-function homesPatch(ctx: ToolContext, homes: string[], runsOn: string | undefined, who: string): string[] | string {
+function homesPatch(ctx: ToolContext, homes: number[], runsOn: string | undefined, who: string): string[] | string {
   if (!homes.length) return [];
   const self = selfId(ctx.services.db);
   const ids = [runsOn ?? self];
@@ -237,9 +242,9 @@ function turnsRunOn(ctx: ToolContext, agentId: string): string | undefined {
 }
 
 /** The summary text for a `device` value: the resolved PC's name, else the value as given. */
-function worksOnLabel(ctx: ToolContext, value: string): string {
+function worksOnLabel(ctx: ToolContext, value: number): string {
   const pc = resolveDevice(ctx.services, value);
-  return 'error' in pc ? value.slice(0, 60) : pc.name;
+  return 'error' in pc ? `PC ${value}` : pc.name;
 }
 
 export const agentTools: ToolDef[] = [listAgents, updateAgent];

@@ -12,14 +12,13 @@
 // Every CLI the service starts (scan, sign-ins) runs in the empty engine folder, never the process cwd;
 // Copilot CLI's sign-in window, an agent itself, in a new folder below temp each time (sign-in.ts).
 // Plan readings stay current through its AccountMonitor (monitor.ts), whose serial queue runs every check.
-// 01.11.2026: older 'decision' and model data accounts are moved to normal connections at the start (legacy.ts).
 // B-051: adding a Codex/Claude Code plan installs its missing CLI first (install.ts; a failed install creates
 // nothing); add()/login({ page }) hand back the sign-in page the CLI printed (sign-in.ts, never stored); a plan
 // that cannot run agents (Claude Free, cli.ts planBlocked) is 'error' even from a background check.
 // B-066: API connections live in settings.json's `providers` section (provider-file.ts): an entry is an account with its
 // id, the table keeps its state and limits; add, rename and remove go through the file. Plans stay detected.
 // Its input and dependency shapes and the provider labels: service-shape.ts.
-// A plan's login files travel between the CEO's own PCs in devices/sync/logins.ts (not here); a sign-out here marks the
+// A plan's login files travel between the CEO's own PCs in devices/sync/kinds/logins.ts (not here); a sign-out here marks the
 // plan (cli-homes.ts signedOut), so no login from a linked PC – nor the default home's (retake) – signs it in again.
 // Every Codex account runs in a home of its own: one found in the default home runs on a copy of that login (cli-homes.ts
 // found – also, once, for an account from before), and when that copy is signed out while the default home holds a newer
@@ -413,14 +412,14 @@ export class AccountServiceImpl implements AccountServiceContract {
     return !this.signingOut.has(account.id) && !signedOut.has(this.deps.db, account) && this.homes.retake(account);
   }
 
-  /** A check in the monitor's queue whose result shows – a login that arrived from a linked PC (devices/sync/logins.ts). */
+  /** A check in the monitor's queue whose result shows – a login that arrived from a linked PC (devices/sync/kinds/logins.ts). */
   checkNow(id: string): Promise<void> { return this.monitor.checkNow(id); }
 
   /** Quota summaries; explicit refresh and activity share the automatic provider cadence (a window brought to the front is the person back: the working cadence, also while no turn runs). */
   async usage(refresh = false): Promise<UsageSummary[]> {
     if (refresh) await this.monitor.refreshAll();
     else this.monitor.activity(true);
-    return this.monitor.summaries();
+    return this.monitor.publish(); // sent too when it is new: no window holds an answer the others never got
   }
 
   /** In-process only (HTTP engines, model data): the vault's key, or the environment variable's value at this moment. */

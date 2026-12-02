@@ -24,7 +24,7 @@ const STUBS: Record<string, string> = {
   'lib/router.ts': `export const went = []; export const go = { settings: (section) => went.push(section ?? 'settings') };`,
   'lib/hotkeys.ts': `export const comboLabel = () => '';`,
   'lib/platform.ts': `export const platform = 'pwa'; export const bridge = undefined;`,
-  'lib/rpc.ts': 'export const rpc = { call: () => new Promise(() => {}) };',
+  'lib/rpc.ts': 'export const rpc = { call: () => new Promise(() => {}) }; export const errorText = (error) => String(error);',
   'lib/toasts.ts': 'export const toastError = () => {};',
   'lib/session.ts': 'export const can = () => false;',
   'lib/limits.ts': `const none = () => undefined; export const countdown = () => ''; export const fiveHourOf = none; export const leftOf = none;

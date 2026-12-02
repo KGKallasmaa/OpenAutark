@@ -9,7 +9,7 @@ import type { Db } from './db/database.ts';
 import type { Host } from './host.ts';
 import type { Engine, EngineFile } from './engines/types.ts';
 import type { ToolContext, ToolDef, ToolOutput, ToolSpec } from './tools/types.ts';
-import type { Agent, AgentTemplate, OrgNode, Space } from '../shared/model/org.ts';
+import type { Agent, AgentPatch, AgentTemplate, OrgNode, Space } from '../shared/model/org.ts';
 import type {
   Conversation, ConversationSettings, ConversationSummary, Member, Message, MessageMeta, SendMessageInput, StatusLine,
 } from '../shared/model/chat.ts';
@@ -40,7 +40,7 @@ import type { SecurityService } from './security/service.ts';
 export type * from './contracts/voice.ts';
 /** Addition (CTX4): skill modes on save and skills from agent files (augments contracts/models.ts). */
 export type * from './contracts/skills.ts';
-export type * from './contracts/calendar.ts'; // B-041 My day: calendar, sources, day, estimates (optional RuntimeServices members)
+export type * from './contracts/calendar.ts'; // B-041: the calendar and its sources (optional RuntimeServices members)
 export type * from './contracts/splits.ts'; // B-057: services.splits (SplitService), the dispatcher's split lanes
 export type * from './contracts/ledger.ts'; // services.ledger (the context ledger)
 
@@ -78,8 +78,11 @@ export interface OrgService {
   list(options?: { includeArchived?: boolean }): Agent[];
   get(id: string): Agent | undefined;
   require(id: string): Agent;
+  /** The agent's instructions: its SYSTEM.md now ('' without one) – the one place they live (agent-core). */
+  instructions(id: string): string;
   create(input: { name?: string; template?: string; role?: string; managerId?: string; spaceId?: string; instructions?: string; mode?: string; createdBy: string }): Agent;
-  update(id: string, patch: Partial<Agent>): Agent;
+  /** `patch.instructions`: the whole new SYSTEM.md, written before the row is saved. */
+  update(id: string, patch: AgentPatch): Agent;
   archive(id: string): void;
   /** O6: an archived agent back – under its old manager while that one is active, else the person. */
   restore(id: string): Agent;
@@ -87,8 +90,6 @@ export interface OrgService {
   avatarFileIds(): string[];
   templates(): AgentTemplate[];
   tree(): OrgNode[];
-  /** Live status line + ring ("working", "rendering intro"). Emits agent.activity. */
-  setStatus(id: string, status: Agent['status'], note?: string): void;
   /** Agents in the chain of command above `id` (direct manager first). */
   managers(id: string): Agent[];
   /** May `viewerId` ('human' or an agent) see/manage `targetId`? */
@@ -160,14 +161,14 @@ export interface DeliveryService {
 export interface TaskService {
   list(filter?: TaskFilter): TaskView[];
   get(id: string): TaskView | undefined;
-  /** `fromRun`: the run that caused it – its anchor message carries meta.fromRun. The owner is set (an agent, the person or a colleague). */
-  create(input: CreateTaskInput & { createdBy: string }, options?: { fromRun?: string }): TaskView;
+  /** The owner is set (an agent, the person or a colleague). A task never enters a chat (rebuild tasks P2): `conversationId` is the chat it was started from – its origin. `clientId`: a retry answers the first; `runtimeWidget`: the widget is the runtime's own. */
+  create(input: CreateTaskInput & { createdBy: string }, options?: { clientId?: string; runtimeWidget?: boolean }): TaskView;
   /** New work for `to` ("me", "team", an agent, the person or a colleague by id) – "team" picks one owner now (tasks/give.ts). */
-  createTo(input: Omit<CreateTaskInput, 'assigneeKind' | 'assigneeId'> & { createdBy: string }, to: string, options?: { fromRun?: string; team?: string; route?: Omit<NextRoute, 'at' | 'reason'> }): Promise<TaskView>;
+  createTo(input: Omit<CreateTaskInput, 'assigneeKind' | 'assigneeId'> & { createdBy: string }, to: string, options?: { team?: string; route?: Omit<NextRoute, 'at' | 'reason'> }): Promise<TaskView>;
   /** Fields; status 'waiting' with waitingOn sets a wait, 'open' ends it (a person's 'open' reopens finished work); plan, fact. */
   update(id: string, patch: TaskPatch, by: string, rev?: number): TaskView;
   /** Gives the task to `to` (as createTo); the receiver hears at once, the giver hears how it ends. */
-  give(id: string, to: string, by: string, input?: { note?: string; effort?: Effort; fact?: string; givenIn?: string }): Promise<TaskView>;
+  give(id: string, to: string, by: string, input?: { note?: string; effort?: Effort; fact?: string }): Promise<TaskView>;
   /** Ends it: done with what came out, or dropped with why; the one verification step runs on a done one with doneWhen. */
   finish(id: string, input: FinishInput, by: string): TaskView;
   /** Takes back the latest logged change of a task (or `changeId`) within 24 hours: the fields it changed come back (tasks/changes.ts). */
@@ -189,12 +190,12 @@ export interface TaskService {
   stopRepeating(id: string, by: string): TaskView;
   /** Tasks an agent owns that are not finished. */
   openFor(agentId: string): TaskView[];
-  /** The person's Stop: it waits on them ("Paused by you"); nothing runs on it until they or its owner move it on. */
+  /** The person's Stop: a wait on 'paused' (who stopped it); nothing runs on it until they or its owner move it on. */
   pause(id: string, by: string): TaskView;
   /** Ends a pause: open again, its owner goes on. */
   resume(id: string, by: string): TaskView;
   /** P5: hands checklist item `itemId` of task `id` to `to` – a linked task of its own, ticked there when done (tasks/checklist.ts). */
-  handOverItem(id: string, itemId: string, to: string, by: string, options?: { givenIn?: string }): Promise<TaskView>;
+  handOverItem(id: string, itemId: string, to: string, by: string): Promise<TaskView>;
   /** P5 "Run again": a finished task as a new one with its checklist, every tick reset, the same owners. */
   runAgain(id: string, by: string, input?: { title?: string }): Promise<TaskView>;
   /** P7: the person's one answer to a "Waiting on you" card – every task on it hears it and stops waiting (tasks/cards.ts). */
@@ -208,13 +209,13 @@ export interface OwnershipService {
   /**
    * `progressed`: the task moved in the turn, or a call did something (agents/turn-types.ts effectful) – it decides
    * between going on now and the doubling pause. Outcome 'stopped': the person stopped the turn – the task pauses.
-   * 'limit' / 'unavailable': no model or account could run it – retried within 30 min (`retryAfterMs` at the earliest).
+   * 'limit' / 'unavailable': no model or account could run it – no stall; the turn's own wake goes back (Einfach-Runde 2
+   * point 3, agents/dispatch-runs.ts), nothing is planned here.
    */
   afterTurn(input: {
     agentId: string; taskId: string; runId: string; progressed: boolean;
     outcome: 'done' | 'failed' | 'interrupted' | 'limit' | 'unavailable' | 'waiting' | 'stopped'; note?: string;
     approach?: string; plan?: string[];
-    retryAfterMs?: number; hold?: 'paid' | 'quota';
   }): void;
   /** On startup: older rows converted, one pass of the watcher, cut-off chat turns woken; returns how many tasks go on. */
   recover(input?: { interruptedRuns?: readonly string[] }): number;
@@ -260,8 +261,11 @@ export interface WakeQueue {
   claim(agentId: string, now?: number): Wake[];
   /** Removes finished wakes. */
   done(ids: string[]): void;
-  /** Un-claims wakes (e.g. admission refused); optionally postpones them. `notRun`: they were never run (B-054 P9: the claim is not an attempt). */
-  release(ids: string[], dueAt?: number, notRun?: boolean): void;
+  /**
+   * Un-claims wakes (e.g. admission refused); optionally postpones them. `notRun`: they were never run (B-054 P9: the claim
+   * is not an attempt). `restart`: a failed turn puts them back with this restart line (agents/dispatch-runs.ts).
+   */
+  release(ids: string[], dueAt?: number, notRun?: boolean, restart?: string): void;
   /** Agents with due, unclaimed wakes (dispatcher start / resume). */
   dueAgents(now?: number): string[];
   /** Agents whose unclaimed wakes became due in (from, to] (scheduler timer). */
@@ -285,7 +289,6 @@ export interface Scheduler {
   update(id: string, patch: Partial<Pick<Schedule, 'conversationId' | 'title' | 'spec' | 'payload' | 'active'>>, by?: string): Schedule;
   remove(id: string): void;
   list(filter?: { conversationId?: string; ownerId?: string; taskId?: string }): Schedule[];
-  runNow(id: string): void;
   /** Re-arm the single timer (called after changes, resume, clock jumps). */
   arm(): void;
   /** Next fire time for a spec (pure; used by UI previews and validation). */
@@ -378,8 +381,6 @@ export interface Subconscious {
   beforeTurn?(input: { agent: Agent; thread: string; conversationId?: string; taskId?: string; mode?: string; said?: string; woke?: string; taskText?: string; vision?: boolean; callId?: string; signal?: AbortSignal }): Promise<SubconsciousTrace | undefined>;
   /** Addition (01.11.2026), optional: a turn that never reached its engine gives back what beforeTurn gave it, a native turn the timeout decisions it could not take in (agents/native-timeout.ts); the next turn on the thread shows it. Never throws. */
   putBack?(agentId: string, thread: string, trace: SubconsciousTrace): void;
-  /** Addition (F26, 16.11.2026), optional: a forked part's first start – the call that condenses context items whose job is done, as beside the agent's own turns, on the part's own record (`thread`) with its brief as what wakes it; the part waits for it, bounded, and `signal` (its turn's stop) ends it. Returns how many items it condensed. Never throws. */
-  condensePart?(input: { agent: Agent; thread: string; conversationId?: string; brief: string; signal?: AbortSignal }): Promise<number>;
   /** Addition (01.11.2026), optional: the main AI's own call (tools/builtin/subconscious.ts): `ask` is any text; the answer is its tool output. Never throws. */
   ask?(input: { agent: Agent; conversationId?: string; thread?: string; taskId?: string; mode?: string; ask: string; context?: 'none' | 'recent' | 'chat'; signal?: AbortSignal }): Promise<string>;
   /** Addition (01.11.2026), optional: the person's Forget – a kept trace that mentions it goes. Never throws. */

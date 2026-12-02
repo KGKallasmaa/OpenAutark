@@ -4,8 +4,7 @@
 // Incoming ids are mapped back (realId) before anything is checked or stored. Projections also drop
 // what a person never sees: the owner's drafts, a message's secret handles, chat settings beyond the shared ones, agents'
 // instructions and policies, other people's devices and scopes, the owner's
-// settings and this PC's data folder. F13: a CEO edits agents and manages members, so they see those whole (ids projected)
-// – but for the owner's own agents without their SYSTEM.md (the caller says which, people/access.ts ownersOwnAgent).
+// settings and this PC's data folder. F13: a CEO edits agents and manages members, so they see those whole (ids projected).
 // Owns: the id mapping and the per-type projections. Never: decides access (people/access.ts).
 
 import { HUMAN_ID } from '../../shared/ids.ts';
@@ -39,7 +38,7 @@ export function realId(self: string, id: string | undefined): string | undefined
 
 /**
  * Chat settings a person sees: the shared look and history rule, (B-050 K1/K2) the default-1:1 mark with its pair in
- * their view and (B-078) where a sub-chat or thread sits (parentId, anchorId – chat and message ids), nothing of the
+ * their view and (B-078) where a sub-chat sits (parentId), nothing of the
  * owner's choices.
  */
 function sharedSettings(self: string, settings: ConversationSettings): ConversationSettings {
@@ -49,7 +48,6 @@ function sharedSettings(self: string, settings: ConversationSettings): Conversat
   if (settings.mode) out.mode = settings.mode;
   if (settings.hiddenFromList) out.hiddenFromList = true;
   if (settings.parentId) out.parentId = settings.parentId;
-  if (settings.anchorId) out.anchorId = settings.anchorId;
   if (settings.direct) {
     out.direct = true;
     if (settings.directPair?.length === 2) {
@@ -82,8 +80,14 @@ export function viewMessage(self: string, message: Message, nameOf?: (id: string
   return view;
 }
 
-/** A list row as the person sees it; `unread`, `important` (B-050 K4: the red badge) and the preview follow the person's cursor and visible time. */
-export function viewSummary(self: string, summary: ConversationSummary, own: { unread: number; important?: number; from: number }): ConversationSummary {
+/**
+ * A list row as the person sees it; `unread`, `important` (B-050 K4: the red badge) and the newest line (`last`: the row as
+ * messages.list gives it to the person – viewMessage, with `nameOf` for member lines – and only from their visible time on)
+ * follow the person's cursor and visible time.
+ */
+export function viewSummary(
+  self: string, summary: ConversationSummary, own: { unread: number; important?: number; from: number }, nameOf?: (id: string) => string | undefined,
+): ConversationSummary {
   const { draft: _draft, importantUnread: _important, ...rest } = summary; // the owner's counts are not the person's
   const view: ConversationSummary = {
     ...rest,
@@ -94,9 +98,8 @@ export function viewSummary(self: string, summary: ConversationSummary, own: { u
     unread: own.unread,
   };
   if ((own.important ?? 0) > 0) view.importantUnread = own.important;
-  if (summary.lastPreview && summary.lastPreview.at >= own.from) view.lastPreview = { ...summary.lastPreview, authorId: viewId(self, summary.lastPreview.authorId) };
-  else delete view.lastPreview;
-  if (summary.replies?.authorId) view.replies = { ...summary.replies, authorId: viewId(self, summary.replies.authorId) };
+  if (summary.last && summary.last.createdAt >= own.from) view.last = viewMessage(self, summary.last, nameOf);
+  else delete view.last;
   return view;
 }
 
@@ -125,15 +128,15 @@ export function viewTaskFor(s: Parameters<typeof chatTitleFor>[0], self: string,
 }
 
 /**
- * An agent as a colleague sees it: identity, place in the org and live status – no setup; F13 a CEO (`ceo`) edits it, so
- * with its setup – without its SYSTEM.md when it is the owner's own (`ownersOwn`, people/access.ts ownersOwnAgent).
+ * An agent as a colleague sees it: identity, place in the org and its pause – no setup; F13 a CEO (`ceo`) edits it, so
+ * with its setup. Its SYSTEM.md is never part of it (agents.instructions: rpc/handlers/org.ts).
  */
-export function viewAgent(self: string, agent: Agent, ceo = false, ownersOwn = false): Agent {
-  if (ceo) return { ...agent, ...(ownersOwn ? { instructions: '' } : {}), managerId: viewId(self, agent.managerId), createdBy: viewId(self, agent.createdBy) };
+export function viewAgent(self: string, agent: Agent, ceo = false): Agent {
+  if (ceo) return { ...agent, managerId: viewId(self, agent.managerId), createdBy: viewId(self, agent.createdBy) };
   return {
     id: agent.id, name: agent.name, role: agent.role, avatar: agent.avatar, spaceId: agent.spaceId, managerId: viewId(self, agent.managerId),
-    team: agent.team, instructions: '', mode: agent.mode, skills: [], modelPolicy: {} as Agent['modelPolicy'],
-    status: agent.status, statusNote: agent.statusNote, createdBy: viewId(self, agent.createdBy),
+    team: agent.team, mode: agent.mode, skills: [], modelPolicy: {} as Agent['modelPolicy'],
+    status: agent.status, createdBy: viewId(self, agent.createdBy),
     createdAt: agent.createdAt, updatedAt: agent.updatedAt, ...(agent.archivedAt !== undefined ? { archivedAt: agent.archivedAt } : {}),
   };
 }
@@ -141,7 +144,7 @@ export function viewAgent(self: string, agent: Agent, ceo = false, ownersOwn = f
 /** The directory entry of a person: no devices, invites or other people's scopes; F13 a CEO (`ceo`) manages members, so all of it. */
 export function viewPerson(self: string, person: Person, ceo = false): Person {
   if (ceo) return { ...person, id: viewId(self, person.id), managerId: viewId(self, person.managerId) };
-  const { devices: _devices, inviteOpenUntil: _invite, revokedAt: _revoked, ...rest } = person;
+  const { devices: _devices, revokedAt: _revoked, ...rest } = person;
   return { ...rest, id: viewId(self, person.id), managerId: viewId(self, person.managerId), scopes: person.id === self ? person.scopes : DEFAULT_PERSON_SCOPES };
 }
 

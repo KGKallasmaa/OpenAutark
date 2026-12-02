@@ -1,11 +1,11 @@
-// F25 stage 2 (16.11.2026): a WebRTC data channel (werift, rendezvous/rtc.ts) as a SocketLike (devices/channel.ts), so the
-// phone runs the usual pinned-key handshake and SecureChannel over it a second time – DTLS is only the outer wrapper,
-// never what this PC trusts. Text messages (the handshake, ≤ 4 KiB) go as strings. A binary channel frame is cut into
+// F25 stage 2 (16.11.2026): a WebRTC data channel (werift, PC ↔ PC: pc-rtc.ts) as a SocketLike (devices/channel.ts), so
+// the two PCs run the usual pinned-key handshake and SecureChannel over it – DTLS is only the outer wrapper, never what
+// this PC trusts. Text messages (the handshake, ≤ 4 KiB) go as strings. A binary channel frame is cut into
 // pieces [flags][bytes] of 16 KiB (flag MORE: another piece follows; every piece but the last is exactly 16 KiB, which
 // fits any SCTP max-message-size) and joined again here, up to the channel's 8 MiB frame limit.
-// Until the bridge marks the socket trusted (the handshake done, PhoneBridge.acceptRtc), at most 16 KiB arrive in all and
+// Until the link marks the socket trusted (the handshake done: mesh.ts accept, reach.ts), at most 16 KiB arrive in all and
 // binary data before the first text ends it – as on a tunnel (tunnel.ts). A piece out of shape ends it, and so does a
-// send buffer past 16 MiB: that way is too slow, and the phone's tunnel takes over.
+// send buffer past 16 MiB: that way is too slow, and the mesh redials (a tunnel takes over).
 // Owns: framing, those caps and the close semantics of one data channel. Never: ICE, signalling or trust decisions.
 
 import type { SocketLike } from '../channel.ts';
@@ -50,7 +50,8 @@ export class RtcSocket implements SocketLike {
   /** The handshake is done: the early caps end (the channel's own limits hold from here). */
   trusted(): void { this.trust = true; }
 
-  send(data: Buffer | string): void {
+  /** A string (a handshake text) or a channel frame – the link core hands Uint8Arrays (identity-sync P3), not Buffers. */
+  send(data: Uint8Array | string): void {
     if (this.closed) return;
     if (this.channel.bufferedAmount > MAX_BUFFERED) { this.close(1006, 'send buffer full'); return; }
     try {
@@ -61,7 +62,7 @@ export class RtcSocket implements SocketLike {
         offset += chunk.length;
         const piece = Buffer.allocUnsafe(1 + chunk.length);
         piece[0] = offset < data.length ? MORE : 0;
-        chunk.copy(piece, 1);
+        piece.set(chunk, 1);
         this.channel.send(piece);
       } while (offset < data.length);
     } catch {

@@ -192,7 +192,7 @@ try {
   let page, task;
   if (!resumeBaseline && !fixedOnly) {
   page = await open();
-  task = (await rpc.call('tasks.quickCreate', { text: 'Preserve this installer-test task' })).task;
+  task = (await rpc.call('tasks.addLine', { text: 'Preserve this installer-test task', clientId: 'installer-task' })).tasks[0];
   // A kept shortcut can be stale. This benign obsolete launcher exits without opening the app.
   await shortcut(path.join(process.env.SystemRoot, 'System32/cmd.exe'), '/c exit 0');
   say('Baseline: Restart through an obsolete Start-menu link');
@@ -210,7 +210,7 @@ try {
 
   feedVersion = '0.0.3';
   page = await open(); // explicit recovery from the baseline failure, before testing the fix
-  if (fixedOnly) task = (await rpc.call('tasks.quickCreate', { text: 'Preserve this installer-test task' })).task;
+  if (fixedOnly) task = (await rpc.call('tasks.addLine', { text: 'Preserve this installer-test task', clientId: 'installer-task' })).tasks[0];
   task ??= (await rpc.call('tasks.list')).find(item => item.title === 'Preserve this installer-test task');
   assert.ok(task, 'the task was created before the baseline upgrade');
   await shortcut(path.join(out, 'missing', 'No app.exe'));
@@ -236,7 +236,8 @@ try {
   await pause(10_000);
   const mainLog = await readFile(path.join(profile, 'logs/main.log'), 'utf8');
   const start = mainLog.lastIndexOf('starting 0.0.3');
-  assert.ok(start >= 0 && mainLog.slice(start).includes('update state: current'));
+  // 30.11.2026: a check without news writes nothing – the start check neither offered an update nor failed.
+  assert.ok(start >= 0 && !/update available|update check failed/.test(mainLog.slice(start)));
   assert.equal(createHash('sha256').update(await readFile(desktop)).digest('hex'), desktopHash, 'the existing desktop shortcut was retained');
   await writeFile(path.join(out, 'verification.json'), JSON.stringify({ baseline: fixedOnly ? 'not run in this probe' : 'updated without reopening through stale link', fixed: 'automatically reopened 0.0.3 with missing shortcut target', taskPreserved: true, updateState: 'current', updateStateEvidence: 'new process main log', desktopShortcutRetained: true, isolatedRuntimeWorkspace: true, product, appId: configId(id), realInstallationTouched: false }, null, 2));
   say('PASS: automatic new-version restart, retained data/shortcut, no repeated update offer');

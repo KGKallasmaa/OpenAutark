@@ -24,15 +24,15 @@ test('the person\'s line shows two bold ticks once the agent answered it – thr
   const h = setup();
   const line: Message = h.chats.send({ conversationId: h.chat.id, authorId: 'human', authorKind: 'human', body: 'Please confirm with OK' });
   const here = (agentId: string) => agentId === h.tom.id;
-  assert.equal(receiptFor(line, windowMembers(h, h.chat.id), here), 'delivered', 'stored on the agent\'s PC, not yet in a call: two thin ticks');
+  assert.equal(receiptFor(line, windowMembers(h, h.chat.id), here, here), 'delivered', 'stored on the agent\'s PC, not yet in a call: two thin ticks');
 
   const request = h.request({ runId: 'run_ok' });
   const plan = (await planTurn(h.services, request))!;
   finishTurn(h.services, plan, { ...h.routed(), lastSeq: line.seq }, request, h.attempt({ text: 'OK', stop: 'done' }), undefined);
 
-  assert.equal(receiptFor(line, windowMembers(h, h.chat.id), here), 'seen', 'the line was in the call: two bold ticks');
+  assert.equal(receiptFor(line, windowMembers(h, h.chat.id), here, here), 'seen', 'the line was in the call: two bold ticks');
   const later = h.chats.send({ conversationId: h.chat.id, authorId: 'human', authorKind: 'human', body: 'And one more thing' });
-  assert.equal(receiptFor(later, windowMembers(h, h.chat.id), here), 'delivered', 'a line written after the call has not been in one');
+  assert.equal(receiptFor(later, windowMembers(h, h.chat.id), here, here), 'delivered', 'a line written after the call has not been in one');
 });
 
 test('a turn that failed leaves the line at two thin ticks – it comes again, nothing proves it was in a call', async () => {
@@ -42,5 +42,5 @@ test('a turn that failed leaves the line at two thin ticks – it comes again, n
   const plan = (await planTurn(h.services, request))!;
   const error = { code: 'internal' as const, message: 'The model could not complete this turn.' };
   finishTurn(h.services, plan, { ...h.routed(), lastSeq: line.seq }, request, h.attempt({ text: '', stop: 'error', error }), undefined);
-  assert.equal(receiptFor(line, windowMembers(h, h.chat.id), (agentId) => agentId === h.tom.id), 'delivered');
+  assert.equal(receiptFor(line, windowMembers(h, h.chat.id), (agentId) => agentId === h.tom.id, (agentId) => agentId === h.tom.id), 'delivered');
 });

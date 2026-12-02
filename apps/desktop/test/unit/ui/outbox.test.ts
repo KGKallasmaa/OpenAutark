@@ -1,0 +1,158 @@
+// The page's one outbox (src/ui/lib/outbox.ts): an entry is there at once, survives a new page over the same storage,
+// lists oldest first under its own prefix only, and storage that throws keeps it in memory instead of failing the write.
+// Owns: these assertions. Never: IndexedDB itself (a map stands in for it).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Outbox, type KeyValue } from '../../../src/ui/lib/outbox.ts';
+
+interface Entry { id: string; at: number }
+const kind = { prefix: 'x:', key: (entry: Entry) => entry.id, at: (entry: Entry) => entry.at, valid: (value: unknown): value is Entry => typeof (value as Entry)?.id === 'string' };
+
+function memoryKv(): KeyValue & { map: Map<string, unknown> } {
+  const map = new Map<string, unknown>();
+  return {
+    map,
+    get: async (key) => map.get(key),
+    set: async (key, value) => { map.set(key, value); },
+    remove: async (key) => { map.delete(key); },
+    values: async (prefix) => [...map.entries()].filter(([key]) => key.startsWith(prefix)).map(([, value]) => value),
+  };
+}
+
+test('an entry survives a new page, lists oldest first and only under its prefix; a removed one is gone for both', async () => {
+  const kv = memoryKv();
+  kv.map.set('y:other', { id: 'other', at: 0 });
+  kv.map.set('x:junk', { nope: true });
+  const box = new Outbox(kind, kv);
+  await box.put({ id: 'b', at: 2 });
+  await box.put({ id: 'a', at: 1 });
+  const page = new Outbox(kind, kv);
+  assert.deepEqual((await page.list()).map((entry) => entry.id), ['a', 'b']);
+  assert.deepEqual(await page.get('b'), { id: 'b', at: 2 });
+  await page.remove('a');
+  assert.deepEqual((await new Outbox(kind, kv).list()).map((entry) => entry.id), ['b']);
+});
+
+test('storage that throws, or none at all, keeps the entry in memory', async () => {
+  const broken: KeyValue = { get: async () => { throw new Error('quota'); }, set: async () => { throw new Error('quota'); }, remove: async () => { throw new Error('quota'); }, values: async () => { throw new Error('quota'); } };
+  for (const kv of [broken, null]) {
+    const box = new Outbox(kind, kv);
+    await box.put({ id: 'kept', at: 1 });
+    assert.deepEqual((await box.list()).map((entry) => entry.id), ['kept']);
+    assert.equal(await box.run((store) => store.get('x:kept')), undefined);
+  }
+});
+
+// ---------------------------------------------------------------- the one send loop (Outbox.delivery)
+
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve)); };
+
+async function filled(ids: Array<[string, number]>) {
+  const box = new Outbox(kind, memoryKv());
+  for (const [id, at] of ids) await box.put({ id, at });
+  return box;
+}
+
+test('delivery sends oldest first, one at a time; sent and refused leave, the first waiting ends the round and stays', async () => {
+  const box = await filled([['c', 3], ['a', 1], ['b', 2], ['d', 4]]);
+  const seen: string[] = [];
+  let running = 0;
+  let overlap = false;
+  const answers: Record<string, 'sent' | 'refused' | 'waiting'> = { a: 'sent', b: 'refused', c: 'waiting', d: 'sent' };
+  const delivery = box.delivery(async (entry) => {
+    if (++running > 1) overlap = true;
+    await new Promise((resolve) => setImmediate(resolve));
+    running--;
+    seen.push(entry.id);
+    return answers[entry.id];
+  }, { connected: () => false });
+  await delivery.run();
+  assert.deepEqual(seen, ['a', 'b', 'c'], 'oldest first; nothing after the waiting one');
+  assert.equal(overlap, false);
+  assert.deepEqual((await box.list()).map((entry) => entry.id), ['c', 'd'], 'a waiting entry stays, the later one was not tried');
+});
+
+test('a call during a round runs one more round after it, and gets the same promise', async () => {
+  const box = await filled([['a', 1]]);
+  let release!: () => void;
+  let tries = 0;
+  const delivery = box.delivery(async () => {
+    tries++;
+    if (tries === 1) await new Promise<void>((resolve) => { release = resolve; });
+    return 'waiting';
+  }, { connected: () => false });
+  const round = delivery.run();
+  await settle();
+  assert.equal(delivery.run(), round);
+  assert.equal(delivery.run(), round, 'two calls in a round are still one more round');
+  release();
+  await round;
+  assert.equal(tries, 2);
+});
+
+test('a round that ended waiting comes back after 5 s, 10 s … while connected (tries start again after a sent); not while closed', async (t) => {
+  const { mock } = await import('node:test');
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const box = await filled([['a', 1]]);
+  let up = true;
+  let tries = 0;
+  let answer: 'sent' | 'waiting' = 'waiting';
+  const delivery = box.delivery(async () => { tries++; return answer; }, { connected: () => up });
+  await delivery.run();
+  assert.equal(tries, 1);
+  mock.timers.tick(4_999); await settle();
+  assert.equal(tries, 1, 'not before 5 s');
+  mock.timers.tick(1); await settle();
+  assert.equal(tries, 2);
+  mock.timers.tick(9_999); await settle();
+  assert.equal(tries, 2, 'the second wait is 10 s');
+  mock.timers.tick(1); await settle();
+  assert.equal(tries, 3);
+  mock.timers.tick(20_000); await settle();
+  assert.equal(tries, 4, 'the third wait is 20 s');
+  up = false;
+  mock.timers.tick(40_000); await settle();
+  assert.equal(tries, 5, 'the fourth wait ran; the round ended while closed, so no more timers');
+  mock.timers.tick(600_000); await settle();
+  assert.equal(tries, 5);
+  up = true;
+  answer = 'sent';
+  await delivery.run();
+  assert.equal(tries, 6);
+  assert.deepEqual(await box.list(), [], 'sent leaves');
+  await box.put({ id: 'b', at: 2 });
+  answer = 'waiting';
+  await delivery.run();
+  mock.timers.tick(4_999); await settle();
+  assert.equal(tries, 7);
+  mock.timers.tick(1); await settle();
+  assert.equal(tries, 8, 'after a sent the wait starts at 5 s again');
+});
+
+test('start runs a round after every (re)connect and every online; once', async () => {
+  const box = await filled([['a', 1]]);
+  const opens: Array<() => void> = [];
+  const onlines: Array<() => void> = [];
+  let tries = 0;
+  const delivery = box.delivery(async () => { tries++; return 'waiting'; }, { connected: () => false, onOpen: (fn) => opens.push(fn), onOnline: (fn) => onlines.push(fn) });
+  delivery.start();
+  delivery.start();
+  assert.equal(opens.length, 1);
+  assert.equal(onlines.length, 1);
+  assert.equal(tries, 0, 'start itself sends nothing');
+  opens[0](); await settle();
+  assert.equal(tries, 1);
+  onlines[0](); await settle();
+  assert.equal(tries, 2);
+});
+
+test('a list option picks the entries to try (the user passes some by)', async () => {
+  const box = await filled([['a', 1], ['b', 2]]);
+  const seen: string[] = [];
+  const delivery = box.delivery(async (entry) => { seen.push(entry.id); return 'sent'; }, { list: async () => (await box.list()).filter((entry) => entry.id !== 'a'), connected: () => false });
+  await delivery.run();
+  assert.deepEqual(seen, ['b']);
+  assert.deepEqual((await box.list()).map((entry) => entry.id), ['a']);
+});

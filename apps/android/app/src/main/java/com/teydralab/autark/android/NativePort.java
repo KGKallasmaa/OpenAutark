@@ -5,7 +5,7 @@
 // 'save' {url, name, mime} (1.12.2026: the app fetches that stored file of the PC into Downloads itself, going on after a
 // lost connection – PhoneDownloads; 'status' says save:true so the page asks), 'haptic' and 'shot' (16.11.2026: a picture of the app's own window for a feedback report – PixelCopy, longest side
 // SHOT_SIDE, JPEG 85, answered as 'shot' {data} or {error}) are handled here; 'card', 'switch', 'add', 'forget',
-// 'refused' (the PC refused the page's token) and 'wake' {id, key, name} (W 19.11.2026: wake a closed PC through the
+// 'refused' (the PC refused the page) and 'wake' {id, key, name} (W 19.11.2026: wake a closed PC through the
 // phone's own meeting-server link, answered 'woken' {id} or {id, error}; 'status' says wake:true so the page knows) go to
 // the activity (Listener). App → page: send(), with the latest
 // 'companies' and 'status' sent again to every new page, a crash report the person chose to send ('crash' {text},
@@ -58,6 +58,9 @@ import com.teydralab.autark.android.phoneuse.PhoneAudioAsk;
 import com.teydralab.autark.android.phoneuse.PhoneAudioText;
 import com.teydralab.autark.android.phoneuse.PlanHearing;
 import com.teydralab.autark.android.phoneuse.UseLink;
+import com.teydralab.autark.android.relay.Json;
+import com.teydralab.autark.android.relay.PageLink;
+import com.teydralab.autark.android.relay.PhoneConnection;
 import com.teydralab.autark.android.usage.UsageCount;
 import com.teydralab.autark.android.usage.UsageText;
 import org.json.JSONArray;
@@ -75,7 +78,7 @@ final class NativePort {
         void addCompany();
         /** Forget this phone (the current company): the same confirm as autark-app:forget. */
         void forget();
-        /** The PC refused the page's token (4401): the page goes to the next PC of the company that has not refused. */
+        /** The PC refused the page (4401): the page goes to the next PC of the company that has not refused. */
         void refused();
         /** W: wake the PC `id` whose wake helper key is `key`; the answer goes back with woken(). */
         void wake(String id, String key, String name);
@@ -93,7 +96,12 @@ final class NativePort {
     static final int HEAR_CHARS = 34 * 1024 * 1024;
     private final Activity activity;
     private final Supplier<String> origin;
+    /** P8: the current company's connection (its PageLink carries the page's frames), or null. */
+    private final Supplier<PhoneConnection> connection;
     private final Listener listener;
+    /** P8: the link the page's frames are attached to now, and the page's end of it. */
+    private PageLink attached;
+    private PageLink.Page sink;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final PhoneSpeech speech;
     private final PhoneDownloads downloads;
@@ -113,9 +121,10 @@ final class NativePort {
         try { send(new JSONObject().put("t", "bubble.state").put("available", available).put("out", out)); } catch (JSONException ignored) { /* never for booleans */ }
     };
 
-    NativePort(Activity activity, Supplier<String> origin, Listener listener) {
+    NativePort(Activity activity, Supplier<String> origin, Supplier<PhoneConnection> connection, Listener listener) {
         this.activity = activity;
         this.origin = origin;
+        this.connection = connection;
         this.listener = listener;
         this.speech = new PhoneSpeech(activity, (id) -> send(message("speechDone", "id", id)));
         this.downloads = new PhoneDownloads(activity, (name) -> send(message("saved", "name", name)));
@@ -140,6 +149,7 @@ final class NativePort {
         if (companies != null) send(companies);
         if (status != null) send(status);
         sendUsage();
+        attachLink(mine);
         sendPhoneAudio();
         BubblePull.listen(activity, bubble); // sends the current state to this page at once
         sendCrash();
@@ -255,7 +265,7 @@ final class NativePort {
      */
     void status(String pc, boolean connected, int online, int total, long limitUntil) {
         try {
-            status = new JSONObject().put("t", "status").put("connected", connected).put("wake", true).put("hear", true).put("save", true).put("clip", true);
+            status = new JSONObject().put("t", "status").put("connected", connected).put("wake", true).put("hear", true).put("clip", true);
             if (pc != null) status.put("pc", pc);
             if (total > 0) status.put("online", online).put("total", total);
             if (limitUntil > 0) status.put("limit", limitUntil);
@@ -310,6 +320,9 @@ final class NativePort {
 
     /** The page goes (a new document, the app page left, dispose): its port, voice, speech and half-received file end. */
     void close() {
+        if (attached != null && sink != null) attached.detach(sink); // P8: its topics go at the device too
+        attached = null;
+        sink = null;
         if (voice) voice(false, null);
         mixStop(null);
         if (port != null) { try { port.close(); } catch (IllegalStateException ignored) { /* already closed */ } }
@@ -320,14 +333,16 @@ final class NativePort {
     }
 
     private void receive(String data) {
+        if (data != null && data.startsWith("{\"t\":\"link\"")) { linkFrame(data); return; } // P8: the page's frames, parsed once
         JSONObject in;
         try { in = new JSONObject(data == null ? "" : data); } catch (JSONException error) { Log.w(TAG, "not JSON"); return; }
         switch (in.optString("t")) {
+            case "link": linkFrame(data); break;
+            case "frame": frame(text(in, "key"), text(in, "html"), text(in, "policy")); break;
             case "colors": SystemBars.apply(text(in, "top"), text(in, "bottom")); break;
             case "speak": speech.speak(text(in, "id"), text(in, "text"), text(in, "lang")); break;
             case "stopSpeech": speech.stop(); break;
             case "download": downloads.chunk(text(in, "name"), text(in, "mime"), text(in, "data"), in.optBoolean("last"), in.optInt("seq", -1)); break;
-            case "save": if (!PhoneDownloads.save(activity, origin.get(), text(in, "url"), text(in, "name"), text(in, "mime"), (name) -> send(message("saved", "name", name)))) { Log.w(TAG, "save: not a stored file of this page"); PhoneDownloads.notSaved(activity); } break;
             case "haptic": if (view != null) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); break;
             case "card": listener.card(text(in, "name"), text(in, "avatar")); break;
             case "switch": { String id = text(in, "id"); if (id != null) listener.switchCompany(id); break; }
@@ -352,6 +367,42 @@ final class NativePort {
         }
     }
 
+    /** P8: the page's frames reach the company's device through the current connection's link (main thread: it only hands them over). */
+    private void attachLink(WebMessagePort mine) {
+        PhoneConnection current = connection.get();
+        if (current == null) return;
+        attached = current.pageLink();
+        sink = new PageLink.Page() {
+            @Override public void frame(java.util.Map<String, Object> frame) { sendText(mine, Json.write(Json.map("t", "link", "f", frame))); }
+            @Override public void state(boolean up, String pc) { sendText(mine, Json.write(pc == null ? Json.map("t", "link.state", "up", up) : Json.map("t", "link.state", "up", up, "pc", pc))); }
+        };
+        attached.attach(sink);
+    }
+
+    /** P8: one frame of the page ({t:'link', f}) to its link. */
+    private void linkFrame(String data) {
+        PageLink target = attached;
+        if (target == null) return;
+        java.util.Map<String, Object> message;
+        try { message = Json.object(data); } catch (IllegalArgumentException error) { return; }
+        Object frame = message.get("f");
+        if (frame instanceof java.util.Map) {
+            @SuppressWarnings("unchecked") java.util.Map<String, Object> map = (java.util.Map<String, Object>) frame;
+            target.fromPage(map);
+        }
+    }
+
+    /** P8: an ```app frame the page fetched over the link: the entrance keeps it; the page hears where. */
+    private void frame(String key, String html, String policy) {
+        PhoneConnection current = connection.get();
+        String path = current == null ? null : current.frame(key, html, policy);
+        try { send(new JSONObject().put("t", "frame").put("key", key == null ? "" : key).put("ok", path != null)); } catch (JSONException ignored) { /* never for these values */ }
+    }
+
+    /** App → this page's port as it was when the frame left (a newer page never gets an older one's frames). Any thread. */
+    private void sendText(WebMessagePort target, String text) {
+        main.post(() -> { if (port == target) target.postMessage(new WebMessage(text)); });
+    }
     private void voice(boolean on, String kind) {
         voice = on;
         listener.voiceLive(on, kind);

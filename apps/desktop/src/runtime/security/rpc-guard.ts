@@ -1,23 +1,24 @@
 // Who may make an RPC call that changes something (Sicher-Runde 19.11.2026, FX1). The person is an owner session marked
 // `person` – the desktop window, main's link, the in-memory person token (protocol.ts) – and the person's paired phone (a
-// device scope; its tier still applies, rpc/table.ts). Everything else with the owner's scope is NOT the person: an
+// device scope; the method's transport rule still applies, rpc/table.ts). Everything else with the owner's scope is NOT the person: an
 // agent's own `wf` (its id, http/ws.ts) and whatever read <data>/runtime.json (no id: a shell, a script, another
 // company's runtime). For those:
-// - the security setup (security.saveTopic, security.answer, settings.update with `security`) and the links that make a
-//   new device or person token (pwa.link, phone.pairLink, people.invite – such a token is a person session, REVIEW-2 5) are
-//   refused in every mode, the rest of rpc-map.ts PERSON_ONLY (exports, restore, linked PCs) in Secure mode – Trust AI
-//   stays the open system;
+// What each method needs is its own declaration (rpc/table.ts add, security/rpc-needs.ts):
+// - the person's own steps – the security setup (security.saveTopic, security.answer, settings.update with `security`)
+//   and whatever makes a new device or person token (such a token is a person session, REVIEW-2 5) – are refused in every mode ('person'), what hands out power (exports, restore, linked
+//   PCs: 'person-secure') in Secure mode – Trust AI stays the open system;
 // - an approval request's to-do (client id apr:…, tasks/approval-todo.ts) is not finished, changed or removed through
 //   the tasks/todos methods – it ends with the person's answer (REVIEW-2 11);
-// - every other method that changes something passes the switch a tool call of its kind passes (rpc-map.ts): an agent's
-//   `wf` through the same gate (open, or the approval request and its wait, or closed); a session without an agent's
-//   name has nobody to ask for, so only what is open passes. In Trust AI mode the gate opens all but its three switches.
+// - every other method that changes something passes the switch it declares (a tool call of its kind passes the same):
+//   an agent's `wf` through the same gate (open, or the approval request and its wait, or closed); a session without an
+//   agent's name has nobody to ask for, so only what is open passes. In Trust AI mode the gate opens all but its three switches.
 // 02.12.2026 (task_52zcqqxn): while a running turn of the calling agent works on a task someone else ended or gave away
 // (tasks/taken.ts), its `wf` makes no change that is not open – the same stop as the tool registry's (tools/task-taken.ts):
 // in Demo Workshop the key went into the vault and the account was added by `wf call` after the to-do was dropped.
 // rpc/table.ts wraps every method's handler with checkCall. answerAs() is the one rule for an answer to a security request
-// (security.answer and the request's to-do, tasks/human.ts): 'setting'/'place' only with the 'settings' tier, else 'once'.
-// Owns: the person test, the refusals' words and answerAs. Never: the method table (rpc-map.ts) or a decision (policy.ts).
+// (security.answer and the request's to-do, tasks/human.ts): 'setting'/'place' only from the owner's window or phone, else 'once'.
+// Owns: the person test, the refusals' words and answerAs. Never: a method's need (its registration declares it) or a
+// decision (policy.ts).
 
 import type { ClientScope } from '../../shared/api/protocol.ts';
 import { WorkforceError } from '../../shared/errors.ts';
@@ -26,12 +27,10 @@ import { securityOf } from '../../shared/model/system.ts';
 import type { HandlerContext } from '../rpc/table.ts';
 import type { SecurityActor } from '../../shared/model/security-log.ts';
 import { fingerprintOf } from './policy.ts';
-import { methodNeed } from './rpc-map.ts';
+import { resolveNeed, type RpcNeed } from './rpc-needs.ts';
 import { approvalIdOf } from '../tasks/approval-todo.ts';
 import { takenTurnLine } from '../tasks/taken.ts';
 
-/** The person's own methods in every mode; the rest of rpc-map.ts PERSON_ONLY only in Secure mode. */
-const ALWAYS_PERSON: ReadonlySet<string> = new Set(['security.saveTopic', 'security.answer', 'pwa.link', 'phone.pairLink', 'people.invite']);
 /** The tasks/todos methods that only read a to-do (an approval to-do stays readable). */
 const TODO_READS: ReadonlySet<string> = new Set(['tasks.get', 'tasks.list', 'todos.list']);
 
@@ -61,8 +60,11 @@ export function requireTrustAgreementActor(ctx: Pick<HandlerContext, 'scope' | '
   return { kind: 'agent', id: scope.agentId, name: agent.name };
 }
 
-/** Throws (forbidden, my own words) when this session may not make the call now; waits like a tool call when the gate asks. */
-export async function checkCall(method: string, params: unknown, ctx: Pick<HandlerContext, 'scope' | 'services' | 'signal'>): Promise<void> {
+/**
+ * Throws (forbidden, my own words) when this session may not make the call now; waits like a tool call when the gate asks.
+ * `declared`: what the method declared at its registration.
+ */
+export async function checkCall(method: string, declared: RpcNeed, params: unknown, ctx: Pick<HandlerContext, 'scope' | 'services' | 'signal'>): Promise<void> {
   // Refuse in Secure before the generic gate can create an approval request.
   if (method === 'security.saveTrustAgreement') requireTrustAgreementActor(ctx);
   if (!ctx.scope || ctx.scope.kind !== 'owner' || !notPerson(ctx.scope)) return; // no scope: the runtime itself (an internal call)
@@ -70,7 +72,7 @@ export async function checkCall(method: string, params: unknown, ctx: Pick<Handl
   const p = params && typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : {};
   if (method === 'companies.tool') return companyTool(ctx);
   if (approvalTodo(method, p, ctx)) throw new WorkforceError('forbidden', `This to-do is ${personName(ctx)}'s answer to a security request; it ends when they answer it – on their Tasks page or in Settings › Security –, and their answer reaches me as a wake.`);
-  const need = methodNeed(method, p, agentId);
+  const need = resolveNeed(declared, p, agentId);
   if (need.kind === 'open') return;
   const taken = agentId ? takenTurnLine(ctx.services, agentId) : undefined; // task_52zcqqxn: no outside step after its task was taken
   if (taken) throw new WorkforceError('forbidden', `Refused: wf ${method} is an outside step. ${taken}`);
@@ -78,7 +80,7 @@ export async function checkCall(method: string, params: unknown, ctx: Pick<Handl
   const security = (ctx.services as Partial<Pick<HandlerContext['services'], 'security'>> | undefined)?.security;
   // Trust AI mode stays the open system (owner 19.11.2026): only the security setup itself, the answers to its requests and
   // the links that mint a person's session are the person's there; exports, restore and linked PCs are theirs in Secure mode.
-  if (need.kind === 'person' && (ALWAYS_PERSON.has(method) || method === 'settings.update' || modeOf(security) !== 'trust')) throw new WorkforceError('forbidden', personOnlyText(method, name));
+  if (need.kind === 'person' && (need.always || modeOf(security) !== 'trust')) throw new WorkforceError('forbidden', personOnlyText(method, name));
   if (need.kind === 'person') return;
   if (!security) return; // a runtime without the security service (narrow test rigs): nothing to gate by
   const summary = method === 'settings.update' ? `Change settings: ${Object.keys(p).join(', ') || 'none'}` : `wf ${method}${need.path ? ` ${need.path}` : ''}`;
@@ -114,21 +116,19 @@ export function personOnlyText(method: string, name: string): string {
   if (method === 'security.answer') return `Answering a security request is ${name}'s own step; their answer reaches me as a wake.`;
   if (method === 'security.saveTopic') return `${name} saves the security texts in Settings › Security. In Trust AI mode I change an agreement in its file under security/trust/ when ${name} clearly wants that change.`;
   if (method === 'settings.update') return `The security mode and its switches are ${name}'s; they change them in Settings › Security.`;
-  if (method === 'pwa.link' || method === 'phone.pairLink' || method === 'people.invite') return `A link for a new phone, browser or person is ${name}'s own step: they add it in Settings › Devices › Add a device. I tell ${name} what it is for, and they make it there.`;
   return `${method} is ${name}'s own step: the app takes it only from ${name} themselves – Autark's window or their phone –, never from a wf or a script. I tell ${name} what it is for, and they do it there.`;
 }
 
 /**
  * The answer a session gives a security request: refused for an owner session that is not the person and for an agent
- * or a linked PC's runtime; 'setting'/'place' (they open a switch) only with the 'settings' tier – a to-do-only phone or
- * a colleague answers 'once' instead. `scope` undefined: the runtime itself (no RPC caller) – the answer stands.
+ * or a linked PC's runtime; 'setting'/'place' (they open a switch) only from the owner's window or phone – a colleague
+ * answers 'once' instead. `scope` undefined: the runtime itself (no RPC caller) – the answer stands.
  */
 export function answerAs(scope: ClientScope | undefined, answer: ApprovalAnswer): ApprovalAnswer {
   if (!scope) return answer;
   if (notPerson(scope) || scope.kind === 'agent' || scope.kind === 'external') throw new WorkforceError('forbidden', 'A security request is answered by the person themselves.');
   if (answer !== 'setting' && answer !== 'place') return answer;
-  const settings = scope.kind === 'owner' || (scope.kind === 'device' && scope.capabilities.includes('settings'));
-  return settings ? answer : 'once';
+  return scope.kind === 'owner' || scope.kind === 'device' ? answer : 'once';
 }
 
 function personName(ctx: Pick<HandlerContext, 'services'>): string {
