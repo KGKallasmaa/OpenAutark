@@ -7,7 +7,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { finishTurn } from '../../../src/runtime/agents/turn-finish.ts';
+import { finishTurn, takeRepairNotes } from '../../../src/runtime/agents/turn-finish.ts';
 import { planTurn } from '../../../src/runtime/agents/turn-prepare.ts';
 import { ChatOutbox } from '../../../src/runtime/agents/chat-out.ts';
 import { isStaleMessageGroup, type WakeGroup } from '../../../src/runtime/agents/dispatch-groups.ts';
@@ -89,12 +89,13 @@ test('a shutdown cut posts nothing (the partial text is the journal\'s Answer); 
 // 15.11.2026 privacy fix (found at the installed 0.3.6, chat/addressed.ts): the net answers only a person's line delivery gave
 // this agent as its own. A colleague given a task in the person's chat had posted its closing text there – the person's line
 // to the manager stood unseen in its input. Negative: a line to someone else (before or after the join, in the same
-// millisecond, by @mention or by the responder pick); positive: a direct line and one addressed into a running task turn.
+// millisecond, by @mention or because another agent is the top agent); positive: a direct line and one addressed into a running task turn.
 function room(agents: 'ida' | 'ida+tom', options: { sameTick?: boolean } = {}) {
   const h = setup();
   const logged: string[] = [];
   h.services.log = { ...h.services.log, info: (message: string) => { logged.push(message); } } as typeof h.services.log;
   const ida = h.org.add(agent('ag_ida', 'Ida'));
+  if (agents === 'ida+tom') h.tom.managerId = ida.id; // Ida is the chat's one top agent: a line without @ is hers
   const chat = h.chats.create({ title: 'Report', agentIds: agents === 'ida' ? [ida.id] : [ida.id, h.tom.id], createdBy: HUMAN_ID });
   const finish = async (reason: TurnRequest['reason'], options: { lastSeq?: number; steeredSeq?: number } = {}) => {
     const request = h.request({ conversationId: chat.id, reason, control: { lastSeq: options.lastSeq ?? 0, steeredSeq: options.steeredSeq ?? 0 } });
@@ -121,7 +122,7 @@ test('privacy: a colleague given a task in the person\'s chat posts nothing – 
   }
 });
 
-test('privacy: a member woken by a colleague posts nothing – the person\'s unseen line was to someone else (@mention, responder pick)', async () => {
+test('privacy: a member woken by a colleague posts nothing – the person\'s unseen line was to someone else (@mention, top agent)', async () => {
   const mentioned = room('ida+tom');
   mentioned.chats.send({ conversationId: mentioned.chat.id, authorId: HUMAN_ID, body: '@Ida please write the report', mentions: ['ag_ida'] });
   mentioned.chats.send({ conversationId: mentioned.chat.id, authorId: 'ag_ida', body: '@Tom please start', mentions: [mentioned.tom.id] });
@@ -129,10 +130,10 @@ test('privacy: a member woken by a colleague posts nothing – the person\'s uns
   assert.deepEqual(mentioned.tomLines(), [], 'an @mention of Ida is never Tom\'s');
   assert.equal(mentioned.net(), 0);
 
-  const picked = room('ida+tom'); // no decision model: the lead (Ida) takes a line without @
+  const picked = room('ida+tom'); // Tom reports to Ida: she is the top agent and takes a line without @
   picked.chats.send({ conversationId: picked.chat.id, authorId: HUMAN_ID, body: 'Who writes the report?' });
   await picked.finish('task');
-  assert.deepEqual(picked.tomLines(), [], 'the responder is Ida, not Tom');
+  assert.deepEqual(picked.tomLines(), [], 'the top agent is Ida, not Tom');
   assert.equal(picked.net(), 0);
 });
 
@@ -151,4 +152,49 @@ test('privacy fix keeps the net: a person\'s line to the agent, and one addresse
   await during.finish('task', { lastSeq: input, steeredSeq: asked.seq });
   assert.deepEqual(during.tomLines(), ['Done with the task.'], 'the line addressed into the running task turn');
   assert.equal(during.net(), 1);
+});
+
+test('30.11.2026: a turn that did not end done tells the agent next time what did not arrive – the cut block and a refused one', async () => {
+  for (const stop of ['error', 'interrupted', 'limit'] as const) {
+    const h = rig();
+    const out = new ChatOutbox(h.services, { agentId: h.tom.id, runId: 'run_1' });
+    out.text(`<chat to="ch_nowhere">Refused.</chat>\n<chat to="${h.other.id}">Half a sent`);
+    await out.done();
+    await h.finish({ text: '', stop }, { out });
+    const notes = takeRepairNotes(h.services, h.tom.id, (await planTurn(h.services, h.request()))!.thread);
+    assert.equal(notes.length, 2, `${stop}: ${notes.join(' | ')}`);
+    assert.match(notes[0], /ch_nowhere.*was not posted/);
+    assert.equal(notes[1], `My <chat to="${h.other.id}"> block was cut off when the turn ended and was not posted.`);
+    assert.ok(!h.tomLines(h.other.id).some((message) => message.body.includes('Half a sent')), 'an unfinished block is never posted');
+  }
+});
+
+test('30.11.2026: a done turn without any text while a person\'s line awaited it leaves one note – none once it said something there', async () => {
+  const silent = rig();
+  const notesOf = async (h: ReturnType<typeof rig>) => takeRepairNotes(h.services, h.tom.id, (await planTurn(h.services, h.request()))!.thread);
+  await silent.finish({ text: '  \n', stop: 'done' });
+  const notes = await notesOf(silent);
+  assert.equal(notes.length, 1, notes.join(' | '));
+  assert.match(notes[0], /without any text/);
+  assert.ok(notes[0].includes(`<chat to="${silent.other.id}">`), 'it names the chat that waits');
+  assert.deepEqual(silent.tomLines(silent.other.id), [], 'nothing is posted for it');
+
+  const tool = rig(); // wf send or a tool posted there under this run
+  tool.chats.send({ conversationId: tool.other.id, authorId: tool.tom.id, authorKind: 'agent', runId: tool.request().runId, body: 'Friday.' });
+  await tool.finish({ text: '', stop: 'done' });
+  assert.deepEqual(await notesOf(tool), []);
+
+  const spoke = rig(); // the safety net posts the final text: nothing is missing
+  await spoke.finish({ text: 'Friday still holds.', stop: 'done' });
+  assert.deepEqual(await notesOf(spoke), []);
+});
+
+test('30.11.2026: a failed turn without an open or refused block leaves no delivery note', async () => {
+  const h = rig();
+  const out = new ChatOutbox(h.services, { agentId: h.tom.id, runId: 'run_1' });
+  out.text(`<chat to="${h.other.id}">Whole.</chat> Then prose naming <chat> only.`);
+  await out.done();
+  await h.finish({ text: '', stop: 'error' }, { out });
+  assert.deepEqual(takeRepairNotes(h.services, h.tom.id, (await planTurn(h.services, h.request()))!.thread), []);
+  assert.deepEqual(h.tomLines(h.other.id).map((message) => message.body), ['Whole.']);
 });

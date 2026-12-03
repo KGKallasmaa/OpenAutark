@@ -1,16 +1,21 @@
 // How a linked PC is reached: the address list a PC advertises (merge), the first socket of several
 // dials, and one handshake over the routes in order (direct addresses at once, then a tunnel).
-// Owns: seenText, mergeAddresses, firstOpen, openChannel, the MeshMeeting shape. Never: stores anything, retries, or knows
+// Owns: seenText, mergeAddresses with addressesPatch (what a linked PC's device.addresses changes), firstOpen, openChannel, the MeshMeeting and MeshCompany shapes. Never: stores anything, retries, or knows
 // the mesh's links – devices/mesh.ts decides what to do with the channel or the refusal.
 
 import { WorkforceError } from '../../shared/errors.ts';
+import type { DeviceCaps } from '../../shared/model/devices.ts';
 import { ageText } from '../knowledge/age.ts';
 import { REFUSED_CLOSE, connectSecure, type SecureChannel, type SocketLike } from './channel.ts';
-import type { Signer } from './handshake.ts';
+import type { Signer } from '../../shared/link/index.ts';
 import { validAddress } from './pair-proof.ts';
 import type { DeviceRecord } from './repo.ts';
+import { staggerWays } from '../flow/stagger.ts';
+import { NoWay } from '../flow/ways.ts';
 
 export const MAX_ADDRESSES = 8;
+/** How long one address dials alone before the next one starts too (a LAN or a direct tailnet path opens well within it). */
+export const STAGGER_MS = 250;
 
 /** The meeting server's ways to a linked PC (devices/rendezvous/service.ts; the mesh dials them). */
 export interface MeshMeeting {
@@ -21,6 +26,13 @@ export interface MeshMeeting {
   rtc?(device: DeviceRecord): Promise<SocketLike> | undefined;
   /** A tunnel through the server – the last fallback; undefined when that PC is not there. */
   tunnel(device: DeviceRecord): Promise<SocketLike> | undefined;
+}
+
+/** identity-sync P5: the company's part of a link (runtime/company) – this device's signed rows for the hello, and trust by a row. */
+export interface MeshCompany {
+  rows(): readonly unknown[];
+  /** True when the device with this key and id, unknown here, showed a row of a device in my list (now taken). */
+  admit(rows: unknown[], key: string, claimedId: string): Promise<boolean>;
 }
 
 /** "last seen 5 min ago" for the not-reachable message (agents and the status line read it). */
@@ -40,18 +52,28 @@ export function mergeAddresses(received: readonly string[], known: readonly stri
   return [...fresh, ...older].slice(0, MAX_ADDRESSES);
 }
 
+/**
+ * What `device.addresses` from a linked PC changes on its row (only what differs): its own list becomes the truth plus at
+ * most one older address, and its caps as it sends them (a phone attached to that PC shows in every PC's prompt).
+ */
+export function addressesPatch(record: Pick<DeviceRecord, 'addresses' | 'caps'>, params: unknown): { addresses?: string[]; caps?: DeviceCaps } {
+  const sent = (params ?? {}) as { addresses?: unknown; caps?: unknown };
+  const list = Array.isArray(sent.addresses) ? sent.addresses.filter((item): item is string => typeof item === 'string' && validAddress(item)).slice(0, MAX_ADDRESSES) : [];
+  const next = mergeAddresses(list, record.addresses);
+  const caps = sent.caps && typeof sent.caps === 'object' && !Array.isArray(sent.caps) ? (sent.caps as DeviceCaps) : undefined;
+  return {
+    ...(JSON.stringify(next) !== JSON.stringify(record.addresses) ? { addresses: next } : {}),
+    ...(caps && JSON.stringify(caps) !== JSON.stringify(record.caps) ? { caps } : {}),
+  };
+}
+
 /** The first socket of several dials that opens (the others close as they open); rejects when all fail. */
-export function firstOpen(opens: Array<() => Promise<SocketLike>>): Promise<SocketLike> {
-  return new Promise((resolve, reject) => {
-    let left = opens.length;
-    let won = false;
-    for (const open of opens) {
-      open().then(
-        (socket) => { if (won) socket.close(); else { won = true; resolve(socket); } },
-        (error: unknown) => { if (--left === 0 && !won) reject(error); },
-      );
-    }
-  });
+export async function firstOpen(opens: Array<() => Promise<SocketLike>>): Promise<SocketLike> {
+  // Einfach-Runde 2, point 6: in their order, not all at once – the next dial starts when the one before failed or after
+  // STAGGER_MS without a socket (flow/stagger.ts), dials not started yet never start, and the error is the last dial's.
+  const ways = opens.map((open, index) => ({ name: `address ${index + 1}`, run: () => open() }));
+  try { return (await staggerWays(ways, { staggerMs: STAGGER_MS, drop: (socket) => socket.close() })).value; }
+  catch (error) { throw error instanceof NoWay && error.cause !== undefined ? error.cause : error; }
 }
 
 /**

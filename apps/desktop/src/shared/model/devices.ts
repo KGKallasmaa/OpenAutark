@@ -74,6 +74,17 @@ export function compareAppVersions(a: string, b: string): number {
 
 export interface Device {
   id: string;
+  /**
+   * identity-sync P4 (30.11.2026): the device's number in the company's devices list – what the AI, its tools (`device: 3`)
+   * and stamps (`u.d.c`) say; the next free number for ever. Absent only before it got one (a removed row from before).
+   */
+  n?: number;
+  /** P4: the number of the user this device belongs to (runtime/numbers). */
+  user?: number;
+  /** That user's name as the numbers island names them (the legend's) – read when the row goes out (devices/mesh.ts view), never stored. */
+  userName?: string;
+  /** P4: communication only – no tools, no computer use, no agent runs there (identity-sync §3.2). */
+  commOnly?: boolean;
   name: string; // "Laptop Küche"
   kind: DeviceKind;
   role: DeviceRole;
@@ -91,14 +102,21 @@ export interface Device {
    * own device (everything the same). An employee's PC may not run tools on this PC.
    */
   personId?: string;
-  /** B-081: this PC joined that PC – as its CEO (everything the same) or as an employee there (files stay there). */
-  joinedAs?: 'ceo' | 'employee';
+  /**
+   * B-081: this PC joined that PC – as its CEO (everything the same) or as an employee there (files stay there).
+   * identity-sync P5: 'colleague' – another member's device, in the devices list but not linked until P6 decides what
+   * colleagues share (runtime/company/rules.ts relationOf).
+   */
+  joinedAs?: 'ceo' | 'employee' | 'colleague';
   /** 19.11.2026: a linked PC that said goodbye before a deliberate stop (device.bye); gone again once its link is back. */
   away?: DeviceAway;
   /** G (22.11.2026): this PC's connection to it now, while measured (never stored). */
   link?: LinkQuality;
-  /** 24.11.2026: this linked PC refuses the plan logins this PC sends it ('forbidden'; runtime/devices/logins-refused.ts, memory only) – Settings › Devices says so. */
-  loginsRefused?: { at: number };
+  /**
+   * identity-sync P2 (30.11.2026): this linked PC is below the version floor (runtime/devices/floor.ts) – its link is up
+   * but carries only its update; `version` as it last said (absent: unknown). Memory only, while that link is up.
+   */
+  outdated?: { version?: string };
 }
 
 export interface PwaState {

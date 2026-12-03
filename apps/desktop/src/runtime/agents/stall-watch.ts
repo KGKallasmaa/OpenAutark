@@ -6,6 +6,8 @@
 // is our own engine process, so no account cools – accounts/failure.ts). One unref'd timer per
 // attempt, re-armed when it fires and when the last running call ends – never per event. B-080: quietMs is how long
 // the engine was silent at the cut (the run note says "silent 10 min", not the attempt's whole length).
+// Einfach-Runde 29.11.2026: the cut's error carries details.quietMs, so the restarted turn's one line (restart-note.ts) can say
+// how long the engine was silent.
 // B-059 #22: a timer that fires more than SLEEP_GAP_MS after it was due means the PC slept (or the process was
 // suspended) – the engine was not silent: the quiet time starts again instead of a cut and an account cooling.
 // B-059: overrun() – the turn grew past its ceiling (agents/repeat-watch.ts) – cuts the attempt through the same signal
@@ -15,6 +17,7 @@
 // dispatcher or the person already stopped (their abort wins: the parent signal).
 
 import { WorkforceError, type WorkforceErrorData } from '../../shared/errors.ts';
+import { realTimers, type Timers } from '../flow/timers.ts';
 
 export const STALL_IDLE_MS = 10 * 60_000;
 export const STALL_TOOL_MS = 45 * 60_000;
@@ -26,28 +29,18 @@ export const SLEEP_GAP_MS = 60_000;
 /** Shortest re-arm, so a late timer never spins. */
 const MIN_ARM_MS = 1000;
 
-export interface StallTimers {
-  set(fn: () => void, ms: number): unknown;
-  clear(handle: unknown): void;
-}
-
-const NODE_TIMERS: StallTimers = {
-  set: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer; },
-  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
-
 export interface StallWatchDeps {
   now: () => number;
   /** The turn's own signal (Stop, urgent interrupt, shutdown). */
   parent: AbortSignal;
-  timers?: StallTimers;
+  timers?: Timers;
   idleMs?: number;
   toolMs?: number;
 }
 
 /** The error a stalled attempt ends with (code 'unavailable': an outage, not a model failure). */
-export function stallError(): WorkforceErrorData {
-  return { code: 'unavailable', message: STALL_MESSAGE, details: { stalled: true } };
+export function stallError(quietMs?: number): WorkforceErrorData {
+  return { code: 'unavailable', message: STALL_MESSAGE, details: { stalled: true, ...(quietMs !== undefined ? { quietMs } : {}) } };
 }
 
 export class StallWatch {
@@ -68,6 +61,8 @@ export class StallWatch {
   private overrunError: WorkforceError | undefined;
   private overran = false;
   private off = false;
+  /** The cost lock's cut (cutPaid). */
+  private refused: WorkforceError | undefined;
 
   constructor(deps: StallWatchDeps) {
     this.deps = deps;
@@ -104,10 +99,22 @@ export class StallWatch {
     this.cut.abort(new WorkforceError('unavailable', SWITCHED_OFF_MESSAGE, { details: { switchedOff: true } }));
   }
 
-  /** The error of the watch's own cut (silence: stallError; ceiling: the overrun's; switch-off); undefined while it has not cut. */
+  /**
+   * 30.11.2026 (feedback 3EF84743): paid use is off and the attempt would cost money now – the setting was switched off, or the
+   * provider reports paid extra usage. Cut it now with the cost lock's refusal (accounts/paid-lock.ts). Once, as the switch-off.
+   */
+  cutPaid(refusal: WorkforceError): void {
+    if (this.ended || this.off || this.deps.parent.aborted) return;
+    this.refused = refusal;
+    this.stop();
+    this.cut.abort(refusal);
+  }
+
+  /** The error of the watch's own cut (silence: stallError; ceiling: the overrun's; switch-off; cost lock); undefined while it has not cut. */
   get cutError(): WorkforceErrorData | undefined {
+    if (this.refused) return this.refused.toData();
     if (this.off) return { code: 'unavailable', message: SWITCHED_OFF_MESSAGE, details: { switchedOff: true } };
-    if (this.fired) return stallError();
+    if (this.fired) return stallError(this.quiet);
     return this.overran && this.overrunError ? { code: 'internal', message: this.overrunError.message, details: { overlong: true } } : undefined;
   }
 
@@ -144,14 +151,14 @@ export class StallWatch {
     if (before > 0 && this.calls.size === 0 && this.overrunError && !this.ended) { this.cutOverlong(); return; }
     // The last running call ended: the shorter idle limit applies from now, not at the tool limit's check.
     if (before > 0 && this.calls.size === 0 && this.handle !== undefined) {
-      (this.deps.timers ?? NODE_TIMERS).clear(this.handle);
+      (this.deps.timers ?? realTimers).clear(this.handle);
       this.arm(this.idleMs);
     }
   }
 
   stop(): void {
     this.ended = true;
-    if (this.handle !== undefined) (this.deps.timers ?? NODE_TIMERS).clear(this.handle);
+    if (this.handle !== undefined) (this.deps.timers ?? realTimers).clear(this.handle);
     this.handle = undefined;
   }
 
@@ -162,7 +169,7 @@ export class StallWatch {
     if (this.ended) return;
     this.armedAt = this.deps.now();
     this.armedMs = Math.max(MIN_ARM_MS, ms);
-    this.handle = (this.deps.timers ?? NODE_TIMERS).set(() => this.check(), this.armedMs);
+    this.handle = (this.deps.timers ?? realTimers).set(() => this.check(), this.armedMs);
   }
 
   private cutOverlong(): void {
@@ -182,6 +189,6 @@ export class StallWatch {
     this.quiet = quiet;
     this.fired = true;
     this.ended = true;
-    this.cut.abort(new WorkforceError('unavailable', STALL_MESSAGE, { details: { stalled: true } }));
+    this.cut.abort(new WorkforceError('unavailable', STALL_MESSAGE, { details: { stalled: true, quietMs: quiet } }));
   }
 }

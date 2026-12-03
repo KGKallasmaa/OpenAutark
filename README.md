@@ -1,5 +1,15 @@
 # OpenAutark
 
+**Open-source desktop app that runs a team of AI agents on your own PC: a manager agent hires specialists, hands out
+tasks and reports back – powered by the Claude Code or Codex plan, API keys or local models you already have.**
+
+**[Download for Windows, Mac, Linux, Android](https://openautark.com)** · [Latest release](https://github.com/teydra/OpenAutark/releases/latest) · [Discord](https://discord.gg/2MXxH8c3ee) · Apache-2.0
+
+![OpenAutark: you give the manager a goal, it plans, delegates to agents and reports back in the chat](docs/screenshots/main-window.png)
+
+You choose how far the agents go: **Trust AI mode** gives them the run of your PC, **Secure mode** closes capabilities
+(files, shell, web, apps, money …) in the runtime, not in a prompt – see [Security: two modes](#security-two-modes).
+
 **Autark** is a desktop app that runs a small AI company for you: a personal manager as your right hand, teams of agents,
 chats and tasks, "My Day" with your calendar, a browser beside the chat, your phone, and your other PCs as one. The agents
 work through the AI plans you already have (Claude Code, Codex and others), API keys or local model servers. Everything
@@ -38,10 +48,10 @@ Check a download on Windows with `Get-FileHash .\autark-windows-x64.exe` (PowerS
 
 ## Installing
 
-The packages are not signed by a paid publisher certificate yet, so each system asks once:
-
-- **Windows:** SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**. Autark installs for
-  your user only, without administrator rights.
+- **Windows:** The installer is code-signed (publisher: **Open Source Developer Meral Anna Hees**). SmartScreen may
+  still show a warning. If it does, choose **More info** and verify the publisher before choosing **Run anyway**.
+  If the publisher doesn't match, choose **Don't run**. Autark installs for your user only, without administrator
+  rights.
 - **Mac:** open the DMG and drag Autark into Applications. The app is ad-hoc signed, without Apple notarization: on the
   first start, right-click Autark → **Open** → **Open** (or System Settings → Privacy & Security → **Open Anyway**).
 - **Linux:** make the AppImage executable (`chmod +x autark-linux-x64.AppImage`) and start it. It needs FUSE 2
@@ -129,7 +139,6 @@ details in [services/remote-relay/README.md](services/remote-relay/README.md).
 | `apps/website/` | The product website, a dependency-free static site generator |
 | `services/remote-relay/` | The meeting server for devices in different networks |
 | `services/library/` | The public library service behind `library.openautark.com`: a Cloudflare Worker with a D1 database ([its README](services/library/README.md)) |
-| `services/feedback/` | A discontinued feedback-receiver prototype, kept for reference only; the app does not use it ([its README](services/feedback/README.md)) |
 | `scripts/desktop-release/` | Release-environment scripts for Linux and macOS builds |
 | `library/` | The public library of skills and notes Autark's agents share ([library/README.md](library/README.md)) |
 | `docs/` | [ARCHITECTURE.md](docs/ARCHITECTURE.md) (how the code is built) and [EXTERNAL_PROTOCOL.md](docs/EXTERNAL_PROTOCOL.md) (the `wf` CLI and the interface for scripts and bridges) |
@@ -186,7 +195,7 @@ pages.
 | GitHub (`github.com/teydra/OpenAutark`) | Update check and download | Desktop: every minute while the window is open, every 15 minutes in the tray. Android: every 30 minutes | The check has no switch. Downloads start only on your click unless `autoDownloadUpdates` is on |
 | Meeting server (`telecoding-relay.onrender.com`, ours) | Your PCs and phones find each other by Remote ID; a phone that cannot reach the PC directly is tunnelled through it. It sees addresses and end-to-end encrypted bytes | While the app runs | `devices.relay: ""`, or your own server ([services/remote-relay](services/remote-relay/README.md)) |
 | Usage counter (Google Firestore, project of ours) | Adds 1 to a number: the platform and the hour. See [What Autark counts](#what-autark-counts) | At most once an hour, and only while Autark is being used | Settings › Security › Anonymous usage count, or `usage.count: false` |
-| STUN (`stun.cloudflare.com`) | The PC and a phone learn their public address for a direct WebRTC connection | From the version after 0.3.9: when a phone connects | `devices.stun: []` or `devices.rtc: false` |
+| STUN (`stun.cloudflare.com`) | Two of your PCs learn their public address for a direct WebRTC connection (phones have no WebRTC way since 02.12.2026) | When a PC links to another one that no address reaches | `devices.stun: []` or `devices.rtc: false` |
 | OpenRouter (`openrouter.ai/api/v1/models`) | Public price list of AI models | One GET a day, sends no data of yours | No switch |
 | `openautark.com/model-priors.json` (ours) | Our rating of AI models, a static file | One GET a day, sends no data of yours | No switch |
 | Hugging Face (`huggingface.co`) | Downloads the local speech-to-text model and the local embedding model so dictation and search run on your PC | Once after the first start; other local models when you choose them | Choose a speech service or remove the local model (`voice.localStt`); the embedding model has no switch |

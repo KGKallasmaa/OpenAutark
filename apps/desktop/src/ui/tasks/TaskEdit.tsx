@@ -4,7 +4,7 @@
 // opens a small field under it (on the phone too): typed words go through the input line's rule (shared/text/when.ts
 // findTimes, input-model.ts) – a single phrase with a clock time is used at once (blue, ×) and Enter sets it, a day alone
 // or two phrases are offered outlined and one click sets that one; "No time" clears it.
-// Owns: the title's editing and the time field. Never: the detail's frame (TodoDetail.tsx, QuestDetail.tsx) or the
+// Owns: the title's editing and the time field. Never: the view's frame (TaskView.tsx) or the
 // calls (page-actions.ts).
 
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -12,7 +12,8 @@ import type { Task } from '../../shared/model/tasks.ts';
 import { findTimes, type TimePhrase } from '../../shared/text/when.ts';
 import { dayZone } from '../lib/day-store.ts';
 import { Button, Popover } from '../lib/ui.tsx';
-import { NO_CHOICE, drop, timePatch, usedPhrase } from './input-model.ts';
+import { NO_CHOICE, drop, usedPhrase } from '../../shared/model/task-line.ts';
+import { timePatch } from './input-model.ts';
 import { rename, setTime } from './page-actions.ts';
 import { renaming } from './page-state.ts';
 import { phraseText, whenOf } from './when-text.ts';

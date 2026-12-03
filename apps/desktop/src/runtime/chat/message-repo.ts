@@ -6,44 +6,35 @@
 // also writes the time (a run's answer is dated when it arrives, chat/publish-message.ts – a synced row carries it to every
 // PC and the phone). emptyAnswered finds the
 // empty failed or platform-stopped rows of this PC's runs that their author answered later in the same chat (chat/lifecycle.ts).
+// Schlank 26.11.2026 (one id): a sender's clientId names the message itself (messageIdFor) – the same line given twice, to
+// this PC or to another one that syncs later, is one row with one id. The old client_id column is no longer written; it
+// is read only to recognise the repeat of a line 0.3.23 or older stored (sent, bridge/message-client-id.ts).
 // Never: emits events or assigns seq on its own (the service reserves seq in its transaction).
 
-import { bool, int, json, toJson, type Db } from '../db/database.ts';
-import { nul, opt, optNumber } from '../store/rows.ts';
+import { createHash } from 'node:crypto';
+import { sentBefore } from '../bridge/message-client-id.ts';
+import { int, toJson, type Db } from '../db/database.ts';
+import { nul } from '../store/rows.ts';
 import { foldText, ftsQuery } from '../../shared/text/normalize.ts';
-import { HUMAN_ID } from '../../shared/ids.ts';
-import type { Attachment, Message, MessageMeta } from '../../shared/model/chat.ts';
+import { isId, newId } from '../../shared/ids.ts';
+import type { Message } from '../../shared/model/chat.ts';
+import { toMessage } from '../../shared/model/from-row.ts';
 
 type Row = Record<string, unknown>;
 
-export function toMessage(row: Row): Message {
-  const message: Message = {
-    id: String(row.id),
-    conversationId: String(row.conversation_id),
-    seq: Number(row.seq),
-    authorId: String(row.author_id),
-    authorKind: String(row.author_kind) as Message['authorKind'],
-    kind: String(row.kind) as Message['kind'],
-    body: String(row.body),
-    attachments: json<Attachment[]>(row.attachments, []),
-    mentions: json<string[]>(row.mentions, []),
-    priority: String(row.priority) as Message['priority'],
-    state: String(row.state) as Message['state'],
-    silent: bool(row.silent),
-    meta: json<MessageMeta>(row.meta, {}),
-    createdAt: Number(row.created_at),
-  };
-  const replyTo = opt<string>(row.reply_to);
-  const runId = opt<string>(row.run_id);
-  const taskId = opt<string>(row.task_id);
-  const editedAt = optNumber(row.edited_at);
-  if (message.authorId === HUMAN_ID && typeof row.client_id === 'string' && row.client_id) message.clientId = row.client_id;
-  if (replyTo) message.replyTo = replyTo;
-  if (runId) message.runId = runId;
-  if (taskId) message.taskId = taskId;
-  if (editedAt !== undefined) message.editedAt = editedAt;
-  return message;
+/**
+ * The id of a message sent with `clientId`: a page makes a message id itself (shared/ids.ts newId('msg')) and that is the
+ * id; any other sender's key (a bridge's, an app's, the phone apps' own) becomes one by its hash with the chat. Without a
+ * key the message gets a fresh id.
+ */
+export function messageIdFor(conversationId: string, clientId: string | undefined, now: number): string {
+  if (!clientId) return newId('msg', now);
+  if (isId(clientId, 'msg')) return clientId;
+  return `msg_${createHash('sha256').update(`${conversationId}\n${clientId}`).digest('hex').slice(0, 32)}`;
 }
+
+/** A row as its Message – the one reading every device uses (shared/model/from-row.ts). */
+export { toMessage };
 
 /** Text that goes into the FTS index (folded); status lines and rows still streaming (B-075) are not indexed. */
 function indexText(message: Pick<Message, 'kind' | 'body' | 'attachments' | 'state'>): string {
@@ -60,18 +51,25 @@ export class MessageRepo {
     return row ? toMessage(row) : undefined;
   }
 
-  byClientId(conversationId: string, clientId: string): Message | undefined {
-    const row = this.db.get<Row>('SELECT * FROM messages WHERE conversation_id = ? AND client_id = ?', [conversationId, clientId]);
+  /**
+   * The message a send with `clientId` made before: the row with its id (messageIdFor) – or, for a line stored by 0.3.23
+   * or older (a random id, the key in client_id), that row (bridge/message-client-id.ts): a sender that repeats such a
+   * line across the update still gets it back instead of a second line.
+   */
+  sent(conversationId: string, clientId: string): Message | undefined {
+    const known = this.get(messageIdFor(conversationId, clientId, 0));
+    if (known) return known;
+    const row = sentBefore(this.db, conversationId, clientId);
     return row ? toMessage(row) : undefined;
   }
 
-  insert(m: Message, clientId?: string): void {
+  insert(m: Message): void {
     this.db.run(
       `INSERT INTO messages (id, conversation_id, seq, author_id, author_kind, kind, body, attachments, mentions, priority,
-         reply_to, run_id, task_id, state, silent, meta, client_id, created_at, edited_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         reply_to, run_id, task_id, state, silent, meta, created_at, edited_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [m.id, m.conversationId, m.seq, m.authorId, m.authorKind, m.kind, m.body, toJson(m.attachments), toJson(m.mentions),
-        m.priority, nul(m.replyTo), nul(m.runId), nul(m.taskId), m.state, int(m.silent), toJson(m.meta), nul(clientId),
+        m.priority, nul(m.replyTo), nul(m.runId), nul(m.taskId), m.state, int(m.silent), toJson(m.meta),
         m.createdAt, nul(m.editedAt)],
     );
     this.index(m);
@@ -156,17 +154,6 @@ export class MessageRepo {
       [conversationId],
     );
     return row ? toMessage(row) : undefined;
-  }
-
-  /** B-078: a thread's replies – finished, non-silent lines that are no status line – and the author of the newest. */
-  replies(conversationId: string): { count: number; authorId?: string } {
-    const where = `conversation_id = ? AND silent = 0 AND kind != 'status' AND state != 'streaming'`;
-    const row = this.db.get<{ n: number; last: string | null }>(
-      `SELECT COUNT(*) AS n, (SELECT author_id FROM messages WHERE ${where} ORDER BY seq DESC LIMIT 1) AS last FROM messages WHERE ${where}`,
-      [conversationId, conversationId],
-    );
-    const count = Number(row?.n ?? 0);
-    return row?.last ? { count, authorId: String(row.last) } : { count };
   }
 
   /** Streaming rows of this PC (no run, or a run in its own journal) – a synced row of another PC's run is that PC's to end (B-075). */

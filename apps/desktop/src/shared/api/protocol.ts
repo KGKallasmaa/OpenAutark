@@ -7,12 +7,21 @@ import type { WorkforceErrorData } from '../errors.ts';
 export const PROTOCOL_VERSION = 1;
 
 /**
+ * identity-sync P2 (30.11.2026): the link protocol a device names in its handshake's hello and welcome (`p`;
+ * the link core's shared/link/handshake.ts – the runtime's and the iPhone web app's –, Android's and iOS's PeerChannel) – 2 since the
+ * identity-sync rebuild (the release after 0.3.23); a side that sends none is 1. The floor: runtime/devices/floor.ts.
+ * 3 since identity-sync P8: a phone link carries the one frame set (shared/link/frames.ts) – PCs at 2 still link with
+ * PCs at 3 (the floor stays 2), a phone and a PC below 3 tell each other to update.
+ */
+export const LINK_PROTOCOL = 3;
+
+/**
  * Fest round 22.11.2026: a page's socket hears a frame from the PC at least every 15 s (its beat, runtime/http/keepalive.ts),
  * so an open socket that heard nothing this long lost its way without an end (ui/lib/rpc.ts).
  */
 export const SILENT_MS = 60_000;
 
-/** How long a page's socket gets to open (ui/lib/rpc.ts; the iPhone tunnel's ui/hosted/ws.ts waits as long for its channel). */
+/** How long a page's socket gets to open (ui/lib/rpc.ts; a phone app's link socket waits as long for its channel, pwa/phone-link.ts). */
 export const OPEN_LIMIT_MS = 5_000;
 
 export interface RpcRequest {
@@ -58,20 +67,6 @@ export function isEvent(frame: unknown): frame is RpcEvent {
 export type Topic = 'chats' | 'tasks' | 'org' | 'providers' | 'system' | `chat:${string}` | `runs:${string}`
   | `browser:${string}`;
 
-/**
- * What a paired phone/browser may do. A paired device gets todo, chat, tasks, settings and manage
- * (runtime/pwa/tokens.ts FULL_ACCESS); 'permissions' (secrets metadata, spend) only on a secure transport.
- *   todo        For-you list: answer to-dos, task updates, uploads, agent names,
- *               settings read – no chat content (drafts, reply notifications)
- *   chat        chats, messages, models/usage reads, modes, knowledge, skills read, feedback
- *               (write/list; sending the issue stays on the PC), dictation
- *   tasks       the task board and schedules list
- *   settings    appearance and notification settings
- *   manage      agents, spaces, schedules, model policies, skills save, run insight
- *   permissions secrets list/create, spend (secure transport only)
- */
-export type DeviceCapability = 'todo' | 'chat' | 'tasks' | 'settings' | 'manage' | 'permissions';
-
 /** Who is calling. Decided by the transport during the handshake, never by the client. */
 export type ClientScope =
   /**
@@ -84,11 +79,11 @@ export type ClientScope =
    */
   | { kind: 'owner'; main?: true; person?: true; agentId?: string }
   /**
-   * PWA / phone. `secure` is set by the transport: true for loopback (incl. the local
-   * `tailscale serve` https proxy) and tailnet peers that reached this PC's tailnet address;
-   * absent or false on plain LAN http.
+   * PWA / phone of the owner: every paired device is the owner's, all the same (Einfach-Runde 2: no narrower tokens).
+   * `secure` is set by the transport: true for loopback (incl. the local `tailscale serve` https proxy) and tailnet peers
+   * that reached this PC's tailnet address; absent or false on plain LAN http.
    */
-  | { kind: 'device'; deviceId: string; capabilities: DeviceCapability[]; secure?: boolean }
+  | { kind: 'device'; deviceId: string; secure?: boolean }
   | { kind: 'peer'; deviceId: string } // linked PC runtime
   | { kind: 'agent'; agentId: string; runId: string } // MCP lease of a running agent
   /** C8: an external agent docked into one chat as member `memberId` (bridges/external-agents.ts). */
@@ -96,9 +91,10 @@ export type ClientScope =
   /**
    * F-52: a person of the organisation (not the owner) on one of their devices; `secure` as for devices (runtime/people).
    * F13: `role` – the person's role (shared/model/people.ts PersonRole) when the token was checked ('ceo' opens the CEO's
-   * methods; absent = 'member').
+   * methods; absent = 'member'). identity-sync P8: a phone's link carries no token – its scope comes from its row (runtime/devices/phones);
+   * `tokenId` then is absent and the device row's life decides (people/service.ts isLive).
    */
-  | { kind: 'person'; personId: string; deviceId: string; tokenId: string; secure?: boolean; role?: 'member' | 'ceo' };
+  | { kind: 'person'; personId: string; deviceId: string; tokenId?: string; secure?: boolean; role?: 'member' | 'ceo' };
 
 /** First frame on a WebSocket connection. */
 export interface Hello {

@@ -39,8 +39,8 @@ async function withCeo() {
   return { r, anna, ben, saved, scope, ceo };
 }
 
-const CEO_ONLY = ['agents.archive', 'agents.create', 'agents.restore', 'agents.templates', 'agents.update',
-  'people.audit', 'people.chats', 'people.closeInvite', 'people.invite', 'people.remove', 'people.removeDevice', 'people.revoke', 'people.save'];
+const CEO_ONLY = ['agents.archive', 'agents.create', 'agents.instructions', 'agents.restore', 'agents.templates', 'agents.update',
+  'people.audit', 'people.chats', 'people.remove', 'people.removeDevice', 'people.revoke', 'people.save'];
 
 test('the owner makes a person CEO: top of the org, every space, and their device scope carries the role', async (t) => {
   const { r, anna, ben, saved, scope } = await withCeo();
@@ -76,17 +76,17 @@ test('session.info: a CEO gets exactly the CEO methods more than a member – ne
   const table = createHandlerTable();
   const ceoScope: PersonScope = { kind: 'person', personId: 'per_aaaaaaaa', deviceId: 'd', tokenId: 't', secure: true, role: 'ceo' };
   for (const method of ['accounts.list', 'accounts.add', 'accounts.login', 'secrets.list', 'secrets.save', 'secrets.export', 'secrets.capture',
-    'spend.list', 'settings.get', 'settings.update', 'remote.state', 'remote.decide', 'devices.list', 'pwa.state', 'phone.pairLink', 'models.setPolicy', 'feedback.inboxList']) {
+    'spend.list', 'settings.get', 'settings.update', 'remote.state', 'remote.decide', 'devices.list', 'pwa.state', 'models.setPolicy', 'feedback.inboxList']) {
     const entry = table.get(method);
     if (!entry) continue; // a method this build does not have
-    if (method === 'settings.get') { assert.ok(allowedScope(entry.scope, ceoScope), 'settings.get answers defaults with their name (personSettings)'); continue; }
-    assert.equal(allowedScope(entry.scope, ceoScope), false, method);
+    if (method === 'settings.get') { assert.ok(allowedScope(entry.rule, ceoScope), 'settings.get answers defaults with their name (personSettings)'); continue; }
+    assert.equal(allowedScope(entry.rule, ceoScope), false, method);
   }
   for (const method of CEO_ONLY) {
-    assert.ok(allowedScope(table.get(method)!.scope, ceoScope), method);
-    assert.equal(allowedScope(table.get(method)!.scope, { ...ceoScope, role: 'member' }), false, `${method}: member`);
-    assert.equal(allowedScope(table.get(method)!.scope, { kind: 'device', deviceId: 'phone', capabilities: ['todo', 'chat', 'tasks', 'settings', 'manage'], secure: true }),
-      method.startsWith('agents.') || method === 'people.invite' || method === 'people.closeInvite', `${method}: the owner's phone keeps its own tier`);
+    assert.ok(allowedScope(table.get(method)!.rule, ceoScope), method);
+    assert.equal(allowedScope(table.get(method)!.rule, { ...ceoScope, role: 'member' }), false, `${method}: member`);
+    assert.equal(allowedScope(table.get(method)!.rule, { kind: 'device', deviceId: 'phone', secure: true }),
+      table.needOf(method) !== undefined, `${method}: the owner's phone calls what the owner calls (Einfach-Runde 2)`);
   }
   const settings = await ceo.call<{ profile: { name: string } }>('settings.get');
   assert.equal(settings.profile.name, 'Anna Berg', "never the owner's setup");
@@ -164,7 +164,7 @@ test("a CEO reads and changes the company's work – never the owner's own to-do
 });
 
 test('a CEO hires, edits and archives agents and sees them whole; a person manager is set right after the hire', async (t) => {
-  const { r, anna, ceo } = await withCeo();
+  const { r, anna, ben, ceo } = await withCeo();
   t.after(() => r.cleanup());
   const hires: Array<Record<string, unknown>> = [];
   const archived: Array<[string, unknown]> = [];
@@ -179,8 +179,15 @@ test('a CEO hires, edits and archives agents and sees them whole; a person manag
   r.org.update('ag_research', { instructions: '# How I work\nQuietly.' });
   r.org.update('ag_secret', { instructions: '# How I work\nPrivately.' });
   const listed = await ceo.call<Agent[]>('agents.list');
-  assert.ok(listed.some((entry) => entry.id === 'ag_research' && entry.instructions.includes('Quietly')), 'every agent, with its setup to edit');
-  assert.ok(listed.some((entry) => entry.id === 'ag_secret' && entry.instructions === ''), "the owner's private space's agent without its SYSTEM.md");
+  assert.ok(listed.some((entry) => entry.id === 'ag_research') && listed.every((entry) => !('instructions' in entry)), 'every agent; no list carries a SYSTEM.md');
+  assert.match((await ceo.call<{ text: string }>('agents.instructions', { id: 'ag_research' })).text, /Quietly/, 'its setup to edit');
+  assert.equal((await ceo.call<{ text: string }>('agents.instructions', { id: 'ag_secret' })).text, '', "the owner's private space's agent without its SYSTEM.md");
+  // A SYSTEM.md edited elsewhere: her open agent page hears it and reads the text again; a member's hears nothing.
+  for (const client of [ceo, ben.client]) await client.call('events.subscribe', { topics: ['system'] });
+  r.bus.emit('agentCore.changed', { agentId: 'ag_research' });
+  await settle();
+  assert.deepEqual(ceo.events('agentCore.changed').map((frame) => frame.data), [{ agentId: 'ag_research' }]);
+  assert.equal(ben.client.events('agentCore.changed').length, 0);
   assert.equal((await ceo.call<unknown[]>('agents.templates')).length, 1);
   const hired = await ceo.call<Agent>('agents.create', { name: 'Nova', managerId: 'human' });
   assert.equal(hires[0].createdBy, anna.person.id, 'hired by her');
@@ -195,7 +202,7 @@ test('a CEO hires, edits and archives agents and sees them whole; a person manag
   assert.deepEqual(archived, [['ag_research', { by: anna.person.id }]]);
 });
 
-test("a CEO adds, edits, invites and removes members – never the owner's row, another CEO's or a role", async (t) => {
+test("a CEO adds, edits and removes members – never the owner's row, another CEO's or a role", async (t) => {
   const { r, anna, ben, ceo } = await withCeo();
   t.after(() => r.cleanup());
   const people = await ceo.call<Person[]>('people.list');
@@ -205,8 +212,6 @@ test("a CEO adds, edits, invites and removes members – never the owner's row, 
   const cara = await ceo.call<Person>('people.save', { name: 'Cara Diaz', managerId: 'human' });
   assert.equal(r.service.require(cara.id).managerId, anna.person.id, "'human' in her view is her");
   assert.equal(r.service.audit(cara.id)[0].actor, anna.person.id, 'the audit names her');
-  const invite = await ceo.call<{ url: string }>('people.invite', { id: cara.id });
-  assert.match(invite.url, /#join=/);
   await ceo.call('people.remove', { id: cara.id });
   assert.equal(r.service.get(cara.id), undefined);
   await ceo.call('people.save', { id: ben.person.id, title: 'Designer' });

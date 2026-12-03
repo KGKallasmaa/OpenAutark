@@ -3,6 +3,8 @@
 // ones live (Application Support/AutarkUi: lists/ and blobs/, UiUpdate's store), how a newer list is looked for (UiUpdate over
 // URLSession, at most once a minute, off the main thread) and the one UiFiles the entrances answer the interface requests from.
 // The same as Android's PhoneUi + UiUpdate.java's HTTP part; the rules: docs/ARCHITECTURE.md §8.
+// App Store build (compile flag APP_STORE = the Release configuration, project.yml): no look at all – the net object only fails, nothing
+// asks it for ui.json, no fetched file is ever read; the app shows only the interface in its bundle (Konrad 28.11.2026, Guideline 2.5.2).
 // Never: reads the interface from a PC, runs a look on the main thread, or lets one that fails change what the app shows.
 import Foundation
 #if canImport(FoundationNetworking)
@@ -27,6 +29,12 @@ final class BundleUi: UiSource {
     func pageStarts() {}
 }
 
+#if APP_STORE
+/// The App Store build has no way to the published files: asking is an error, and nothing in the app asks.
+final class URLSessionUiNet: UiNet {
+    func open(_ name: String) throws -> UiStream { throw AutarkError("Interface updates are off in this build.") }
+}
+#else
 /// The published files over HTTPS: each one is downloaded to a temporary file, then read from it in pieces (UiUpdate checks size and hash).
 final class URLSessionUiNet: UiNet {
     private let base: String
@@ -86,6 +94,8 @@ final class URLSessionUiNet: UiNet {
     }
 }
 
+#endif
+
 /// The app's interface store, its entrance answer and its look for a newer list.
 final class PhoneUi {
     static let shared = PhoneUi()
@@ -97,7 +107,7 @@ final class PhoneUi {
     private let queue = DispatchQueue(label: "autark-ui-update", qos: .utility)
 
     /// `shipped` is the app's interface, `dir` the fetched files' folder, `keys` the raw public keys (none: no look).
-    init(shipped: BundleUi = BundleUi(), dir: URL = PhoneUi.folder(), net: UiNet = URLSessionUiNet(), keys: [Bytes] = UiUpdate.decodedKeys()) {
+    init(shipped: BundleUi = BundleUi(), dir: URL = PhoneUi.folder(), net: UiNet = URLSessionUiNet(), keys: [Bytes] = UiUpdate.decodedKeys()) { // App Store build: no key, UiUpdate updates nothing
         source = shipped
         self.net = net
         store = UiUpdate(dir: dir, shipped: shipped, keys: keys)
@@ -119,10 +129,12 @@ final class PhoneUi {
 
     /// The app came to the front: look for a newer interface (UiUpdate keeps it to one look a minute).
     func resumed() {
+        #if !APP_STORE
         let store = self.store, net = self.net
         queue.async { _ = store.check(net: net, now: Int64(Date().timeIntervalSince1970 * 1000)) }
+        #endif
     }
 
     /// True when a newer interface with other files is ready than the page that runs.
-    var reloadDue: Bool { store.reloadDue }
+    var reloadDue: Bool { UiUpdate.updatesEnabled && store.reloadDue }
 }

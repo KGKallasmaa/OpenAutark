@@ -1,6 +1,5 @@
-// The helper model of My day and the knowledge catalog: the engines' structured runner on a small, fast route
-// (decision/engine-runner.ts), one per runtime. None when no model is available. (The morning briefing asks none since
-// 17.11.2026, day/briefing.ts.)
+// The helper model of the knowledge catalog, the library and dictation: the engines' structured runner on a small,
+// fast route (decision/engine-runner.ts), one per runtime. None when no model is available.
 // Owns: finding that runner. Never: decides what is asked.
 
 import type { RuntimeServices } from '../contracts.ts';
@@ -30,7 +29,7 @@ export function helperOf(s: HelperDeps): StructuredRunner | undefined {
   if (!runner) {
     runner = createEngineRunner({
       engines: s.engines, router: s.router, accounts: s.accounts, catalog: s.catalog, paths: s.paths, clock: s.clock,
-      notifications: s.notifications, timeoutMs: HELPER_TIMEOUT_MS,
+      notifications: s.notifications, timeoutMs: HELPER_TIMEOUT_MS, settings: s.settings,
     });
     runners.set(s, runner);
   }

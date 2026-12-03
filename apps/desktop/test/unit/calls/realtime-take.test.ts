@@ -12,11 +12,12 @@ import { HUMAN_ID, SYSTEM_ID } from '../../../src/shared/ids.ts';
 import { RING_MS, TAKEN_OVER, callRecord, type CallRecord } from '../../../src/shared/model/call.ts';
 import type { RuntimeServices } from '../../../src/runtime/contracts.ts';
 import { CallLog, writeCallRow } from '../../../src/runtime/calls/call-log.ts';
-import { RealtimeCalls, type CallTimers } from '../../../src/runtime/calls/realtime/session.ts';
+import { RealtimeCalls } from '../../../src/runtime/calls/realtime/session.ts';
+import type { Timers } from '../../../src/shared/flow/timers.ts';
 import type { VoiceEngine, VoiceEngineConfig } from '../../../src/runtime/calls/realtime/engine.ts';
 import { agent, harness } from '../chat/harness.ts';
 
-const timers: CallTimers = { set: () => 0, clear: () => undefined };
+const timers: Timers = { set: () => 0, clear: () => undefined };
 const PC = { key: 'pc', name: 'Office PC' };
 
 function setup(options: { group?: boolean; key?: string | null; beforeOpen?: () => void } = {}) {
@@ -29,9 +30,9 @@ function setup(options: { group?: boolean; key?: string | null; beforeOpen?: () 
   const account = { id: 'acc_oai', provider: 'openai', label: 'OpenAI', auth: 'api_key', state: 'ok', priority: 1, enabled: true, detected: false, createdAt: 0 };
   const key = options.key === null ? undefined : options.key ?? 'sk-test';
   Object.assign(h.services, {
-    accounts: { list: () => [account], apiKey: async () => key },
+    accounts: { list: () => [account], get: (id: string) => id === account.id ? account : undefined, apiKey: async () => key },
     catalog: { list: () => [{ provider: 'openai', model: 'gpt-realtime-mini', accounts: [] }] },
-    settings: { get: () => ({ profile: { name: 'Gerd' } }) },
+    settings: { get: () => ({ profile: { name: 'Gerd' }, routing: { allowPaidFallback: true } }) },
   });
   const services = h.services as RuntimeServices;
   const opened: Array<{ config: VoiceEngineConfig; texts: Array<{ text: string; respond?: boolean }>; closed: boolean }> = [];

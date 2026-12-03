@@ -111,6 +111,7 @@ export class ComputerService {
     this.input = new PointerInput({
       host: deps.host, helper: () => this.helper(), activity: this.activity, lease: this.lease, windows: this.windowMemory, pointers: this.pointers,
       now: () => this.now(), canControl: () => this.canControl(), requireControl: (feature) => this.requireWindows(feature),
+      pace: () => deps.services?.().settings.get().pointer?.pace,
     });
     try { const services = deps.services?.(); if (services) bindComputerActivity(services, this.activity); } catch { /* bound by registerDeviceHandlers */ }
     try { const services = deps.services?.(); if (services) registerWindowApps(services, () => this.windows()); } catch { /* Settings › Security lists no apps then */ }
@@ -224,7 +225,7 @@ export class ComputerService {
     if (!input.name && !input.automationId && !input.role) throw new WorkforceError('bad_request', 'Give a name, automationId or role to search for.');
     const result = await this.helper().call<{ hwnd: number; nodes: unknown; truncated?: boolean }>('find', {
       hwnd: input.window, name: input.name, aid: input.automationId, role: input.role?.toLowerCase(), max: clampInt(input.max ?? 20, 1, 100),
-    }, { timeoutMs: 40_000, signal: input.signal });
+    }, { signal: input.signal });
     const hwnd = windowId(result?.hwnd, input.window);
     const nodes = parseNodes(result?.nodes).map((node) => ({ ...node, d: 0, p: -1 }));
     const refs = this.refsOf(input.caller);
@@ -241,7 +242,7 @@ export class ComputerService {
     if (!this.canControl()) return undefined;
     let result: { hwnd?: number; nodes?: unknown } | undefined;
     try {
-      result = await this.helper().call<{ hwnd?: number; nodes?: unknown }>('focused', {}, { timeoutMs: 10_000, signal });
+      result = await this.helper().call<{ hwnd?: number; nodes?: unknown }>('focused', {}, { signal });
     } catch {
       return undefined;
     }
@@ -332,7 +333,7 @@ export class ComputerService {
     this.requireWindows('The UI Automation tree');
     const result = await this.helper().call<{ hwnd: number; title: string; nodes: unknown; truncated?: boolean }>('tree', {
       hwnd: input.window, depth: clampInt(input.depth ?? TREE_DEPTH, 1, 40), maxNodes: clampInt(input.maxNodes ?? 400, 20, 2000),
-    }, { timeoutMs: 40_000, signal: input.signal });
+    }, { signal: input.signal });
     const hwnd = windowId(result?.hwnd, input.window);
     const rendered = renderTree(parseNodes(result?.nodes), hwnd, refs);
     return { text: rendered.text, count: rendered.count, truncated: result?.truncated === true, window: { hwnd, title: typeof result?.title === 'string' ? result.title : '' } };

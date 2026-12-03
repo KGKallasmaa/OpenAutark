@@ -1,8 +1,12 @@
 // Tiny IndexedDB key/value store shared by the PWA page, the desktop window and the service worker.
-// Owns: the 'workforce-pwa' database with one 'kv' object store: offline snapshots and (F07) the
-// record widget's unsent takes ('take:<draftKey>', at most TAKE_MAX_BYTES each, swept once older
-// than TAKE_MAX_AGE_MS).
-// Never: stores tokens or secrets (the device token lives in localStorage 'wf.token' only), or
+// Owns: the 'workforce-pwa' database with one 'kv' object store – this device's one store (in a phone app the units of
+// its window, units.ts: 'unit:<kind>/<key>' and 'units.seen', which the page reads – local-page.ts; device-copy.ts: the app
+// snapshot 'offline' and, in a browser, each chat's newest lines 'chat-lines:<id>') and the page's one
+// outbox (lib/outbox.ts: chat lines, feedback reports, dictation pieces not yet on a PC) keep their own keys in it – and
+// (F07) the record widget's unsent takes ('take:<draftKey>', at most TAKE_MAX_BYTES each, swept once older than
+// TAKE_MAX_AGE_MS).
+// Never: stores tokens or the vault's secrets (the device token lives in localStorage 'wf.token' only; a chat line that
+// waits for a PC is kept as the person wrote it, a pasted key included, until a PC has it), or
 // keeps a take after it was sent, retaken or discarded.
 
 const DB_NAME = 'workforce-pwa';
@@ -54,6 +58,26 @@ export function idbDelete(key: string): Promise<void> {
   return write((store) => { store.delete(key); });
 }
 
+/** Every entry under `prefix` as [key, value] (one cursor pass). */
+export async function idbEntries(prefix: string): Promise<Array<[string, unknown]>> {
+  const db = await open();
+  try {
+    return await new Promise<Array<[string, unknown]>>((resolve, reject) => {
+      const entries: Array<[string, unknown]> = [];
+      const req = db.transaction(STORE, 'readonly').objectStore(STORE).openCursor(IDBKeyRange.bound(prefix, `${prefix}￿`));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) { resolve(entries); return; }
+        entries.push([String(cursor.key), cursor.value]);
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
 /** Deletes the entries under `prefix` that `drop` picks (one cursor pass). */
 export function idbSweep(prefix: string, drop: (value: unknown) => boolean): Promise<void> {
   return write((store) => {
@@ -66,9 +90,6 @@ export function idbSweep(prefix: string, drop: (value: unknown) => boolean): Pro
     };
   });
 }
-
-/** Key of the last "For you" list snapshot ({ at, items: TaskView[] }). */
-export const TODO_SNAPSHOT_KEY = 'todos';
 
 // ------------------------------------------------------------------ unsent takes (F07)
 

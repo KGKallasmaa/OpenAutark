@@ -1,5 +1,6 @@
 // Wave 2 (21.11.2026): the Live Activity's content (LiveState), Android's phone-use rules (UseState, SayChoices), the responder that
-// answers say/done and turns the person's buttons into phoneUse.control, the app's own socket (UseLink) against a fake PC, the
+// answers say/done and turns the person's buttons into phoneUse.control, the app's own calls on the one link (UseLink over PageLink)
+// against a fake device, the
 // Live Activity token report (phone.liveToken), and the quick sends (chats.list, files.upload/uploadChunk, messages.send, the share
 // inbox). Everything runs on Linux too.
 import XCTest
@@ -20,96 +21,6 @@ final class ManualTime {
         timers.removeAll { $0.at <= now }
         for timer in due { timer.work() }
     }
-}
-
-/// The PC's end of the app's /ws socket: records every frame, answers by method.
-final class FakeUsePc: WebSocketConnector {
-    let lock = NSLock()
-    var urls = [String]()
-    var headers = [[String: String]]()
-    var sockets = [FakeUseSocket]()
-    var refuse = false
-    var results = [String: Any]()
-    var errors = [String: String]()
-    var silent = Set<String>()
-    let frames = BlockingQueue<JSONObject>()
-
-    func connect(url: String, listener: WebSocketListener) throws -> WebSocketLink { try connect(url: url, listener: listener, options: .relay) }
-
-    func connect(url: String, listener: WebSocketListener, options: WebSocketOptions) throws -> WebSocketLink {
-        lock.lock(); defer { lock.unlock() }
-        if refuse { throw AutarkError("refused") }
-        urls.append(url)
-        headers.append(options.headers)
-        let socket = FakeUseSocket(pc: self, listener: listener)
-        sockets.append(socket)
-        return socket
-    }
-
-    var last: FakeUseSocket? { lock.lock(); defer { lock.unlock() }; return sockets.last }
-
-    /// The next frame whose method is `method` (others are skipped), within 5 s.
-    func next(_ method: String) -> JSONObject? {
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
-            guard let frame = frames.poll(timeout: 0.5) else { continue }
-            if Json.str(frame, "method") == method { return frame }
-        }
-        return nil
-    }
-
-    func reply(to frame: JSONObject) -> JSONObject? {
-        guard let method = Json.str(frame, "method") else { return nil }
-        let id = Json.num(frame, "id", -1)
-        lock.lock(); defer { lock.unlock() }
-        if silent.contains(method) { return nil }
-        if let message = errors[method] { return ["id": id, "error": ["code": "bad_request", "message": message] as JSONObject] }
-        if let result = results[method] { return ["id": id, "result": result] }
-        switch method {
-        case "phoneUse.attach": return ["id": id, "result": ["pcs": [] as [Any]] as JSONObject]
-        default: return ["id": id, "result": ["ok": true] as JSONObject]
-        }
-    }
-}
-
-final class FakeUseSocket: WebSocketLink {
-    private weak var pc: FakeUsePc?
-    private let listener: WebSocketListener
-    private let queue = DispatchQueue(label: "fake-use-socket")
-    private let lock = NSLock()
-    private var closedFlag = false
-    private var count = 0
-
-    init(pc: FakeUsePc, listener: WebSocketListener) { self.pc = pc; self.listener = listener }
-
-    func start() {}
-    var isClosed: Bool { lock.lock(); defer { lock.unlock() }; return closedFlag }
-    var lastFrameAt: TimeInterval { Date().timeIntervalSince1970 }
-    var frames: Int { lock.lock(); defer { lock.unlock() }; return count }
-
-    func sendText(_ text: String) throws {
-        if isClosed { throw AutarkError("closed") }
-        guard let frame = try? Json.object(text), let pc = pc else { return }
-        pc.frames.offer(frame)
-        if let answer = pc.reply(to: frame) { deliver(answer) }
-    }
-
-    func sendBinary(_ data: Bytes) throws {}
-    func ping() throws {}
-
-    func deliver(_ frame: JSONObject) {
-        let text = Json.write(frame)
-        queue.async { [self] in if !self.isClosed { self.listener.text(text) } }
-    }
-
-    func event(_ name: String, _ data: JSONObject) { deliver(["event": name, "data": data]) }
-
-    func close() {
-        lock.lock(); let was = closedFlag; closedFlag = true; lock.unlock()
-        if !was { queue.async { [self] in self.listener.closed("closed") } }
-    }
-
-    func kill() { close() }
 }
 
 /// A RpcCaller that answers from a table and records the calls.
@@ -182,17 +93,17 @@ final class LiveTests: XCTestCase {
 
     func testUseStatePauseEndAndAgree() {
         let rules = UseState()
-        XCTAssertNil(rules.step("a", now: 0))
+        XCTAssertNil(rules.step("a"))
         XCTAssertTrue(rules.pause())
-        XCTAssertEqual(rules.step("a", now: 1)?.code, "paused")
+        XCTAssertEqual(rules.step("a")?.code, "paused")
         XCTAssertTrue(rules.resume())
-        XCTAssertNil(rules.step("a", now: 2))
+        XCTAssertNil(rules.step("a"))
         XCTAssertTrue(rules.end())
-        XCTAssertEqual(rules.step("a", now: 3)?.code, "ended")
-        XCTAssertNil(rules.step("b", now: 4), "a new job runs after the Stop of the one before")
-        XCTAssertEqual(rules.step("a", now: 5)?.code, "ended", "the ended job stays refused")
-        rules.agreed("a", now: 6)
-        XCTAssertNil(rules.step("a", now: 7), "✓ to its question gives the job back")
+        XCTAssertEqual(rules.step("a")?.code, "ended")
+        XCTAssertNil(rules.step("b"), "a new job runs after the Stop of the one before")
+        XCTAssertEqual(rules.step("a")?.code, "ended", "the ended job stays refused")
+        rules.agreed("a")
+        XCTAssertNil(rules.step("a"), "✓ to its question gives the job back")
         XCTAssertEqual(UseState.ended, "The person ended my phone use for this task with ✕; this step did not run, and the phone stays theirs for this task. I finish it another way, or tell them in the chat what is left on the phone.")
     }
 
@@ -346,53 +257,57 @@ final class LiveTests: XCTestCase {
         XCTAssertNil(PhoneUseResponder.Request(["op": "say"] as JSONObject))
     }
 
-    // MARK: UseLink against a fake PC
+    // MARK: UseLink on the one link (identity-sync P8: the app's frames share the page's channel)
 
-    private func link(_ pc: FakeUsePc, device: String = "dev_phone") -> UseLink {
-        UseLink(origin: "http://127.0.0.1:47920", gate: "GATE", token: "TOKEN", deviceId: device, model: "iPhone 17 Pro", screen: (1206, 2622), connector: pc)
+    private func linked() throws -> (LinkRig, UseLink) {
+        let r = try makeLinkRig()
+        r.link.linked(r.channel, pc: "Studio PC", otherPc: true)
+        return (r, UseLink(link: r.link, model: "iPhone 17 Pro", screen: (1206, 2622)))
     }
 
-    func testUseLinkSaysHelloSubscribesAndAttachesWithoutPhoneUse() throws {
-        let pc = FakeUsePc()
-        let use = link(pc)
+    func testUseLinkSubscribesAndAttachesWithoutPhoneUseAndTakesTheCompanysPcs() throws {
+        let (r, use) = try linked()
+        let pub = Crypto.ed25519Public(seed: Bytes(repeating: 5, count: 32))
+        r.frames.attachPcs = [["fingerprint": Crypto.fingerprint(pub), "publicKey": Crypto.b64url(pub), "name": "Laptop", "deviceId": "dev_l"] as JSONObject]
+        let pcs = Future<[Pc]>()
+        use.onPcs = { pcs.complete($0) }
         use.start()
         defer { use.stop() }
         XCTAssertTrue(use.waitLinked(timeoutMs: 5_000))
-        let hello = try XCTUnwrap(pc.frames.poll(timeout: 2))
-        XCTAssertEqual(Json.write(hello), #"{"client":"pwa","deviceName":"iPhone 17 Pro","protocol":1,"token":"TOKEN"}"#)
-        let subscribe = try XCTUnwrap(pc.next("events.subscribe"))
-        XCTAssertEqual(Json.write(subscribe["params"]), #"{"topics":["system"]}"#)
-        let attach = try XCTUnwrap(pc.next("phoneUse.attach"))
-        XCTAssertEqual(Json.write(attach["params"]), #"{"model":"iPhone 17 Pro","platform":"ios","ready":false,"screen":{"height":2622,"width":1206},"steps":["say","done"]}"#)
-        XCTAssertEqual(pc.urls, ["ws://127.0.0.1:47920/ws"])
-        XCTAssertEqual(pc.headers, [["Cookie": "autark_gate=GATE"]])
+        XCTAssertEqual(Json.write(r.frames.calls("events.subscribe").first), #"{"topics":["system"]}"#)
+        XCTAssertEqual(Json.write(r.frames.calls("phoneUse.attach").first), #"{"model":"iPhone 17 Pro","ready":false,"screen":{"height":2622,"width":1206}}"#,
+                       "exactly the keys the desktop's phoneUse.attach takes (additionalProperties: false)")
+        XCTAssertEqual(try pcs.get(timeout: 3).map { $0.name }, ["Laptop"])
+        XCTAssertTrue(r.frames.calls.allSatisfy { $0.id < 0 }, "the app's own ids are negative")
     }
 
-    func testUseLinkHandsOnlyThisPhonesRequestsAndCarriesCalls() throws {
-        let pc = FakeUsePc()
-        pc.results["chats.list"] = [["id": "c1", "title": "Stanislaus"] as JSONObject] as [Any]
-        pc.errors["messages.send"] = "No such chat."
-        let use = link(pc)
+    func testUseLinkServesTheDevicesStepsAndCarriesCalls() throws {
+        let (r, use) = try linked()
+        r.frames.answers["chats.list"] = { _ in [["id": "c1", "title": "Stanislaus"] as JSONObject] as [Any] }
+        r.frames.answers["messages.send"] = { _ in nil }
         let got = BlockingQueue<PhoneUseResponder.Request>()
         use.onRequest = { got.offer($0) }
         use.start()
         defer { use.stop() }
         XCTAssertTrue(use.waitLinked(timeoutMs: 5_000))
-        let socket = try XCTUnwrap(pc.last)
-        socket.event("phoneUse.request", ["deviceId": "dev_other", "id": "r0", "op": "say", "args": ["text": "x"] as JSONObject])
-        socket.event("phoneUse.request", ["deviceId": "dev_phone", "id": "r1", "op": "say", "args": ["text": "Hallo"] as JSONObject, "job": "run_9", "by": "Mika"])
+        let answer = Future<JSONObject?>()
+        spawn("pc-step") { answer.complete(r.frames.call("phoneUse.request", ["id": "r1", "op": "say", "args": ["text": "Hallo"] as JSONObject, "job": "run_9", "by": "Mika"])) }
         let request = try XCTUnwrap(got.poll(timeout: 3))
         XCTAssertEqual(request.id, "r1")
         XCTAssertEqual(request.by, "Mika")
-        XCTAssertNil(got.poll(timeout: 0.3))
+        use.reply(["id": "r1", "result": ["ok": true] as JSONObject])
+        XCTAssertEqual(((try answer.get(timeout: 3))?["result"] as? JSONObject)?["ok"] as? Bool, true, "the reply goes back on the call that asked")
+        let refused = r.frames.call("phoneUse.request", ["op": "say"])
+        XCTAssertEqual(Json.str((refused?["error"] as? JSONObject) ?? [:], "code"), "bad_request", "a step without id is refused")
         XCTAssertEqual(QuickSend.chats(try use.request("chats.list", [:], timeoutMs: 3_000)), [ChatRef(id: "c1", title: "Stanislaus")])
-        XCTAssertThrowsError(try use.request("messages.send", [:], timeoutMs: 3_000)) { XCTAssertEqual(($0 as? AutarkError)?.message, "No such chat.") }
+        XCTAssertThrowsError(try use.request("messages.send", [:], timeoutMs: 3_000)) { XCTAssertEqual(($0 as? AutarkError)?.message, "Not allowed here.") }
+        XCTAssertTrue(use.forgetHere(timeoutMs: 3_000), "phone.forget: the device answered ok")
+        XCTAssertEqual(r.frames.calls(UseLink.forgetMethod).count, 1)
     }
 
-    func testUseLinkFailsWaitingCallsWhenTheSocketEndsAndComesBack() throws {
-        let pc = FakeUsePc()
-        pc.silent = ["chats.list"]
-        let use = link(pc)
+    func testUseLinkFailsWaitingCallsWhenTheLinkEndsAndAttachesAgainAtTheNext() throws {
+        let (r, use) = try linked()
+        r.frames.hold = ["chats.list"]
         let states = Locked<[Bool]>([])
         use.onLinked = { up in states.with { $0.append(up) } }
         use.start()
@@ -400,38 +315,38 @@ final class LiveTests: XCTestCase {
         XCTAssertTrue(use.waitLinked(timeoutMs: 5_000))
         let failed = Future<String>()
         use.call("chats.list", [:]) { result in if case .failure(let error) = result { failed.complete(error.message) } }
-        pc.last?.close()
+        eventually(3, "the call at the device") { r.frames.calls("chats.list").count == 1 }
+        r.link.channelClosed(r.channel)
         XCTAssertEqual(try failed.get(timeout: 3), UseLink.unlinked)
-        XCTAssertThrowsError(try use.request("chats.list", [:], timeoutMs: 200))
-        use.nudge()
-        XCTAssertTrue(use.waitLinked(timeoutMs: 5_000))
-        XCTAssertEqual(pc.sockets.count, 2, "a new socket after the nudge")
+        r.link.unlinked()
+        XCTAssertFalse(use.isLinked)
+        let next = try makeLinkRig(pcSeed: Bytes(repeating: 0x29, count: 32))
+        r.link.linked(next.channel, pc: "Laptop", otherPc: true) // the link takes another device: attach there
+        eventually(5, "attached again") { r.frames.calls("phoneUse.attach").count == 2 }
         XCTAssertEqual(states.value.prefix(2), [true, false])
     }
 
     func testRespondersRepliesGoBackOverTheLink() throws {
-        let pc = FakeUsePc()
-        let use = link(pc)
+        let (r, use) = try linked()
         let time = ManualTime()
-        let r = PhoneUseResponder(now: { time.now }, after: { ms, work in time.after(ms, work) })
-        r.onReply = { use.send("phoneUse.reply", $0) }
-        r.onControl = { use.send("phoneUse.control", $0) }
+        let responder = PhoneUseResponder(now: { time.now }, after: { ms, work in time.after(ms, work) })
+        responder.onReply = { use.reply($0) }
+        responder.onControl = { use.send("phoneUse.control", $0) }
         let shown = BlockingQueue<LiveState>()
-        r.onShow = { shown.offer($0) }
-        use.onRequest = { r.handle($0) }
+        responder.onShow = { shown.offer($0) }
+        use.onRequest = { responder.handle($0) }
         use.start()
         defer { use.stop() }
         XCTAssertTrue(use.waitLinked(timeoutMs: 5_000))
-        pc.last?.event("phoneUse.request", ["deviceId": "dev_phone", "id": "q1", "op": "say", "args": ["text": "Weiter?", "ask": true] as JSONObject, "job": "run_3", "by": "Juri"])
+        let answer = Future<JSONObject?>()
+        spawn("pc-question") { answer.complete(r.frames.call("phoneUse.request", ["id": "q1", "op": "say", "args": ["text": "Weiter?", "ask": true] as JSONObject, "job": "run_3", "by": "Juri"])) }
         XCTAssertEqual(shown.poll(timeout: 3)?.state, .asking)
-        XCTAssertTrue(r.answer(job: "run_3", label: "✓"))
-        let reply = try XCTUnwrap(pc.next("phoneUse.reply"))
-        XCTAssertEqual(Json.write(reply["params"]), #"{"id":"q1","result":{"answer":"yes"}}"#)
-        XCTAssertTrue(r.stop(job: "run_3"))
-        let control = try XCTUnwrap(pc.next("phoneUse.control"))
-        XCTAssertEqual(Json.write(control["params"]), #"{"action":"stop","job":"run_3"}"#)
+        XCTAssertTrue(responder.answer(job: "run_3", label: "✓"))
+        XCTAssertEqual(Json.write(try answer.get(timeout: 3)?["result"]), #"{"answer":"yes"}"#)
+        XCTAssertTrue(responder.stop(job: "run_3"))
+        eventually(3, "phoneUse.control at the device") { !r.frames.calls("phoneUse.control").isEmpty }
+        XCTAssertEqual(Json.write(r.frames.calls("phoneUse.control")[0]), #"{"action":"stop","job":"run_3"}"#)
     }
-
     // MARK: phone.liveToken
 
     func testLiveTokensAreSentOnceUntilTakenAndClearedAtTheEnd() {
@@ -506,7 +421,7 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(inbox.chats(), [ChatRef(id: "c_1", title: "Stanislaus", pinned: true, lastAt: 9)])
         let first = try inbox.put(chat: ChatRef(id: "c_1", title: "Stanislaus"), text: "Link: https://example.com", files: [], now: 1)
         _ = try inbox.put(chat: ChatRef(id: "c_2", title: "Konrad"), text: "", files: [OutFile(name: "Bild 1/../x.jpg", mime: "image/jpeg", data: [9, 9])], now: 2)
-        XCTAssertEqual(inbox.posts().map { $0.chat.id }, ["c_1", "c_2"])
+        XCTAssertEqual(inbox.posts().map { $0.chat?.id }, ["c_1", "c_2"])
         XCTAssertEqual(inbox.files(of: inbox.posts()[1]), [OutFile(name: "Bild 1/../x.jpg", mime: "image/jpeg", data: [9, 9])])
         XCTAssertEqual(inbox.posts()[1].files.first?.stored, "0-Bild_1_.._x.jpg")
         let failing = FakeCaller()
@@ -517,5 +432,61 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(inbox.sendAll(caller), 2)
         XCTAssertEqual(inbox.posts(), [])
         XCTAssertEqual(Json.str(caller.calls[0].1, "clientId"), first.clientId, "the post's own client id: a retry makes no second message")
+    }
+
+    /// Einfach-Runde 2 point 23: a quick way in without a chosen chat is a task through tasks.addLine {text, clientId, attachments}.
+    func testATaskGoesThroughTheOneTaskDoor() throws {
+        let caller = FakeCaller()
+        caller.answers["tasks.addLine"] = ["tasks": [["id": "ta_1"] as JSONObject] as [Any], "failed": [] as [Any]] as JSONObject
+        let shot = OutFile(name: "screenshot.png", mime: "image/png", data: [1, 2, 3])
+        try QuickSend.post(caller, text: "  Was steht hier?  ", files: [shot], clientId: "ios-7")
+        XCTAssertEqual(caller.calls.map { $0.0 }, ["files.upload", "tasks.addLine"])
+        let line = try XCTUnwrap(caller.calls.last?.1)
+        XCTAssertEqual(Set(line.keys), ["text", "clientId", "attachments"], "only the keys tasks.addLine takes")
+        XCTAssertEqual(Json.str(line, "text"), "Was steht hier?")
+        XCTAssertEqual(Json.str(line, "clientId"), "ios-7")
+        XCTAssertNil(Json.str(caller.calls[0].1, "conversationId"), "a task's file goes into no chat")
+        XCTAssertThrowsError(try QuickSend.post(FakeCaller(), text: " ", files: [], clientId: "x"))
+    }
+
+    /// The dictation: a 16 kHz WAV is heard first and the to-do carries its words; heard by nobody it carries the recording.
+    func testADictationGoesAsItsWordsOrAsTheRecording() throws {
+        let wav = OutFile(name: QuickSend.dictationName(seconds: 42), mime: "audio/wav", data: Bytes(repeating: 0, count: 100))
+        XCTAssertEqual(wav.name, "Dictation, 42 s.wav")
+        XCTAssertEqual(QuickSend.dictationName(seconds: 65), "Dictation, 1 min 5 s.wav")
+        let heard = FakeCaller()
+        heard.answers["voice.transcribe"] = ["text": " Ruf den Steuerberater an "] as JSONObject
+        try QuickSend.post(heard, text: "", files: [wav], clientId: "ios-d1")
+        XCTAssertEqual(heard.calls.map { $0.0 }, ["files.upload", "voice.transcribe", "tasks.addLine"])
+        XCTAssertEqual(Json.write(heard.calls.last?.1), #"{"clientId":"ios-d1","text":"Ruf den Steuerberater an"}"#, "the words, the recording stays out")
+        let deaf = FakeCaller()
+        deaf.failOn = "voice.transcribe"
+        try QuickSend.post(deaf, text: "", files: [wav], clientId: "ios-d1")
+        let line = try XCTUnwrap(deaf.calls.last?.1)
+        XCTAssertEqual(deaf.calls.last?.0, "tasks.addLine")
+        XCTAssertEqual(Json.str(line, "text"), "")
+        XCTAssertEqual(((line["attachments"] as? [Any])?.first as? JSONObject).flatMap { Json.str($0, "name") }, "Dictation, 42 s.wav", "heard by nobody: the recording")
+    }
+
+    /// The inbox keeps a task (no chat) with the client id it was given and sends it through tasks.addLine; one put while a run goes
+    /// is sent by that run.
+    func testTheInboxSendsATaskWithItsFixedClientId() throws {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("autark-inbox-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let inbox = ShareInbox(folder: folder)
+        let wav = OutFile(name: "Dictation, 3 s.wav", mime: "audio/wav", data: [0, 0, 0])
+        let kept = try inbox.put(chat: nil, text: "", files: [wav], now: 1, clientId: "ios-take-1")
+        XCTAssertNil(inbox.posts().first?.chat)
+        XCTAssertEqual(inbox.posts().first?.clientId, "ios-take-1", "the client id made when the take was recorded")
+        let offline = FakeCaller()
+        offline.failOn = "tasks.addLine"
+        XCTAssertEqual(inbox.sendAll(offline), 0)
+        XCTAssertEqual(inbox.posts().map { $0.id }, [kept.id], "not taken: it stays")
+        let caller = FakeCaller()
+        caller.answers["voice.transcribe"] = ["text": ""] as JSONObject
+        XCTAssertEqual(inbox.sendAll(caller), 1)
+        XCTAssertEqual(inbox.posts(), [])
+        XCTAssertEqual(caller.calls.filter { $0.0 == "tasks.addLine" }.map { Json.str($0.1, "clientId") }, ["ios-take-1"], "the same id on the resend")
+        XCTAssertFalse(caller.calls.contains { $0.0 == "messages.send" }, "a task is no chat line")
     }
 }

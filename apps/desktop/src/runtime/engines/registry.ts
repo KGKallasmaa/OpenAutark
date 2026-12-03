@@ -4,7 +4,8 @@
 // start in the empty engine folder (system/paths.ts engineCwd), never in temp: runtime helper turns
 // (decisions, compaction) work in temp, and a CLI loads project config from its own process folder.
 // B-072: the CLI engines (Codex, Claude Code, ACP) get the agents' env – AUTARK_DATA and the `wf` shim first on
-// PATH (wf-shim.ts), built once when the first of them is.
+// PATH (wf-shim.ts), built once when the first of them is. Every engine it hands out sends its model only what passed the
+// vault's redactor (redacted.ts – the one choke point at the engine-call boundary).
 // Never: routes (router does) or starts processes at construction time (engines start lazily).
 
 import path from 'node:path';
@@ -22,6 +23,7 @@ import { CompatibleEngine } from './http/compatible.ts';
 import { FakeEngine } from './fake.ts';
 import { AcpEngine, type AcpResolver } from './acp/engine.ts';
 import type { SecurityLookup } from './codex/native-gate.ts';
+import { redactedEngine, type RedactLookup } from './redacted.ts';
 import type { FetchFn } from './http/common.ts';
 import { WorkforceError } from '../../shared/errors.ts';
 import { engineCwd, homeRoots } from '../system/paths.ts';
@@ -33,9 +35,12 @@ export type EngineFactories = Partial<Record<EngineId, () => Engine>>;
 export class EngineRegistry implements EngineRegistryContract {
   private readonly factories: EngineFactories;
   private readonly engines = new Map<EngineId, Engine>();
+  private readonly redact?: RedactLookup;
 
-  constructor(factories: EngineFactories) {
+  /** `redact`: the vault's redactor each model call's input passes (redacted.ts); without it the engines go as built (narrow tests). */
+  constructor(factories: EngineFactories, redact?: RedactLookup) {
     this.factories = factories;
+    this.redact = redact;
   }
 
   get(id: EngineId): Engine {
@@ -43,7 +48,7 @@ export class EngineRegistry implements EngineRegistryContract {
     if (!engine) {
       const factory = this.factories[id];
       if (!factory) throw new WorkforceError('unavailable', 'This engine is not available.', { details: { engine: id } });
-      engine = factory();
+      engine = this.redact ? redactedEngine(factory(), this.redact) : factory();
       this.engines.set(id, engine);
     }
     return engine;
@@ -85,7 +90,7 @@ export function createEngineRegistry(deps: {
   let shared: NodeJS.ProcessEnv | undefined;
   const env = () => (shared ??= agentEnv(deps.paths.data));
   const factories: EngineFactories = {
-    codex: () => new CodexEngine({ supervisor: deps.supervisor, finder: deps.finder, cwd: processCwd, version: deps.version, onLimits: deps.onLimits, log: deps.warn, lifecycle: deps.lifecycle, env: env(), security: deps.security, tempDir: deps.paths.temp, managed: deps.managed }),
+    codex: () => new CodexEngine({ supervisor: deps.supervisor, finder: deps.finder, cwd: processCwd, version: deps.version, onLimits: deps.onLimits, log: deps.warn, env: env(), security: deps.security, tempDir: deps.paths.temp, managed: deps.managed }),
     // B-048 E2: rebuilt transcripts live in the app's data folder; only the app's own homes may take the 'project' tier.
     claude: () => new ClaudeEngine({
       supervisor: deps.supervisor, finder: deps.finder, tempDir: deps.paths.temp, env: env(),
@@ -98,5 +103,6 @@ export function createEngineRegistry(deps: {
     acp: () => new AcpEngine({ supervisor: deps.supervisor, launch: deps.acp ?? (async () => undefined), cwd: processCwd, version: deps.version, env: env(), security: deps.security }),
   };
   if (deps.fake) factories.fake = () => new FakeEngine();
-  return new EngineRegistry(factories);
+  // Every model call's input passes the vault's redactor (redacted.ts), reached through the security service.
+  return new EngineRegistry(factories, () => { const security = deps.security?.(); return security?.redact ? (text) => security.redact!(text) : undefined; });
 }

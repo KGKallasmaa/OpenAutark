@@ -34,7 +34,7 @@ const ALLOWED: Array<{ file: string; selector: string; why: string }> = [
   { file: 'settings.css', selector: '.mode-option.selected .mode-radio::after', why: 'the radio\'s dot inside its fixed 18 px ring (grid-centred), the ring keeps its size' },
   { file: 'mobile.css', selector: '.mobile-shell.pushed .mobile-main:not(:has(> .chat-view))', why: 'the pushed screen\'s kind (a chat brings its own bottom inset), not a state of a control' },
   { file: 'tasks-detail.css', selector: '.todo-tool .w-record:not(:has(.w-record-dot))', why: 'the owner\'s "the big teleprompter only while recording": the script reads like the notes until Record, then the take\'s own view takes over – a mode of the tool, not a click on a neighbour' },
-  { file: 'tasks.css', selector: '.task-message:has(> .task-bubble.compact)', why: 'the kind of the task message (D5: a finished approval to-do or agent-made task is one line like a run step), set by its status, not a click: opening the line keeps the gap' },
+  { file: 'tour.css', selector: '.tour-stage-box:has(.tour-end)', why: 'a narrow phone only, once the video is over: the end card replaces the picture; the box is centred in a size container (.tour-stage-room), so its room, the caption and the controls stay where they are' },
 ];
 
 function violations(): string[] {

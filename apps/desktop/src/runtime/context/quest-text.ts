@@ -1,7 +1,8 @@
 // Quests as the agent reads them (Quests round 20.11.2026, CONTRACT "AI" and "Against forgetting and invented dates"):
 // "## My quests" – one line per open quest I own, hold an open to-do in or gave, without a cap (title · id · the person's
-// open to-dos with the next one · mine · each colleague's count · the next note on it, whoever set it), then "Other:" my open to-dos without a
-// quest and the lone ones I gave (five and a count), and one line for my notes and posts outside them; the quest as it
+// open to-dos with the next one · mine · each colleague's count · the next note on it, whoever set it), then "Other:" my
+// open to-dos without a quest and the lone ones I gave (five and a count) – my notes and posts with their times stand in
+// "## My calendar" (calendar.ts); the quest as it
 // stands now (the snapshot: done-when, every owner's open to-dos with their waits and since when, the person's done ones
 // counted, the thread lines since my last line there) – for the turn's own work, the morning pass, tasks.list and under a
 // reminder's note (reminderSnapshot); the person's lines a turn starts from (personLinesOf) and "## Related open work" –
@@ -53,20 +54,6 @@ export function myWork(s: QuestDeps, agentId: string): { quests: TaskView[]; oth
   const quests = [...ids].map((id) => s.tasks.get(id)).filter((quest): quest is TaskView => !!quest && !isFinished(quest.status))
     .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt);
   return { quests, other };
-}
-
-/** My active reminders by the task they are about (the next time each fires), and the rest of my active schedules. */
-function myNotes(s: QuestDeps, agentId: string): { byTask: Map<string, number>; rest: Schedule[] } {
-  const byTask = new Map<string, number>();
-  const rest: Schedule[] = [];
-  let all: Schedule[] = [];
-  try { all = s.scheduler?.list({ ownerId: agentId }).filter(stillRuns) ?? []; } catch { all = []; }
-  for (const schedule of all) {
-    if (schedule.kind === 'reminder' && schedule.taskId && schedule.nextAt !== undefined) {
-      byTask.set(schedule.taskId, Math.min(byTask.get(schedule.taskId) ?? Infinity, schedule.nextAt));
-    } else rest.push(schedule);
-  }
-  return { byTask, rest };
 }
 
 /** A quest's next note: when it fires and whose it is. */
@@ -156,30 +143,25 @@ export function myQuestsSection(s: QuestDeps, agentId: string, zone: string, sho
   const now = s.clock.now();
   const names = namesFor(s, zone);
   const { quests, other } = myWork(s, agentId);
-  const notes = myNotes(s, agentId);
-  const covered = new Set<string>();
   const lines = quests.map((quest) => {
-    const ids = noteIdsOf(quest);
-    ids.forEach((id) => covered.add(id));
-    return questLine(quest, agentId, names, now, nextNoteOn(s, ids), showAge);
+    return questLine(quest, agentId, names, now, nextNoteOn(s, noteIdsOf(quest)), showAge);
   });
   if (other.length) {
     lines.push('Other:');
     for (const task of other.slice(0, OTHER_MAX)) {
-      covered.add(task.id);
       const owner = ownerOf(task);
       lines.push(`- ${task.id} · ${owner === agentId ? '' : `${names.nameOf(owner)} · `}${todoState(task, names, now)} · ${excerpt(task.title, 100)}${showAge ? ` · ${taskAge(task, zone, now)}` : ''}${checklistSuffix(task)}`);
     }
     if (other.length > OTHER_MAX) lines.push(`(+${other.length - OTHER_MAX} more – tasks.list)`);
   }
-  for (const task of other) covered.add(task.id);
-  const rest = [...notes.rest.map((schedule) => schedule.nextAt), ...[...notes.byTask].filter(([id]) => !covered.has(id)).map(([, at]) => at)]
-    .filter((at): at is number => at !== undefined);
-  if (rest.length) lines.push(`My other notes and posts: ${rest.length}, the next ${dueText(Math.min(...rest), zone, now)} (tasks.remind list).`);
   return ['## My quests', ...(lines.length ? lines : ['Nothing open of mine.'])].join('\n');
 }
 
-/** The thread lines of `ids` since my last line or my read mark there (not mine, no event line), the newest THREAD_MAX. */
+/**
+ * The thread lines of `ids` since my last line or my read mark there (not mine, no event line), the newest THREAD_MAX – each
+ * on the task it is about (a part's line in its quest's room names the part, P4; a part's thread from before is read too).
+ * A quiet line counts: progress in a task's room is quiet for the person (P5, agents/chat-out.ts), never hidden from its agents.
+ */
 function threadSince(s: QuestDeps, ids: readonly string[], titles: ReadonlyMap<string, string>, readerId: string, names: NoteNames, now: number): string[] {
   if (!s.chats) return [];
   const found: Message[] = [];
@@ -189,11 +171,12 @@ function threadSince(s: QuestDeps, ids: readonly string[], titles: ReadonlyMap<s
       const member = s.chats.members(id).find((item) => item.memberId === readerId && !item.leftAt);
       const recent = s.chats.messages(id, { limit: THREAD_READ });
       const from = Math.max(member?.readSeq ?? 0, ...recent.filter((line) => line.authorId === readerId).map((line) => line.seq));
-      found.push(...recent.filter((line) => line.seq > from && line.kind !== 'status' && !line.silent && line.state !== 'streaming' && line.authorId !== readerId));
+      found.push(...recent.filter((line) => line.seq > from && line.kind !== 'status' && line.state !== 'streaming' && line.authorId !== readerId));
     } catch { /* a thread that cannot be read adds nothing */ }
   }
+  const about = (line: Message) => (line.taskId && titles.has(line.taskId) ? line.taskId : line.conversationId);
   const lines = found.sort((a, b) => a.createdAt - b.createdAt).map((line) =>
-    `  - ${dueText(line.createdAt, names.zone, now)} · ${names.nameOf(line.authorId)} on "${excerpt(titles.get(line.conversationId) ?? '', 60)}" (${line.conversationId}): ${excerpt(line.body, 300)}`);
+    `  - ${dueText(line.createdAt, names.zone, now)} · ${names.nameOf(line.authorId)} on "${excerpt(titles.get(about(line)) ?? '', 60)}" (${about(line)}): ${excerpt(line.body, 300)}`);
   return lines.length > THREAD_MAX ? [`  (+${lines.length - THREAD_MAX} earlier)`, ...lines.slice(-THREAD_MAX)] : lines;
 }
 

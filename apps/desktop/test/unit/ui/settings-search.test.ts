@@ -68,10 +68,12 @@ test('F20: a settings page on the phone carries the settings search in its top r
 });
 
 test('F20: the words load once a search holds text, only from the lists this session may call – never a value', async (t) => {
-  const real = rpc.call;
+  const real = { call: rpc.call, onOpen: rpc.onOpen };
   const before = session.value;
-  t.after(() => { (rpc as unknown as { call: unknown }).call = real; session.value = before; });
+  t.after(() => { Object.assign(rpc, real); session.value = before; });
   const called: string[] = [];
+  const opened = new Set<() => void>();
+  Object.assign(rpc, { onOpen: (fn: () => void) => { opened.add(fn); return () => { opened.delete(fn); }; } });
   (rpc as unknown as { call: unknown }).call = async (method: string) => {
     called.push(method);
     if (method === 'apps.list') return apps;
@@ -87,4 +89,19 @@ test('F20: the words load once a search holds text, only from the lists this ses
   assert.match(settingsWords.value.skills ?? '', /invoice check/);
   assert.equal(settingsWords.value.secrets, undefined);
   assert.equal(settingsWords.value.models, undefined, 'the accounts only where the session may detect them');
+
+  // Einfach-Runde 2: the lists the pages show (settings-lists.ts) are held while the search holds text – a reconnect then reads
+  // them again; once the search is empty a reconnect reads nothing (round Schlank 26.11.2026), the next search does
+  called.length = 0;
+  for (const fn of [...opened]) fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(called.sort(), ['apps.list', 'skills.list'], 'a search holds text: a reconnect reads its lists again');
+  wantSettingsWords(false);
+  called.length = 0;
+  for (const fn of [...opened]) fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(called, [], 'nobody searches: a reconnect alone loads no list');
+  wantSettingsWords();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(called.sort(), ['apps.list', 'skills.list'], 'the next search reads the lists again');
 });

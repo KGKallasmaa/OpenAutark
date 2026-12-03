@@ -20,6 +20,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import com.teydralab.autark.android.phoneuse.UseService;
 import android.provider.Settings;
 import com.teydralab.autark.android.relay.Json;
 import java.io.IOException;
@@ -37,10 +39,25 @@ final class SelfUpdate {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static volatile boolean running;
+    // Main-thread state. A checked APK waits in its Android session, not in an extra file or a second download.
+    private static Staged staged;
+    private static long nextProbe;
+    private static boolean waitingSilently;
+
+    private static final class Staged {
+        final Context context;
+        final PackageInstaller.Session session;
+        final int id;
+        final Map<String, Object> release;
+        final UpdateIdle idle = new UpdateIdle();
+        Staged(Context context, PackageInstaller.Session session, int id, Map<String, Object> release) {
+            this.context = context; this.session = session; this.id = id; this.release = release;
+        }
+    }
     private static volatile UpdateBar.Progress listener;
     private static Map<String, Object> waitingForPermission;
     private static Runnable again;
-    private static Intent confirm;
+    private static final UpdateConfirmation<Intent> CONFIRM = new UpdateConfirmation<>();
     private static volatile String text;
     private static volatile int percent = -1;
     private static String action;
@@ -48,7 +65,7 @@ final class SelfUpdate {
 
     private SelfUpdate() {}
 
-    static boolean busy() { return running || confirm != null; }
+    static boolean busy() { return running || waitingForPermission != null || CONFIRM.pending() != null; }
 
     /** A new screen takes over the update's line and sees its last step at once. */
     static void attach(Activity activity, UpdateBar.Progress progress) {
@@ -59,30 +76,45 @@ final class SelfUpdate {
     /** "Update": the permission first, then the download in the background; `retry` reads the release's feed anew and
      * starts again ("Try again" after a failure). */
     static void start(Activity activity, Map<String, Object> release, UpdateBar.Progress progress, Runnable retry) {
+        start(activity, release, progress, retry, false);
+    }
+
+    /** Automatic downloads may request silent installation, but only after the final idle check. */
+    static void startAutomatically(Activity activity, Map<String, Object> release, UpdateBar.Progress progress, Runnable retry) {
+        start(activity, release, progress, retry, true);
+    }
+
+    private static void start(Activity activity, Map<String, Object> release, UpdateBar.Progress progress, Runnable retry, boolean silent) {
         listener = progress;
-        if (running) return;
+        if (busy()) return;
+        waitingSilently = silent;
         again = retry;
         String name = name(release);
-        if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
+        if (!UpdateCheck.canInstall(activity)) {
             waitingForPermission = release;
-            step("Allow Autark to install updates (Install unknown apps), then come back", -1, "Settings", () -> openPermission(activity));
+            offerPermission(activity);
             openPermission(activity);
             return;
         }
-        waitingForPermission = null;
         running = true;
-        confirm = null;
         step("Downloading " + name + "…", 0, null, null);
         Context context = activity.getApplicationContext();
-        new Thread(() -> download(context, release), "autark-self-update").start();
+        new Thread(() -> download(context, release, silent && Build.VERSION.SDK_INT >= 31), "autark-self-update").start();
     }
 
     /** Back from Android's settings: with the permission granted, the update goes on by itself. */
     static void resumed(Activity activity, UpdateBar.Progress progress) {
         listener = progress;
         Map<String, Object> release = waitingForPermission;
-        if (release != null && !running && (Build.VERSION.SDK_INT < 26 || activity.getPackageManager().canRequestPackageInstalls())) start(activity, release, progress, again);
-        else if (confirm != null) step("Confirm the update in Android's dialog", -1, "Install", () -> showConfirm(activity));
+        if (release != null) {
+            // Settings returns no result. A decline leaves the ordinary Update offer; do not keep an old release pinned.
+            waitingForPermission = null;
+            if (UpdateCheck.canInstall(activity)) start(activity, release, progress, again, waitingSilently);
+        } else if (busy() && text != null) attach(activity, progress);
+    }
+
+    private static void offerPermission(Activity activity) {
+        step("Allow Autark to install updates (Install unknown apps), then come back", -1, "Settings", () -> openPermission(activity));
     }
 
     private static void openPermission(Activity activity) {
@@ -92,7 +124,7 @@ final class SelfUpdate {
         }
     }
 
-    private static void download(Context context, Map<String, Object> release) {
+    private static void download(Context context, Map<String, Object> release, boolean silent) {
         String name = name(release);
         long total = UpdateRelease.bytes(release);
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
@@ -102,7 +134,8 @@ final class SelfUpdate {
             PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setAppPackageName(context.getPackageName());
             params.setSize(total);
-            if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+            if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(silent
+                    ? PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED : PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
             int id = installer.createSession(params);
             session = installer.openSession(id);
             connection = (HttpURLConnection) new URL(Json.str(release, "url")).openConnection();
@@ -127,42 +160,123 @@ final class SelfUpdate {
                 session.fsync(out);
             }
             if (!UpdateRelease.verified(release, UpdateRelease.hex(digest.digest()), read)) throw new IOException("the download does not match the release (size or SHA-256)");
-            // Where Android lets an app update itself without a dialog, it closes Autark for the swap; UpdateReceiver's
-            // notification brings the person back. The line says so first.
-            step(Build.VERSION.SDK_INT >= 31 ? "Installing " + name + " – Autark closes for a moment" : "Installing " + name + "…", 100, null, null);
-            Intent status = new Intent(context, UpdateReceiver.class).setAction(ACTION_STATUS);
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-            session.commit(PendingIntent.getBroadcast(context, id, status, flags).getIntentSender());
-            session.close();
+            Staged update = new Staged(context, session, id, release);
+            if (silent) MAIN.post(() -> stage(update));
+            else commit(update, false);
             session = null;
         } catch (IOException | NoSuchAlgorithmException | RuntimeException error) {
-            if (session != null) { try { session.abandon(); } catch (RuntimeException ignored) { /* already gone */ } }
+            if (session != null) discard(session);
             UpdateCheck.forget(context); // the remembered release may be stale: the next start and "Try again" read the feed anew
-            failed("Update failed: " + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()));
+            String reason = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+            MAIN.post(() -> failed("Update failed: " + reason));
         } finally {
             if (connection != null) connection.disconnect();
         }
     }
 
-    /** Android needs the person's confirmation: its dialog opens now; the line keeps a button for it. */
-    static void needsConfirmation(Context context, Intent dialog) {
-        confirm = dialog;
-        running = false;
-        step("Confirm the update in Android's dialog", -1, "Install", () -> showConfirm(context));
-        showConfirm(context);
+    private static void stage(Staged update) {
+        staged = update;
+        step(name(update.release) + " is ready – waiting until Autark is idle", 100, "Confirm…",
+                () -> confirmInstead(update));
+        probe(update);
     }
 
-    private static void showConfirm(Context context) {
-        Intent dialog = confirm;
-        if (dialog == null) return;
-        try { context.startActivity(new Intent(dialog).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
-        catch (RuntimeException error) { failed("Android could not open its install dialog."); }
+    private static void probe(Staged update) {
+        if (staged != update) return;
+        MainActivity activity = MainActivity.shown();
+        long now = SystemClock.elapsedRealtime();
+        if (idleNow(activity, update, now)) {
+            long id = update.idle.ask(++nextProbe, now);
+            if (activity.updateNeedsPage()) activity.askUpdateIdle(id);
+            else pageIdle(activity, id, true); // the known-empty native pairing start has no WebView draft
+        }
+        // Only a staged update has a timer. Finishing the activity or getting no valid reply never defaults to install.
+        if (staged == update) MAIN.postDelayed(() -> probe(update), UpdateIdle.QUIET_MS);
+    }
+
+    /** From the current page's authenticated port. Re-check native state on Main and take the phone-use lease. */
+    static void pageIdle(MainActivity activity, long id, boolean ready) {
+        Staged update = staged;
+        if (update == null || activity != MainActivity.shown()) return;
+        long now = SystemClock.elapsedRealtime();
+        if (!update.idle.allow(id, now, ready, idleNow(activity, update, now)) || !UpdatePhoneGate.beginInstall()) return;
+        // A phone step could have finished between the first check and the lease; its run may still be active.
+        if (!idleNow(activity, update, SystemClock.elapsedRealtime())) {
+            UpdatePhoneGate.finishInstall();
+            return;
+        }
+        staged = null;
+        try { commit(update, true); }
+        catch (RuntimeException error) {
+            discard(update.session);
+            UpdateCheck.forget(update.context);
+            failed("Update failed: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static boolean idleNow(MainActivity activity, Staged update, long now) {
+        try {
+            return activity != null && activity.updateIdleNow(now) && !UseService.updateBusy() && !CallNotice.ringing(update.context);
+        } catch (RuntimeException unknown) { return false; }
+    }
+
+    private static void confirmInstead(Staged update) {
+        MainActivity activity = MainActivity.shown();
+        if (staged != update || activity == null || !activity.inFront()) return;
+        staged = null;
+        discard(update.session);
+        running = false;
+        start(activity, update.release, activity.updates()::step, again);
+    }
+
+    private static void commit(Staged update, boolean silent) {
+        String name = name(update.release);
+        step(silent ? "Installing " + name + " – Autark closes for a moment" : "Installing " + name + "…", 100, null, null);
+        Intent status = new Intent(update.context, UpdateReceiver.class).setAction(ACTION_STATUS);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+        update.session.commit(PendingIntent.getBroadcast(update.context, update.id, status, flags).getIntentSender());
+        // Android has the sealed session; closing our handle is not part of the install result.
+        try { update.session.close(); } catch (RuntimeException ignored) { /* handed off */ }
+    }
+
+    private static void discard(PackageInstaller.Session session) {
+        try { session.abandon(); } catch (RuntimeException ignored) { /* already gone */ }
+        try { session.close(); } catch (RuntimeException ignored) { /* already closed */ }
+    }
+
+    /** Android still owns the install question and the scan. Show its dialog once the app really has focus. */
+    static void needsConfirmation(Intent dialog) {
+        UpdatePhoneGate.finishInstall();
+        CONFIRM.await(dialog);
+        running = false;
+        step("Confirm the update in Android's dialog", -1, "Install", SelfUpdate::confirmFromBar);
+        maybeShowConfirm(MainActivity.shown());
+    }
+
+    static void maybeShowConfirm(MainActivity activity) {
+        Intent dialog = CONFIRM.takeWhenFocused(activity != null && activity.inFront() && activity.hasWindowFocus());
+        if (dialog != null) showConfirm(activity, dialog, false);
+    }
+
+    private static void confirmFromBar() {
+        MainActivity activity = MainActivity.shown();
+        Intent dialog = CONFIRM.pending();
+        if (activity != null && activity.inFront() && dialog != null) showConfirm(activity, dialog, true);
+    }
+
+    private static void showConfirm(MainActivity activity, Intent dialog, boolean fromBar) {
+        try { activity.startActivity(new Intent(dialog).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (RuntimeException error) {
+            // OEM background launch rules may still reject an automatic attempt; keep Install available.
+            if (fromBar) failed("Android could not open its install dialog.");
+        }
     }
 
     /** The update ended without this app being replaced (download failed, cancelled or refused). */
     static void failed(String message) {
+        UpdatePhoneGate.finishInstall();
         running = false;
-        confirm = null;
+        CONFIRM.clear();
         Runnable retry = again;
         step(message, -1, retry == null ? null : "Try again", retry);
     }

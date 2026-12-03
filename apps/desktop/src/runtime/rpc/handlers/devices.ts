@@ -1,13 +1,12 @@
 // RPC handlers: linked devices (list, rename, remove), phone/browser access (pwa.*), the live screen
 // preview and the person's computer-use Stop / Resume.
-// Owns: param checks and scope rules. `pwa.exchange` is callable without a token (via `POST /rpc`);
-// `pwa.pushSubscribe`, `pwa.pushConfig` and `pwa.pushUnsubscribe` are open to every authenticated
-// device and bound to the caller's scope; computer.activity/stop/resume to every paired device
-// ('todo'); B-084 (D6): devices.list/rename/revoke also to the owner's phone on a secure transport ('settings' + secure,
-// as remote.*) – Sicher-Runde 19.11.2026 devices.wake too (Wake on a PC whose app is closed, wake.ts); devices.bye answers
+// Owns: param checks and scope rules. `pwa.pushSubscribe`, `pwa.pushConfig` and `pwa.pushUnsubscribe` are open to every authenticated
+// device and bound to the caller's scope; computer.activity/stop/resume to every paired device;
+// B-084 (D6): devices.list/rename/revoke/commOnly also to the owner's phone on a secure transport (as remote.*) –
+// Sicher-Runde 19.11.2026 devices.wake too (Wake on a PC whose app is closed, wake.ts); devices.bye answers
 // main's own link only (the goodbye before a deliberate stop, away.ts, and the wake helper's file for main to start it –
 // pinning my own PCs and phones, wake.ts).
-// Everything else (pwa.state/enable/link/revoke, computer.preview) is owner-only.
+// Everything else (pwa.state/enable, computer.preview) is owner-only; a phone or browser is removed with devices.revoke.
 // Never: implements mesh/PWA behaviour.
 
 import { WorkforceError } from '../../../shared/errors.ts';
@@ -15,23 +14,17 @@ import type { Settings } from '../../../shared/model/system.ts';
 import { bad, id, input, onlyKeys, optBool, optId, optNum, optOneOf, optText, text } from '../params.ts';
 import { computerActivityOf } from '../../computer/activity.ts';
 import { callerDeviceName } from '../device-name.ts';
-import { isPhoneRoute } from '../../../shared/api/phone-route.ts';
-import type { HandlerContext, HandlerTable } from '../table.ts';
+import type { Handler, HandlerContext, HandlerTable } from '../table.ts';
+import { stillHere } from '../actor.ts';
 import type { MeshApi } from '../extras.ts';
 import { AWAY_REASONS } from '../../devices/away.ts';
 import type { DeviceMesh } from '../../devices/mesh.ts';
-import { writeWakeFile } from '../../devices/wake.ts';
+import { wakeSafeCaps, writeWakeFile } from '../../devices/wake.ts';
 import { currentWakeFile } from '../../devices/wake-keeper.ts';
 import { fromMain } from './security.ts';
+import { isPersonScope } from '../../security/rpc-guard.ts';
 
 const BINDS: readonly Settings['pwa']['bind'][] = ['localhost', 'lan', 'tailscale'];
-/** B-084 (D6): device administration for my phone on a secure transport, like the PC. */
-const DEVICE_ADMIN = { capability: 'settings', secure: true } as const;
-
-/** Phones name themselves "iPhone · Safari" / "Android · Chrome" (ui/pwa/install.ts). */
-function clientKind(name: string | undefined): 'phone' | 'browser' {
-  return name && /^(iphone|android)\b/i.test(name) ? 'phone' : 'browser';
-}
 
 /** `{endpoint?}` of pwa.pushConfig / pwa.pushUnsubscribe: a browser's https push endpoint. */
 function pushEndpoint(params: unknown): string | undefined {
@@ -41,6 +34,28 @@ function pushEndpoint(params: unknown): string | undefined {
   if (endpoint !== undefined && !/^https:\/\//.test(endpoint)) bad('endpoint', 'an https push endpoint');
   return endpoint;
 }
+
+/**
+ * Notifications on a device (point 22: one body each) – the owner's phones and browsers here, people's devices as their
+ * variants (people/rpc-base.ts registers these same bodies; the people module's table has no devices.ts): a subscription is
+ * bound to the caller's scope (pwa/service.ts; pwa/person-push.ts sends a person a new message of their chats).
+ */
+export const pushHandlers = {
+  'pwa.pushSubscribe': ((params, ctx) => {
+    stillHere(ctx);
+    const o = input(params);
+    onlyKeys(o, ['subscription']);
+    const subscription = o.subscription as { endpoint?: unknown } | null | undefined;
+    if (!subscription || typeof subscription !== 'object' || typeof subscription.endpoint !== 'string' || !/^https:\/\//.test(subscription.endpoint)) {
+      bad('subscription', 'a PushSubscription (JSON) with an https endpoint');
+    }
+    if (JSON.stringify(subscription).length > 4096) bad('subscription', 'at most 4 KB');
+    ctx.extras.pwa.pushSubscribe(subscription, ctx.scope);
+    return { ok: true };
+  }) as Handler<'pwa.pushSubscribe'>,
+  'pwa.pushConfig': ((params, ctx) => { stillHere(ctx); return ctx.extras.pwa.pushConfig(ctx.scope, pushEndpoint(params)); }) as Handler<'pwa.pushConfig'>,
+  'pwa.pushUnsubscribe': ((params, ctx) => { stillHere(ctx); return { ok: true, removed: ctx.extras.pwa.pushUnsubscribe(ctx.scope, pushEndpoint(params)) }; }) as Handler<'pwa.pushUnsubscribe'>,
+};
 
 /** The mesh behind extras.mesh (compose/network.ts passes core.mesh): its goodbye and wake. */
 const meshOf = (ctx: HandlerContext) => ctx.extras.mesh as MeshApi & Partial<Pick<DeviceMesh, 'bye' | 'wake'>>;
@@ -59,79 +74,104 @@ async function bye(params: unknown, ctx: HandlerContext): Promise<{ ok: true; sl
 
 export function register(table: HandlerTable): void {
   // ---------------------------------------------------------------- linked devices
-  table.add('devices.list', (_params, ctx) => ctx.services.devices.list(), DEVICE_ADMIN);
-  table.add('devices.rename', (params, ctx) => {
+  table.add('devices.list', { agent: 'open', secure: true, params: { type: 'object', properties: {} } }, (_params, ctx) => {
+    const { scope } = ctx;
+    if (scope?.kind === 'owner' && scope.agentId) {
+      throw new WorkforceError('forbidden', 'Use the devices.list tool for the agent-view of linked devices.');
+    }
+    const devices = ctx.services.devices.list();
+    // main 63d926cd: the person's devices need the key to wake directly; an unbound CLI/token keeps the list, not the key.
+    return !scope || isPersonScope(scope) || fromMain(scope) ? devices : devices.map((device) => ({ ...device, caps: wakeSafeCaps(device.caps) }));
+  });
+  table.add('devices.rename', { agent: 'setup', secure: true, params: {
+    type: 'object',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 }, name: { type: ['string', 'null'], maxLength: 60 } },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['id', 'name']);
     return ctx.extras.mesh.rename(id(o), text(o, 'name', { max: 60 }));
-  }, DEVICE_ADMIN);
-  table.add('devices.revoke', async (params, ctx) => {
+  });
+  table.add('devices.revoke', { agent: 'setup', secure: true, params: {
+    type: 'object',
+    description: 'Removes a device from the company everywhere (identity-sync P5: on a CEO\'s device only – signed, it reaches every linked device and the meeting server; its links end at once). A browser without a key: its token ends here.',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 } },
+  } }, async (params, ctx) => {
     const deviceId = id(input(params));
     const device = ctx.services.devices.list().find((entry) => entry.id === deviceId);
     if (!device) throw new WorkforceError('not_found', 'Device not found.');
-    // Phones/browsers hold PWA tokens and push subscriptions: those end too.
-    if (device.kind === 'phone' || device.kind === 'browser') await ctx.extras.pwa.revoke(deviceId);
+    // identity-sync P5: a device with a key leaves the company everywhere – the company's signed removal (a CEO's device
+    // only), which also ends a phone's tokens here; a browser without a key only loses its token here.
+    const key = ctx.extras.company?.keyOf(deviceId);
+    if (key && ctx.extras.company) ctx.extras.company.remove(key);
+    else if (device.kind === 'phone' || device.kind === 'browser') await ctx.extras.pwa.revoke(deviceId);
     else ctx.extras.mesh.revoke(deviceId);
     return { ok: true };
-  }, DEVICE_ADMIN);
-  table.add('devices.bye', (params, ctx) => bye(params, ctx));
-  table.add('devices.wake', async (params, ctx) => {
+  });
+  table.add('devices.commOnly', { agent: 'setup', secure: true, params: {
+    type: 'object',
+    description: 'Communication only for a device – no tools, no computer use, no agent runs there; refused while an agent is at home there.',
+    properties: { id: { type: 'string', maxLength: 128 }, on: { type: 'boolean' } },
+    required: ['id', 'on'],
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['id']);
+    if (!ctx.extras.company) throw new WorkforceError('unavailable', 'The company is not available on this device.');
+    ctx.extras.company.setCommOnly(id(o), optBool(o, 'on') ?? bad('on', 'true or false'));
+    return { ok: true };
+  });
+  table.add('devices.bye', { agent: 'setup', secure: true, params: {
+    type: 'object',
+    description: 'Sicher-Runde 19.11.2026: main\'s own link only, right before a deliberate stop – this PC tells its linked PCs why it goes (device.bye) and, on the person\'s quit, writes the wake helper\'s file; `sleeper`: main starts the helper after the sto…',
+    properties: { reason: { type: ['string', 'null'] } },
+  } }, (params, ctx) => bye(params, ctx));
+  table.add('devices.wake', { agent: 'setup', secure: true, params: {
+    type: 'object',
+    description: 'Wakes my own linked PC whose app is closed: a signed wake through the meeting server to its wake helper (runtime/devices/wake.ts).',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 } },
+    additionalProperties: false,
+  } }, async (params, ctx) => {
+    const o = input(params);
     const wake = meshOf(ctx).wake;
     if (!wake) throw new WorkforceError('unavailable', 'Waking PCs is not available on this PC.');
     await wake.call(ctx.extras.mesh, id(o));
     return { ok: true };
-  }, DEVICE_ADMIN);
+  });
 
   // ---------------------------------------------------------------- phone / browser access
-  table.add('pwa.state', (_params, ctx) => ctx.extras.pwa.state());
-  table.add('pwa.enable', (params, ctx) => {
+  table.add('pwa.state', { agent: 'open', secure: true, params: { type: 'object', properties: {} } }, (_params, ctx) => ctx.extras.pwa.state());
+  table.add('pwa.enable', { agent: 'setup', secure: true, params: {
+    type: 'object',
+    properties: { enabled: { type: ['boolean', 'null'] }, bind: { type: 'string', enum: ['localhost', 'lan', 'tailscale', null] } },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['enabled', 'bind']);
     const enabled = optBool(o, 'enabled');
     if (enabled === undefined) bad('enabled', 'true or false');
     return ctx.extras.pwa.enable({ enabled, bind: optOneOf(o, 'bind', BINDS) });
   });
-  table.add('pwa.link', (params, ctx) => {
-    const o = input(params);
-    onlyKeys(o, ['name', 'route']);
-    const route = optText(o, 'route', { max: 210 });
-    if (route !== undefined && !isPhoneRoute(route)) bad('route', 'an app route such as #/home or #/chat/<id>');
-    return ctx.extras.pwa.link({ name: optText(o, 'name', { max: 60 }), ...(route ? { route } : {}) });
-  });
-  table.add('pwa.revoke', async (params, ctx) => {
-    await ctx.extras.pwa.revoke(id(input(params), 'deviceId'));
-    return { ok: true };
-  });
-  table.add('pwa.pushSubscribe', (params, ctx) => {
-    const o = input(params);
-    onlyKeys(o, ['subscription']);
-    const subscription = o.subscription as { endpoint?: unknown } | null | undefined;
-    if (!subscription || typeof subscription !== 'object' || typeof subscription.endpoint !== 'string' || !/^https:\/\//.test(subscription.endpoint)) {
-      bad('subscription', 'a PushSubscription (JSON) with an https endpoint');
-    }
-    if (JSON.stringify(subscription).length > 4096) bad('subscription', 'at most 4 KB');
-    ctx.extras.pwa.pushSubscribe(subscription, ctx.scope);
-    return { ok: true };
-  }, 'any');
-  table.add('pwa.pushConfig', (params, ctx) => ctx.extras.pwa.pushConfig(ctx.scope, pushEndpoint(params)), 'any');
-  table.add('pwa.pushUnsubscribe', (params, ctx) => ({ ok: true, removed: ctx.extras.pwa.pushUnsubscribe(ctx.scope, pushEndpoint(params)) }), 'any');
-  table.add('pwa.exchange', (params, ctx) => {
-    const o = input(params);
-    onlyKeys(o, ['secret', 'name']);
-    const secret = text(o, 'secret', { max: 200 });
-    const name = optText(o, 'name', { max: 60 });
-    return ctx.extras.pwa.exchange(secret, { name, kind: clientKind(name) });
-  }, 'any');
+  table.add('pwa.pushSubscribe', { agent: 'setup', params: { type: 'object', properties: { subscription: {} }, additionalProperties: false } }, pushHandlers['pwa.pushSubscribe']);
+  table.add('pwa.pushConfig', { agent: 'open', params: {
+    type: 'object',
+    description: 'Any paired device: can the PC push, its VAPID key, and is this browser\'s subscription (`endpoint`) stored?',
+    properties: { endpoint: { type: ['string', 'null'] } },
+  } }, pushHandlers['pwa.pushConfig']);
+  table.add('pwa.pushUnsubscribe', { agent: 'setup', params: {
+    type: 'object',
+    description: 'Any paired device: removes only the caller\'s own subscription(s) (the owner\'s only by endpoint).',
+    properties: { endpoint: { type: ['string', 'null'] } },
+  } }, pushHandlers['pwa.pushUnsubscribe']);
 
   // ---------------------------------------------------------------- computer use
-  table.add('computer.preview', (params, ctx) => {
+  table.add('computer.preview', { agent: 'computer', secure: true, params: {
+    type: 'object',
+    description: 'One current screenshot of a device\'s screen for the person\'s live view (not an agent tool).',
+    properties: { deviceId: { type: ['string', 'null'], maxLength: 128 }, display: { type: ['integer', 'null'], minimum: 0, maximum: 16 } },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['deviceId', 'display']);
     return ctx.extras.computer.preview({ deviceId: optId(o, 'deviceId'), display: optNum(o, 'display', { min: 0, max: 16 }) });
   });
-  table.add('computer.activity', (_params, ctx) => computerActivityOf(ctx.services).current(), { capability: 'todo' });
-  table.add('computer.stop', (_params, ctx) => computerActivityOf(ctx.services).stop(callerDeviceName(ctx)), { capability: 'todo' });
-  table.add('computer.resume', (_params, ctx) => computerActivityOf(ctx.services).resume(), { capability: 'todo' });
+  table.add('computer.activity', { agent: 'open', params: { type: 'object', description: 'What agents do on this PC right now and whether the person stopped computer use.', properties: {} } }, (_params, ctx) => computerActivityOf(ctx.services).current());
+  table.add('computer.stop', { agent: 'open', params: { type: 'object', description: 'The person\'s Stop: agents\' computer calls here end and new ones are refused until Resume.', properties: {} } }, (_params, ctx) => computerActivityOf(ctx.services).stop(callerDeviceName(ctx)));
+  table.add('computer.resume', { agent: 'computer', params: { type: 'object', description: 'The person\'s Resume.', properties: {} } }, (_params, ctx) => computerActivityOf(ctx.services).resume());
 }

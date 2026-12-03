@@ -13,7 +13,7 @@ import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { SILENT_MS } from '../../../src/shared/api/protocol.ts';
 
-interface Frame { id?: number; method?: string }
+interface Frame { id?: number; method?: string; params?: { topics?: string[] } }
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -31,7 +31,7 @@ class FakeSocket {
   }
   close() { this.closed = true; }
   beat() { this.onmessage?.({ data: '{}' }); }
-  probes(): Frame[] { return this.sent.filter((frame) => frame.method === 'session.info'); }
+  probes(): Frame[] { return this.sent.filter((frame) => frame.method === 'events.subscribe' && frame.params?.topics?.length === 0); } // the ping: a subscribe of no topic
   answer(method: string, result: unknown) {
     const request = [...this.sent].reverse().find((frame) => frame.method === method);
     this.onmessage?.({ data: JSON.stringify({ id: request?.id, result }) });
@@ -145,7 +145,7 @@ test('a slow answer on a live socket: frames keep coming or the probe answers â€
   const second = rpc.call('devices.list');
   mock.timers.tick(4_000);
   assert.equal(socket.probes().length, 1, 'a call that heard nothing probes');
-  socket.answer('session.info', { kind: 'device', capabilities: [], secure: true, allowedMethods: [] });
+  socket.answer('events.subscribe', { ok: true }); // the ping's answer
   await flush();
   mock.timers.tick(10_000);
   assert.equal(socket.closed, false, 'the probe answered: the socket stays while the calls wait');

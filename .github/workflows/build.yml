@@ -16,6 +16,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  desktop-release-snapshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check the release guard syntax and archive the tracked desktop tree
+        run: |
+          bash -n .github/release-ci/check-desktop-draft.sh
+          python3 .github/release-ci/desktop-snapshot.py "$RUNNER_TEMP/desktop.zip"
+          python3 .github/release-ci/desktop-snapshot.py "$RUNNER_TEMP/desktop-copy.zip"
+          cmp "$RUNNER_TEMP/desktop.zip" "$RUNNER_TEMP/desktop-copy.zip"
   check:
     runs-on: ubuntu-24.04
     # 30 was enough until the runners' Ubuntu mirror slowed down (24.11.2026: playwright's --with-deps took 22 min for its
@@ -37,9 +50,7 @@ jobs:
       - run: npm ci --no-fund --no-audit
       - run: npm run check # typecheck, boundaries and the unit tests
 
-      - name: Install RTC test browsers
-        run: node node_modules/playwright/cli.js install --with-deps chromium webkit
-      - name: Real RTC (Node, Chromium and WebKit)
+      - name: 'Real RTC (Node: PC to PC and the guards; no WebRTC on phones since 02.12.2026)'
         run: npm run test:real-rtc
 
   native-tcp-windows:
@@ -65,6 +76,8 @@ jobs:
         run: node --test test/unit/main/bubble-owner.test.ts
       - name: Windows installer-helper and Markdown path fixtures
         run: node --test test/unit/main/install-helper.test.ts test/unit/media/absolute-paths.test.ts
+      - name: Desktop broker scripts under Windows PowerShell (stub scripts and faked reads, no service, no UAC)
+        run: node --test --test-concurrency=1 test/unit/main/broker-setup.test.ts test/unit/main/broker-uninstall.test.ts test/unit/main/broker-integrity.test.ts
       - name: Real Windows shell jobs (background child on exit; reap on timeout, cancel, EOF)
         env:
           AUTARK_SHELL_JOB_TEST: '1'

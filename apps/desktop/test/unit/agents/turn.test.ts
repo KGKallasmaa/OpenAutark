@@ -192,8 +192,9 @@ test('no model can read images: the turn runs without them and the agent is told
   assert.deepEqual(asked, [true]);
   assert.ok(seen!.input.some((part) => part.type === 'image'));
 
-  // Any other routing failure still ends the turn before the engine.
-  fail = () => new WorkforceError('unavailable', 'No connected model fits the model policy of Tom.');
+  // Any other routing failure still ends the turn before the engine (a setup to change, as routing/unfit.ts says it; an
+  // account outage would be no failure – Einfach-Runde 2 point 3).
+  fail = () => new WorkforceError('unavailable', 'No connected model fits the model policy of Tom.', { details: { setup: true } });
   h.chats.send({ conversationId: h.chat.id, body: 'One more', authorId: 'human', attachments: [{ fileId: 'c'.repeat(64), name: 'c.png', mime: 'image/png', size: 10 }] });
   const blocked = await new TurnExecutor(() => h.services).execute(h.request({ runId: 'run_3' }));
   assert.equal(blocked.status, 'failed');
@@ -342,6 +343,7 @@ test('a failover after tool calls books both attempts: tools, plan, tokens and c
     ownership: { afterTurn: (input: { progressed?: boolean; approach?: string; plan?: string[] }) => { afterTurn.push(input); } },
     // API-key accounts: both attempts are real charges (a plan login books nothing, PR9 pricing.test.ts).
     accounts: { get: (id: string) => ({ ...h.account, id, auth: 'api_key' }), updateLimits: () => {}, markLimited: () => {}, candidates: () => [] },
+    settings: { get: () => ({ profile: { timezone: 'UTC' }, routing: { allowPaidFallback: true } }) }, // 30.11.2026: real charges only with paid use on
     router: { route: async (request: RouteRequest) => ({ ...h.route, accountId: request.exclude?.includes('acc_1') ? 'acc_2' : 'acc_1' }) },
   });
   const task = h.tasks.create({ conversationId: h.chat.id, title: 'Write the notes', assigneeKind: 'agent', assigneeId: h.tom.id, createdBy: 'human' });

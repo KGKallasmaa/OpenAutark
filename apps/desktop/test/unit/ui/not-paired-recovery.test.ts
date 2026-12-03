@@ -23,10 +23,9 @@ class FakePort {
   close() { /* nothing to close */ }
 }
 
-test('the shell stays for 4401 and 4404: only a removed phone (4403) gets a screen of its own; no Forget, no read-only My day', () => {
+test('the shell stays for 4401 and 4404: only a removed phone (4403) gets a screen of its own', () => {
   assert.equal(typeof isPhoneApp, 'function');
-  assert.doesNotMatch(app, /OfflineTodos|offline-view|forgetThisPhone|>Forget/, 'the old "only My day" screen is gone, and with it its Forget');
-  assert.match(app, /if \(refused === 4403\) return <AccessRequest removed \/>;/);
+  assert.match(app, /if \(refused === 4403\) return <NoAccess removed \/>;/);
   assert.doesNotMatch(app, /refused === 4401|refused === 4404/, 'a refusal is a status line, not a screen');
   assert.match(app, /useEffect\(\(\) => reportRefusals\(rpc\), \[\]\);/);
 });
@@ -74,7 +73,7 @@ test('a socket sent off (refused 4401/4404, or its PC too old) tells the phone a
     assert.deepEqual(port.sent, ['{"t":"refused"}']);
     s.turnedAway.value += 1; // the next PC refused as well
     assert.equal(port.sent.length, 2);
-    s.refused.value = 4404; // a PC the company's roster has not reached yet: on to the next PC too
+    s.refused.value = 4404; // a PC that does not know this phone yet: on to the next PC too
     s.turnedAway.value += 1;
     assert.equal(port.sent.length, 3);
     s.refused.value = null;

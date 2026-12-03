@@ -95,7 +95,7 @@ export async function elementAct(deps: ElementActDeps, input: ActInput): Promise
   let result: ActAnswer;
   try {
     if (planned && CLICKS.has(action)) deps.input.reportClick(input.caller, undefined, target?.rect, planned.path); // B-081: the drawn AI cursor travels with the move
-    result = await deps.helper().call<ActAnswer>('act', args, { timeoutMs: 30_000 + VERIFY_MS + (planned?.ms ?? 0), signal: input.signal });
+    result = await deps.helper().call<ActAnswer>('act', args, { inputMs: planned?.ms, signal: input.signal }); // its deadline holds VERIFY_MS (protocol.ts)
   } catch (error) {
     throw deps.input.humanRefusal(error);
   } finally {
@@ -131,7 +131,7 @@ export async function elementAct(deps: ElementActDeps, input: ActInput): Promise
 async function clickPlan(input: PointerInput, action: ElementAction, rect: [number, number, number, number], style: MotionStyle): Promise<PlannedPath> {
   const centre = { x: Math.round(rect[0] + rect[2] / 2), y: Math.round(rect[1] + rect[3] / 2) };
   const from = await input.cursor();
-  return clickPath(from, centre, style, { button: action === 'right_click' ? 'right' : 'left', count: action === 'double_click' ? 2 : 1, targetSize: Math.max(4, Math.min(rect[2], rect[3])) });
+  return clickPath(from, centre, style, { button: action === 'right_click' ? 'right' : 'left', count: action === 'double_click' ? 2 : 1, targetSize: Math.max(4, Math.min(rect[2], rect[3])), pace: input.pace() });
 }
 
 /** The postconditions of `expect` against the element's state after the step; `expect.window` is looked for within `leftMs`. */

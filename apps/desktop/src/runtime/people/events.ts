@@ -4,11 +4,11 @@
 // time on), 'tasks' (tasks they may read) and 'org' (the agents they see as colleagues, the people directory,
 // activity of those agents, their spaces) – each payload seen from the person's perspective (perspective.ts).
 // 18.11.2026: from 'system' only tabs.changed, as the tabs shared with them (rpc-pane.ts sharedPane; 21.11.2026 with their
-// own space 'person:<id>' as their global pane).
+// own space 'person:<id>' as their global pane) – and for a CEO agentCore.changed (an agent id: its page reads SYSTEM.md again).
 // Also the rights key of a person's connection
 // (personRights): changed rights close it (rpc/server.ts).
 // F13: a CEO's device hears every company chat it reads (access.ts chatAccess) and their tasks (readsTask), and gets
-// agents (the owner's own without their SYSTEM.md, access.ts ownersOwnAgent) and people whole (perspective.ts); their
+// agents and people whole (perspective.ts – no agent carries its SYSTEM.md); their
 // role is part of the rights key.
 // The owner sees everything (nothing here filters the owner's events).
 // Owns: the person's topic/event filter, payload projection and rights key. Never: method permissions.
@@ -21,7 +21,7 @@ import type { Person } from '../../shared/model/people.ts';
 import type { AgentActivity } from '../../shared/model/runs.ts';
 import type { TaskView } from '../../shared/model/tasks.ts';
 import type { RuntimeServices } from '../contracts.ts';
-import { chatAccess, chatIdsOf, companyChat, isCeo, maySeeSpace, ownersOwnAgent, personUnreadCounts, readsTask, visibleAgents } from './access.ts';
+import { chatAccess, chatIdsOf, companyChat, isCeo, maySeeSpace, personUnreadCounts, readsTask, visibleAgents } from './access.ts';
 import { viewAgent, viewMessage, viewPerson, viewSummary, viewTaskFor } from './perspective.ts';
 import { sharedPane } from './rpc-pane.ts';
 import type { PaneTabs } from '../../shared/api/methods-tabs.ts';
@@ -85,7 +85,8 @@ export function personMayReceive(s: Services, scope: PersonScope, topic: Topic, 
     if (event !== 'task.upserted') return false;
     return readsTask(s.db, self, data as TaskView);
   }
-  if (topic === 'system') return event === 'tabs.changed';
+  // A CEO's agent page reads SYSTEM.md again when it changed (agents.instructions – the agent itself no longer brings it).
+  if (topic === 'system') return event === 'tabs.changed' || (event === 'agentCore.changed' && isCeo(s.db, self));
   if (topic === 'org') {
     if (!ORG_EVENTS.has(event)) return false;
     if (event !== 'agent.upserted' && event !== 'space.upserted') return true; // ids only, the directory, activity (filtered in personView)
@@ -117,14 +118,13 @@ export function personView(s: Services, scope: PersonScope, event: EventName, da
       const summary = data as ConversationSummary;
       const reads = chatAccess(s.db, self, summary);
       const from = reads?.from ?? 0;
-      return viewSummary(self, summary, { ...(reads?.member ? personUnreadCounts(s.db, self, summary.id, reads.member.readSeq, from) : { unread: 0 }), from });
+      return viewSummary(self, summary, { ...(reads?.member ? personUnreadCounts(s.db, self, summary.id, reads.member.readSeq, from) : { unread: 0 }), from },
+        (id) => s.people?.nameOf(id) ?? s.org?.get(id)?.name);
     }
     case 'task.upserted':
       return viewTaskFor(s, self, data as TaskView); // B-050 K2: its chat as the person sees it
-    case 'agent.upserted': {
-      const ceo = isCeo(s.db, self);
-      return viewAgent(self, data as Agent, ceo, ceo && (!s.org || ownersOwnAgent(s.org, self, data as Agent)));
-    }
+    case 'agent.upserted':
+      return viewAgent(self, data as Agent, isCeo(s.db, self));
     case 'person.upserted':
       return viewPerson(self, data as Person, isCeo(s.db, self));
     case 'tabs.changed':
@@ -137,9 +137,9 @@ export function personView(s: Services, scope: PersonScope, event: EventName, da
 }
 
 /**
- * Agents' live work as a person sees it: only agents they see as colleagues; in their chats with the
- * status line, elsewhere only "working" (no chat, task or note). B-057: a split's live work only in their
- * chats (elsewhere it would read as one more turn of the agent).
+ * Agents' running runs as a person sees them: only agents they see as colleagues; in their chats with the status line
+ * and step, its `chats` narrowed to theirs; elsewhere only "working" (no chat, task, note or step). B-057: a split's live
+ * work only in their chats (elsewhere it would read as one more turn of the agent).
  */
 export function personActivity(s: Services, self: string, active: readonly AgentActivity[]): AgentActivity[] {
   const person = personOf(s, self);
@@ -147,9 +147,10 @@ export function personActivity(s: Services, self: string, active: readonly Agent
   const chats = chatIdsOf(s.db, self);
   const ceo = isCeo(s.db, self); // F13: the status lines of every company chat too
   const sees = visibleAgents(s.db, person);
+  const theirs = (chat: string | null | undefined): chat is string => Boolean(chat) && (chats.has(chat!) || (ceo && companyChat(s.db, chat!)));
   return active.filter((entry) => sees(s.org?.get(entry.agentId))).flatMap((entry) => {
-    const chat = activityChat(s, entry);
-    if (chat && (chats.has(chat) || (ceo && companyChat(s.db, chat)))) return [{ ...entry }];
+    const visible = [...new Set([...(entry.chats ?? []), activityChat(s, entry)])].filter(theirs);
+    if (visible.length) return [{ ...entry, chats: visible, ...(entry.conversationId && !visible.includes(entry.conversationId) ? { conversationId: undefined } : {}) }];
     return entry.split ? [] : [{ agentId: entry.agentId, runId: entry.runId, note: '', startedAt: entry.startedAt }];
   });
 }
@@ -186,9 +187,4 @@ function splitChat(s: ChatsAndSplits, splitId: string): string | undefined | nul
 /** The chat a live entry works in – a split's entry carries its group's chat, else it is looked up (null: unknown). */
 function activityChat(s: ChatsAndSplits, entry: AgentActivity): string | undefined | null {
   return entry.conversationId || !entry.split ? entry.conversationId : splitChat(s, entry.split.id);
-}
-
-/** The owner's own to-do (assigned to the human without a person id): the owner always sees it. */
-export function ownersOwnTodo(task: Pick<TaskView, 'assigneeKind' | 'assigneeId'>): boolean {
-  return task.assigneeKind === 'human' && (task.assigneeId === undefined || task.assigneeId === 'human');
 }

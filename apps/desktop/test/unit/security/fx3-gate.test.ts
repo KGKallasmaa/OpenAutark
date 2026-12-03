@@ -1,7 +1,7 @@
 // FX3 of the Sicher-Runde (19.11.2026, REVIEW-2 1–6, 8, 10/11/13): the secrets.export tool leaves card data out in Secure
 // mode and its file – the default one in Downloads too – needs `write`; devices.connect is closed in Secure mode; a file
-// method keeps its path with `device` and the linked PC gates its own files.path for the caller; a linked PC older than
-// GATES_FORWARDED_FROM gets its tool calls gated here; the links that mint a person session, computer.preview,
+// method keeps its path with `device` and the linked PC gates its own files.path for the caller; a call for a linked PC is
+// gated there only (identity-sync P2); the links that mint a person session, computer.preview,
 // chats.export {dir}, spaces.save, bridges.connectTelegram and an approval request's to-do map as decided.
 // Owns: these assertions only. Never: a real linked PC, a real vault on disk outside a temp home, or Electron.
 
@@ -16,13 +16,13 @@ import { ManualClock } from '../fakes.ts';
 import { SecretVault } from '../../../src/runtime/secrets/service.ts';
 import { exportSecrets, exportTarget } from '../../../src/runtime/secrets/export.ts';
 import { secretTools } from '../../../src/runtime/tools/builtin/secrets.ts';
-import { connectText, gateToolCall, needsOf, peerGates } from '../../../src/runtime/security/tool-gate.ts';
-import { methodNeed } from '../../../src/runtime/security/rpc-map.ts';
+import { gateToolCall, needsOf } from '../../../src/runtime/security/tool-gate.ts';
+import { connectText } from '../../../src/runtime/devices/connect-tool.ts';
+import { declaredNeed, methodNeed, realTool } from './declared.ts';
 import { HandlerTable, type HandlerContext } from '../../../src/runtime/rpc/table.ts';
 import { Registry } from '../../../src/runtime/tools/registry.ts';
 import { RemotePaths } from '../../../src/runtime/devices/sync/paths.ts';
 import { onDevice, PATH_OPS } from '../../../src/runtime/rpc/handlers/files-path.ts';
-import { mayAdmit } from '../../../src/runtime/people/join.ts';
 import type { GateRequest } from '../../../src/runtime/security/service.ts';
 import type { RuntimeServices } from '../../../src/runtime/contracts.ts';
 import type { ToolContext, ToolDef, ToolOutput } from '../../../src/runtime/tools/types.ts';
@@ -95,7 +95,7 @@ test('REVIEW-2 1: an agent\'s secrets.export in Secure mode leaves every payment
 });
 
 test('REVIEW-2 1: secrets.export needs write for the file it writes – the default one in Downloads too', () => {
-  const tool = { name: 'secrets.export', category: 'secret' } as const;
+  const tool = realTool('secrets.export');
   const action = { summary: 'Export', external: false };
   const downloads = path.join(os.homedir(), 'Downloads', 'autark-secrets.csv');
   assert.deepEqual(needsOf(tool, {}, action, { agentId: 'ag_tom' }), [{ capability: 'accounts' }, { capability: 'write', path: downloads }]);
@@ -107,15 +107,15 @@ test('REVIEW-2 1: secrets.export needs write for the file it writes – the defa
 });
 
 test('REVIEW-2 2: devices.connect is closed in Secure mode with my text; in Trust AI mode it passes the gate as before', async () => {
-  const tool = { name: 'devices.connect', category: 'device' } as unknown as ToolDef;
+  const tool = realTool('devices.connect');
   const ctx = (security: unknown) => ({ agent: { id: 'ag_tom', name: 'Tom' }, runId: 'run_1', services: { security, settings: { get: () => ({ profile: { name: 'Mia' } }) }, paths: { data: path.resolve('fx3-data') }, secrets: { list: () => [] } } }) as unknown as ToolContext;
   const secure = fakeSecurity('secure');
-  const refused = await gateToolCall(secure.security as never, tool, { target: '123456789' }, { summary: 'Ask PC 123456789 to link', external: true }, ctx(secure.security));
+  const refused = await gateToolCall(secure.security as never, tool, { code: '123456789' }, { summary: 'Ask to join the company of code 123456789', external: true }, ctx(secure.security));
   assert.equal(refused, connectText('Mia'));
-  assert.match(refused!, /full copy of this company.*Settings › Devices › Connect a PC/);
+  assert.match(refused!, /company's key.*enter the code in Settings › Devices/);
   assert.equal(secure.gated.length, 0, 'no request: no answer opens it');
   const trust = fakeSecurity('trust');
-  assert.equal(await gateToolCall(trust.security as never, tool, { target: '123456789' }, { summary: 'x', external: true }, ctx(trust.security)), undefined);
+  assert.equal(await gateToolCall(trust.security as never, tool, { code: '123456789' }, { summary: 'x', external: true }, ctx(trust.security)), undefined);
   assert.deepEqual(trust.gated.map((one) => one.capability), ['setup']);
 });
 
@@ -129,7 +129,7 @@ test('REVIEW-2 3/6/8/13: file methods keep their path with device; computer.prev
   assert.deepEqual(methodNeed('bridges.connectTelegram', {}), { kind: 'switch', capability: 'accounts' });
 });
 
-test('REVIEW-2 5/11: links that mint a person session are the person\'s in every mode; an approval to-do ends only with the person\'s answer', async () => {
+test('REVIEW-2 5/11: the security setup and its answers are the person\'s in every mode; an approval to-do ends only with the person\'s answer', async () => {
   const ran: string[] = [];
   const services = {
     settings: { get: () => ({ profile: { name: 'Mia' } }) },
@@ -137,43 +137,27 @@ test('REVIEW-2 5/11: links that mint a person session are the person\'s in every
     db: { get: (_sql: string, args: unknown[]) => (args[0] === 'tk_apr' ? { client_id: 'apr:req_1' } : { client_id: null }) },
   } as unknown as RuntimeServices;
   const table = new HandlerTable();
-  for (const method of ['pwa.link', 'phone.pairLink', 'people.invite', 'tasks.finish', 'tasks.delete', 'tasks.update', 'todos.decline', 'tasks.get']) table.add(method as never, (() => { ran.push(method); return { ok: true }; }) as never, 'owner');
+  for (const method of ['security.saveTopic', 'security.answer', 'tasks.finish', 'tasks.delete', 'tasks.update', 'todos.decline', 'tasks.get']) table.add(method as never, { agent: declaredNeed(method), secure: true, params: { type: 'object' } }, (() => { ran.push(method); return { ok: true }; }) as never);
   const call = (method: string, params: unknown, scope: ClientScope) => Promise.resolve(table.get(method)!.handler(params as never, {
     scope, services, extras: {} as HandlerContext['extras'], topics: new Set(), signal: new AbortController().signal,
   }));
-  for (const method of ['pwa.link', 'phone.pairLink', 'people.invite']) await assert.rejects(call(method, {}, AGENT), /Settings › Devices › Add a device/, `${method} in Trust AI mode`);
+  for (const method of ['security.saveTopic', 'security.answer']) await assert.rejects(call(method, {}, AGENT), /Settings › Security|own step/, `${method} in Trust AI mode`);
   for (const method of ['tasks.finish', 'tasks.delete', 'tasks.update', 'todos.decline']) await assert.rejects(call(method, { id: 'tk_apr' }, AGENT), /Mia's answer to a security request/, method);
   await call('tasks.get', { id: 'tk_apr' }, AGENT);
   await call('tasks.finish', { id: 'tk_mine' }, AGENT);
   await call('tasks.finish', { id: 'tk_apr' }, WINDOW);
-  await call('pwa.link', {}, WINDOW);
-  assert.deepEqual(ran, ['tasks.get', 'tasks.finish', 'tasks.finish', 'pwa.link']);
+  await call('security.saveTopic', {}, WINDOW);
+  assert.deepEqual(ran, ['tasks.get', 'tasks.finish', 'tasks.finish', 'security.saveTopic']);
 });
 
-test('REVIEW-2 10: a person\'s join is admitted only by the person (or the runtime itself)', () => {
-  assert.equal(mayAdmit(undefined), true);
-  assert.equal(mayAdmit(WINDOW), true);
-  assert.equal(mayAdmit(AGENT), false, 'an agent\'s wf');
-  assert.equal(mayAdmit({ kind: 'owner' }), false, 'a runtime.json token');
-  assert.equal(mayAdmit({ kind: 'device', deviceId: 'd', capabilities: ['todo', 'settings'], secure: true }), false, 'a phone, as before');
-});
-
-test('REVIEW-2 4: a linked PC older than GATES_FORWARDED_FROM (or of unknown version) gets its calls gated here first', async () => {
-  assert.equal(peerGates(undefined), false);
-  assert.equal(peerGates('0.3.12'), false);
-  assert.equal(peerGates('0.2.0'), false);
-  assert.equal(peerGates('0.3.14'), false, '0.3.14 shipped without the receiving gate');
-  assert.equal(peerGates('0.3.15'), true);
-  assert.equal(peerGates('0.3.15-local.1'), true, 'its pre-releases are this round');
-  assert.equal(peerGates('0.4.0'), true);
-
+test('identity-sync P2: a call for a linked PC is gated there, not here – whatever version it last named (an older PC links only for its update)', async () => {
   const version = { now: '0.3.12' };
   const forwarded: string[] = [];
   const { security, gated } = fakeSecurity('secure', 'ask');
   const services = {
     devices: {
       self: () => ({ id: 'dev_self' }), online: () => true,
-      list: () => [{ id: 'dev_self', name: 'Laptop', kind: 'pc', self: true, caps: {} }, { id: 'dev_tower', name: 'Tower', kind: 'pc', status: 'online', self: false, caps: { version: version.now } }],
+      list: () => [{ id: 'dev_self', name: 'Laptop', kind: 'pc', self: true, caps: {}, n: 1 }, { id: 'dev_tower', name: 'Tower', kind: 'pc', status: 'online', self: false, caps: { version: version.now }, n: 2 }],
       call: async (deviceId: string) => { forwarded.push(deviceId); return { content: [{ type: 'text', text: 'written' }] }; },
     },
     modes: { get: () => ({ key: 'general', tools: ['*'] }) }, runs: { item: () => ({ id: 'ri' }), updateItem: () => undefined }, db: { get: () => undefined },
@@ -189,13 +173,13 @@ test('REVIEW-2 4: a linked PC older than GATES_FORWARDED_FROM (or of unknown ver
   };
   registry.register(write);
   const base = { agent: agent('ag_1', 'Mira'), runId: 'run_1', mode: 'general', signal: new AbortController().signal, status: () => {} };
-  const old = await registry.call('files.write', { path: 'C:\\Users\\m\\x.txt', device: 'dev_tower' }, base, 'call_1');
-  assert.equal(old.isError, true);
-  assert.deepEqual(gated.map((one) => [one.capability, one.path]), [['write', 'C:\\Users\\m\\x.txt']], 'gated here for the old PC');
-  assert.deepEqual(forwarded, [], 'nothing went to it');
+  await registry.call('files.write', { path: 'C:\\Users\\m\\x.txt', device: 2 }, base, 'call_1');
   version.now = '0.3.15';
-  await registry.call('files.write', { path: 'C:\\Users\\m\\x.txt', device: 'dev_tower' }, base, 'call_2');
-  assert.deepEqual(forwarded, ['dev_tower'], 'a PC that gates itself decides there');
+  await registry.call('files.write', { path: 'C:\\Users\\m\\x.txt', device: 2 }, base, 'call_2');
+  assert.deepEqual(forwarded, ['dev_tower', 'dev_tower'], 'the linked PC decides there, with its own settings');
+  assert.equal(gated.length, 0, 'never gated twice');
+  const here = await registry.call('files.write', { path: 'C:\\Users\\m\\x.txt' }, base, 'call_3');
+  assert.equal(here.isError, true, 'a call here passes this PC\'s gate (it asks)');
   assert.equal(gated.length, 1);
 });
 
@@ -226,6 +210,6 @@ test('REVIEW-2 3: the linked PC gates files.path for the calling agent with its 
   assert.equal(read.text, 'on A', 'the person\'s own tab reads as before');
   b.repo.patch(a.id, { caps: { version: '0.3.12' } });
   const frames = net.calls.length;
-  await assert.rejects(onDevice(ctx(AGENT), { path: note, device: a.id }, 'read', PATH_OPS.read), /names no agent/, 'an old PC gets no caller: unnamed there');
-  assert.equal((net.calls[frames]?.params as { by?: unknown }).by, undefined, 'and no unknown key it would refuse');
+  await assert.rejects(onDevice(ctx(AGENT), { path: note, device: a.id }, 'read', PATH_OPS.read), /closed: read/, 'identity-sync P2: the caller goes whatever version it last named');
+  assert.ok((net.calls[frames]?.params as { by?: unknown }).by, 'with `by`');
 });

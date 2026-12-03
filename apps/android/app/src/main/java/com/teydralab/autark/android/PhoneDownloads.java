@@ -1,9 +1,10 @@
 // Owns: saving a file from the page into the phone's Downloads (B-084 decision 11) – the port's 'download' chunks
-// (base64, in seq order, ≤ 25 MB) collected in a cache file, and the same-origin /files/<sha256> links the WebView hands
-// its DownloadListener, fetched from the local entrance with the WebView's own cookie (the gate). The finished file goes
-// to MediaStore Downloads (Android 10+, no permission) or the app's Downloads folder (8–9), then one short toast
-// "Saved to Downloads: <name>" and the 'saved' answer to the page. Never: fetches another origin, keeps a copy in the
-// cache, or asks for a storage permission.
+// (base64, in seq order, ≤ 25 MB) collected in a cache file. identity-sync P8: a stored file of the company the page reads
+// over the link itself, piece by piece, so a lost connection loses nothing (ui/lib/files.ts readOverLink) – the app's
+// entrance serves no /files route, and the app fetches nothing of its own. The finished file goes to MediaStore Downloads
+// (Android 10+, no permission) or the app's Downloads folder (8–9), then one short toast "Saved to Downloads: <name>"
+// and the 'saved' answer to the page. Never: fetches anything, saves a part of a file, keeps a copy in the cache, or asks
+// for a storage permission.
 package com.teydralab.autark.android;
 
 import android.app.Activity;
@@ -14,8 +15,6 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
-import android.webkit.CookieManager;
-import android.webkit.URLUtil;
 import android.widget.Toast;
 import java.io.File;
 import java.io.FileInputStream;
@@ -23,8 +22,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -71,33 +68,7 @@ final class PhoneDownloads {
         });
     }
 
-    /** A same-origin /files/ link from the WebView's DownloadListener: fetched with the WebView's cookie. False when it is not one. */
-    static boolean fetch(Activity activity, String origin, String url, String disposition, String mime, Saved saved) {
-        Uri uri = Uri.parse(url);
-        if (origin == null || !ConnectionAddress.sameOrigin(origin, url) || uri.getPath() == null || !uri.getPath().matches("/files/[0-9a-f]{64}")) return false;
-        String name = URLUtil.guessFileName(url, disposition, mime);
-        String cookie = CookieManager.getInstance().getCookie(url);
-        DISK.execute(() -> {
-            File part = null;
-            try {
-                HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
-                http.setConnectTimeout(15_000); http.setReadTimeout(30_000);
-                if (cookie != null) http.setRequestProperty("Cookie", cookie);
-                if (http.getResponseCode() != 200) throw new IOException("The PC answered HTTP " + http.getResponseCode() + ".");
-                if (http.getContentLengthLong() > LIMIT) throw new IOException("The file is larger than 25 MB.");
-                part = File.createTempFile("download", ".part", activity.getCacheDir());
-                try (InputStream in = http.getInputStream(); OutputStream file = new FileOutputStream(part)) { copy(in, file, LIMIT); }
-                finally { http.disconnect(); }
-                finish(activity, part, name, mime == null || mime.isEmpty() ? http.getContentType() : mime, saved);
-            } catch (IOException error) {
-                if (part != null && !part.delete()) Log.w(TAG, "cache file left");
-                failed(activity, error);
-            }
-        });
-        return true;
-    }
-
-    /** Ends a half-received file (page reloaded, port closed). */
+    /** Ends a half-received file of the port's chunks (page reloaded, port closed). */
     void cancel() { DISK.execute(this::drop); }
 
     private void drop() {
@@ -145,10 +116,14 @@ final class PhoneDownloads {
         });
     }
 
-    private static void failed(Activity activity, IOException error) {
+    private static void failed(Activity activity, Exception error) {
         Log.w(TAG, "download failed", error);
         String reason = error.getMessage() == null ? "" : " " + error.getMessage();
-        activity.runOnUiThread(() -> Toast.makeText(activity, "The file was not saved." + reason, Toast.LENGTH_SHORT).show());
+        toast(activity, "The file was not saved." + reason, Toast.LENGTH_SHORT);
+    }
+
+    private static void toast(Activity activity, String text, int length) {
+        activity.runOnUiThread(() -> Toast.makeText(activity, text, length).show());
     }
 
     private static void copy(InputStream in, OutputStream out, long limit) throws IOException {

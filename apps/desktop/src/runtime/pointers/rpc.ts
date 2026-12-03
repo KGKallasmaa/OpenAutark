@@ -1,10 +1,11 @@
 // B-055 Q8 RPC: the person's named pointer from the UI (pointers.point) and the live pointers of a surface
-// (pointers.list). Registered from rpc/handlers/browser.ts.
+// (pointers.list), one handler each for the owner and people (point 22). Registered from rpc/handlers/browser.ts.
 // Who (decisions): the owner (desktop window, local CLI) on every surface; a person of
 // the organisation (F-52, their device) only on the chat browsers of chats they are an active member of –
-// their pointer is drawn for everyone watching that chat browser. Phones of the owner (device scope) do not
-// point. The actor is the caller: the owner as kind 'person', id 'human', with the profile name (else
-// "Owner"); a person with their id and name – never a name or id the client sends.
+// their pointer is drawn for everyone watching that chat browser. The owner's phones (device scope) point and list
+// as the owner (Einfach-Runde 2 point 20: one rule for every device of the person). The actor is the caller: the
+// owner as kind 'person', id 'human', with the profile name (else "Owner"); a person with their id and name – never a
+// name or id the client sends.
 // Throttle: at most one kept point per actor every THROTTLE_MS (~10 per second); the rest answer
 // `kept: false` and are dropped. 'pointers.changed' (hub.ts) stays on topic system: owner only – people
 // read pointers with pointers.list (their app hears no system events but their own notices).
@@ -17,7 +18,7 @@ import { parseSurface, type PointerAction, type PointerActor, type PointerPoint 
 import { bad, input, num, onlyKeys, optObj, optOneOf, text } from '../rpc/params.ts';
 import type { HandlerContext, HandlerTable } from '../rpc/table.ts';
 import { membership } from '../people/access.ts';
-import { caller } from '../people/rpc-base.ts';
+import { personOf } from '../rpc/actor.ts';
 import '../contracts/pointers.ts'; // RuntimeServices.pointers
 
 export const THROTTLE_MS = 100;
@@ -57,14 +58,14 @@ function ownerActor(ctx: HandlerContext): PointerActor {
 /** The caller as a pointer actor, after the access rule for `surface` (see the header). */
 function actorFor(ctx: HandlerContext, surface: string): PointerActor {
   const parsed = parseSurface(surface)!;
-  if (ctx.scope.kind === 'person') {
-    const person = caller(ctx);
+  const person = personOf(ctx);
+  if (person) {
     if (parsed.kind !== 'chat' || !membership(ctx.services.db, person.id, parsed.id)) {
       throw new WorkforceError('forbidden', 'You can point only in the browsers of your chats.');
     }
     return { kind: 'person', id: person.id, name: person.name };
   }
-  if (ctx.scope.kind !== 'owner') throw new WorkforceError('forbidden', 'Only the person at the app points here.');
+  if (ctx.scope.kind !== 'owner' && ctx.scope.kind !== 'device') throw new WorkforceError('forbidden', 'Only the person at the app points here.');
   return ownerActor(ctx);
 }
 
@@ -108,10 +109,18 @@ function list(params: unknown, ctx: HandlerContext) {
 }
 
 export function registerPointers(table: HandlerTable): void {
-  table.add('pointers.point', point);
-  table.add('pointers.list', list);
-  table.addPerson('pointers.point', point);
-  table.addPerson('pointers.list', list);
+  table.add('pointers.point', { agent: 'open', secure: true, person: 'member', params: {
+    type: 'object',
+    description: 'The calling person\'s pointer on a surface (side:<tab>, agent:<agentId>/<tab>, screen:local): CSS px of the tab\'s viewport (screen: physical px). At most ~10 per second per person are kept (`kept: false` = dropped by the throttle). Everyone…',
+    properties: {
+      surface: { type: ['string', 'null'] },
+      x: { type: ['number', 'null'] },
+      y: { type: ['number', 'null'] },
+      target: { type: ['object', 'null'] },
+      action: { type: ['string', 'null'] },
+    },
+  } }, point);
+  table.add('pointers.list', { agent: 'open', secure: true, person: 'member', params: { type: 'object', description: 'Every live pointer of one surface.', properties: { surface: { type: ['string', 'null'] } } } }, list);
 }
 
 /** Tests: forget the throttle. */

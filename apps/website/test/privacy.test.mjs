@@ -35,3 +35,50 @@ test('the meeting server section says what it processes, that content stays end 
   const html = privacy(release.fallback);
   for (const term of ['id="meeting-server"', 'IP address', 'in memory only', 'cannot read or change', 'stun.cloudflare.com', 'services/remote-relay', 'Settings › Devices › Connection', 'Article 6(1)(b) GDPR']) assert.ok(html.includes(term), term);
 });
+
+test('current feedback includes the transcript, not the voice recording', () => {
+  const html = privacy(release.fallback);
+  assert.match(html, /dictated feedback is sent as written text; the voice recording is not attached/);
+  assert.match(html, /Older versions with a "Recording" option could include the recording/);
+});
+
+test('the device sends feedback directly and keeps temporary delivery failures in its outbox', () => {
+  const html = privacy(release.fallback);
+  for (const phrase of ['A saved draft stays on the device', "encrypts the report with the team's public key before upload", 'directly to the mailbox, not through another computer', "device's outbox and is retried", 'removes the pending copy after delivery', 'still waiting after 30 days, it is removed the next time the outbox is checked']) {
+    assert.ok(html.includes(phrase), phrase);
+  }
+  assert.doesNotMatch(html, /passes it to your computer|report sent from your computer is also saved there/);
+});
+
+test('usage counting keeps desktop and Android controls separate and excludes the iPhone app', () => {
+  const html = privacy(release.fallback);
+  const section = html.slice(html.indexOf('We count two things'), html.indexOf('<h2 id="website">'));
+  assert.ok(section.includes('(Windows, macOS, Linux or Android)'));
+  assert.ok(section.includes('The iPhone app does not send its own usage signal'));
+  assert.ok(section.includes('may still count as use of that computer if its usage count is enabled'));
+  assert.ok(section.includes('On a computer, you can turn off its usage signal under Settings › Security › Anonymous usage count'));
+  assert.ok(section.includes("labelled This phone, which controls only that phone's signal"));
+  assert.doesNotMatch(section, /Always on|Linux, Android or iPhone/);
+});
+
+test('quick dictation discloses native-app scope and the recording path to the linked computer', () => {
+  const html = privacy(release.fallback);
+  assert.match(html, /href="#quick-dictation"/);
+  const section = html.slice(html.indexOf('<h2 id="quick-dictation">'), html.indexOf('<h2 id="feedback">'));
+  assert.match(section, /native iPhone app, not the iPhone web app/);
+  assert.match(section, /separate from app feedback/);
+  assert.match(section, /inbox until your linked computer accepts the task/);
+  assert.match(section, /href="#meeting-server">encrypted device connection/);
+  assert.match(section, /Your computer stores it and tries to transcribe it/);
+});
+
+test('quick dictation distinguishes Local from external routing and covers failures before a transcript reaches the phone', () => {
+  const html = privacy(release.fallback);
+  const section = html.slice(html.indexOf('<h2 id="quick-dictation">'), html.indexOf('<h2 id="feedback">'));
+  assert.match(section, /choose Local for speech-to-text on your computer, the audio is not sent to an external provider for that transcription/);
+  assert.match(section, /send the audio to a transcription or AI provider/);
+  assert.match(section, /automatic routing and a selected external service can fall back to another service/);
+  assert.match(section, /receives a transcript, the task contains the text without the recording attached/);
+  assert.match(section, /receives no transcript \(for example, because the request fails\), the recording may be attached/);
+  assert.match(section, /Your agents may later process the task, including any attached audio/);
+});

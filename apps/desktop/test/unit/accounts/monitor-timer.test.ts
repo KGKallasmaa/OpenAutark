@@ -69,7 +69,7 @@ test('72 → 36 while a turn runs, without focus, hover or restart; startup igno
   h.turn(true); await h.monitor.idle();
   h.remaining.set('a', 36);
   await h.advance(REFRESH_MS.codex - 1);
-  assert.equal(h.updates.at(-1)?.[0].weeklyRemainingPercent, 72);
+  assert.equal(h.updates.length, 0, 'the startup read found the same 72: nothing new to send');
   await h.advance(1);
   assert.equal(h.updates.at(-1)?.[0].weeklyRemainingPercent, 36);
   assert.equal(h.maxActive(), 1);
@@ -102,6 +102,23 @@ test('a partial provider push reaches subscribers immediately and does not postp
   h.monitor.stop();
 });
 
+test('while working, a reading that changes nothing is not sent again; a change is sent once', async () => {
+  const h = harness([plan('a', 'codex')]);
+  h.monitor.start(); await h.monitor.idle();
+  h.turn(true); await h.monitor.idle();
+  const sent = h.updates.length;
+  await h.advance(REFRESH_MS.codex); await h.advance(REFRESH_MS.codex);
+  assert.ok(h.reads.length >= 3, 'the working cadence still reads');
+  assert.equal(h.updates.length, sent, 'the same numbers, only a newer read time: nothing is sent');
+  h.remaining.set('a', 40);
+  await h.advance(REFRESH_MS.codex);
+  assert.equal(h.updates.length, sent + 1);
+  assert.equal(h.updates.at(-1)?.[0].weeklyRemainingPercent, 40);
+  h.monitor.publish();
+  assert.equal(h.updates.length, sent + 1, 'published once');
+  h.monitor.stop();
+});
+
 test('slow checks are joined, never overlap; the next interval starts after completion', async () => {
   const h = harness([plan('a', 'codex')]);
   let release!: () => void;
@@ -119,10 +136,11 @@ test('slow checks are joined, never overlap; the next interval starts after comp
 test('failures back off, preserve 72%, become stale and recover without activity', async () => {
   const h = harness([plan('a', 'codex')]);
   h.fail(true); h.monitor.start(); h.turn(true); await h.monitor.idle();
-  assert.equal(h.timer()?.at, T0 + 30_000);
-  await h.advance(29_999); assert.equal(h.reads.length, 1);
-  await h.advance(1); assert.equal(h.timer()?.at, T0 + 90_000);
-  await h.advance(60_000); assert.equal(h.timer()?.at, T0 + 210_000);
+  // the cadence (15 s) plus the link pace after each failed read: +1 s, +2 s, +4 s (one waiting rule, again.ts)
+  assert.equal(h.timer()?.at, T0 + 16_000);
+  await h.advance(15_999); assert.equal(h.reads.length, 1);
+  await h.advance(1); assert.equal(h.timer()?.at, T0 + 33_000);
+  await h.advance(17_000); assert.equal(h.timer()?.at, T0 + 52_000);
   await h.advance(120_000);
   assert.equal(h.updates.at(-1)?.[0].weeklyRemainingPercent, 72);
   assert.equal(h.updates.at(-1)?.[0].limits?.stale, true);

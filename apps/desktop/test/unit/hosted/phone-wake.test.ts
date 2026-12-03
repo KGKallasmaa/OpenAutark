@@ -16,9 +16,9 @@ import { Sleeper } from '../../../src/runtime/devices/sleeper.ts';
 import { checkWake, signWake, wakeFpOf } from '../../../src/runtime/devices/wake-sign.ts';
 import { wakeFileFor } from '../../../src/runtime/devices/wake.ts';
 import { wakeText } from '../../../src/shared/model/wake.ts';
-import { fingerprint, newDeviceKey, remoteIdOf, type DeviceKey } from '../../../src/ui/hosted/crypto.ts';
+import { fingerprint, newDeviceKey, type DeviceKey } from '../../../src/shared/link/index.ts';
 import { RelayLink, type WsFactory, type WsLike } from '../../../src/ui/hosted/relay.ts';
-import { signedWake, wakeThrough } from '../../../src/ui/hosted/wake.ts';
+import { signedWake, wakeIdOf, wakeThrough } from '../../../src/ui/hosted/wake.ts';
 import { startRelay, until } from '../rendezvous/rig.ts';
 
 /** RFC 8032 7.1 TEST 1's seed, the box, time and nonce of the vector (relay/WakeTest.java uses the same). */
@@ -102,7 +102,7 @@ test('no PC online: the phone wakes the closed PC itself through the real meetin
   const link = (key: DeviceKey) => new RelayLink({ key, pins: new Map(), events: { presence: () => undefined, down: () => undefined }, socket });
   const phoneLink = link(phone);
   await phoneLink.connect(relay.url);
-  assert.equal((await phoneLink.find(await remoteIdOf(wakeFpOf(wakePub)))).length, 1, 'found under the Remote ID of its key');
+  assert.equal((await phoneLink.find(await wakeIdOf(wakeFpOf(wakePub)))).length, 1, 'found under the Remote ID of its key');
 
   const strangerLink = link(stranger);
   await strangerLink.connect(relay.url);

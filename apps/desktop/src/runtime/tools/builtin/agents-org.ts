@@ -13,7 +13,7 @@
 // B-078 (D15): the creator's `instructions` are the new agent's "who you are"; the result returns the SYSTEM.md path and
 // its own part (from "## My role" on) with one line: how I start them and help them write the file. A hire from the `head` template stands beside me – it reports to
 // the person unless managerId names someone.
-// `device` gives a hire its home PC (devices.list; default this PC) – like agents.update's device.
+// `device` gives a hire its home PC by number (devices.list; default this PC) – like agents.update's device.
 // 0.3.20 (Konrad #830, 24.11.2026): a hire is at home on all of the person's own PCs (Agent.homes, agents/own-homes.ts) – the one
 // it runs on first –, so another of them goes on with it while that one is off; agents that exist keep their homes (0.3.21).
 // 17.11.2026 (measured 15.–17.11.: no hire could name a model, every new agent landed on the strongest one and its giver's
@@ -38,11 +38,12 @@ import { resolveDevice } from '../registry.ts';
 import { coreInstructions } from '../../agent-core/prompt.ts';
 import { ownHowIWork } from '../../org/system-parts.ts';
 import { homeOnOwnPcs } from '../../agents/own-homes.ts';
+import { placeRefusal } from '../../devices/comm-only.ts';
 import { clip, defineTool } from './util.ts';
 
 export const MAX_HIRES = 6;
 
-type Hire = { name?: string; template?: string; role?: string; instructions?: string; mode?: string; managerId?: string; spaceId?: string; device?: string; model?: string; effort?: Effort };
+type Hire = { name?: string; template?: string; role?: string; instructions?: string; mode?: string; managerId?: string; spaceId?: string; device?: number; model?: string; effort?: Effort };
 type CreateArgs = Hire & { agents?: Hire[] };
 type SystemFile = { path?: string; text: string; next?: string };
 type HireResult = { ok: true; agentId: string; name: string; role: string; spaceId?: string; space?: string; worksOn?: string; runsOn?: string; existing?: true; note?: string; system?: SystemFile } | { ok: false; hire: string; error: string };
@@ -63,7 +64,7 @@ const HIRE_PROPS = {
   instructions: { type: 'string', maxLength: 8000, description: 'Who the colleague is and for whom they work, a few lines under "## My role"; from there they grow it. Their first piece of work is a to-do of its own (tasks.add).' },
   mode: { type: 'string' }, managerId: { type: 'string', description: "'' = the person." },
   spaceId: { type: 'string', description: "Default the template's or its manager's space; a private one only from inside it." },
-  device: { type: 'string', minLength: 1, maxLength: 120, description: "Its home PC, where its turns, terminal and screen work run; default this one. Whichever it is, the hire is at home on all of the person's own PCs, so another goes on with it while its PC is off." },
+  device: { type: 'integer', minimum: 1, description: "The number of its home PC, where its turns, terminal and screen work run; default this one. Whichever it is, the hire is at home on all of the person's own PCs, so another goes on with it while its PC is off." },
   model: MODEL_PROPERTY, effort: EFFORT_PROPERTY,
 } as const;
 /** The same fields inside "agents", said once at the top level. */
@@ -126,7 +127,7 @@ function hireLabel(hire: Hire, ctx: ToolContext): string {
 function systemFile(agent: Agent, ctx: ToolContext): SystemFile {
   let folder: string | undefined;
   try { folder = ctx.services.agentCore?.folder(agent.id); } catch { folder = undefined; }
-  const own = ownHowIWork(coreInstructions(ctx.services, agent)).rest; // the standard's "# How I work" above and the comment below are the same for every hire
+  const own = ownHowIWork(coreInstructions(ctx.services, agent)).rest; // an own "# How I work" on top is the same for every hire, so it is left out
   const text = own.length > SYSTEM_TEXT_MAX ? `${own.slice(0, SYSTEM_TEXT_MAX - 1)}…` : own;
   return { ...(folder ? { path: path.join(folder, SYSTEM_FILE) } : {}), text, next: startLine(agent.name) };
 }
@@ -166,6 +167,8 @@ async function hire(args: Hire, ctx: ToolContext): Promise<HireResult> {
   const { device, model, effort, ...fields } = args;
   const pc = device === undefined ? undefined : resolveDevice(ctx.services, device);
   if (pc && 'error' in pc) return { ok: false, hire: label, error: pc.error };
+  const refused = pc && !pc.self ? placeRefusal(ctx.services.db, undefined, { name: label, deviceId: pc.id }) : undefined; // P9: asked before the hire is made
+  if (refused) return { ok: false, hire: label, error: refused };
   const pin = model === undefined ? undefined : await pinFor(ctx, model);
   if (pin && 'error' in pin) return { ok: false, hire: label, error: pin.error };
   try {
@@ -193,6 +196,7 @@ const listTemplates = defineTool<Record<string, never>>({
   description: 'Lists the agent templates I can hire from, and who a hire reports to.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   category: 'read',
+  needs: {},
   describe: () => ({ summary: 'List agent templates', reversible: true, external: false }),
   async run(_args, ctx) {
     return json(ctx.services.org.templates().map((template) => ({
@@ -214,6 +218,7 @@ const createAgent = defineTool<CreateArgs>({
     additionalProperties: false,
   },
   category: 'agents',
+  needs: { gate: 'team' },
   describe: (args, ctx) => {
     const hires = hiresOf(args);
     const labels = hires.map((item) => hireLabel(item, ctx));
@@ -244,6 +249,7 @@ const archiveAgent = defineTool<{ agentId?: string; successorId?: string; reason
     required: ['reason'], additionalProperties: false,
   },
   category: 'agents',
+  needs: { gate: 'team' },
   describe: (args, ctx) => {
     const id = args.agentId ?? ctx.agent.id;
     const name = ctx.services.org.get(id)?.name ?? id;

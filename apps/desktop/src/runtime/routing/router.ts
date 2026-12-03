@@ -8,6 +8,8 @@
 //     session is on, whoever asks for another: a start model set since, the Work model, my own model.set – they wait and
 //     the reason names what waits. Two things move it there: that model cannot run now (no usable account, a need such
 //     as images it cannot meet – the reason leads with it, unfit.ts cannotRun) and my own model.set with now.
+//   While Settings do not allow paid use (the default), no account that costs money beyond a plan is a candidate –
+//   whatever pins, asks for or stands in for a model (30.11.2026, accounts/paid-lock.ts; pool.ts applies it).
 //   → at a boundary (no session, a cold cache, a fold; also a preview and a part's first turn):
 //     my own model.set – the kind of model I asked for (need.ts) or the model I named (B-079: it beats my start model; a
 //       request nothing meets leaves the start model in place; D1: a named model that cannot run now leaves the turn on
@@ -56,8 +58,14 @@ import { NEED_TEXT, NO_FIT_TEXT, needChoice, raisedText, stepUpEffort } from './
 import { splitPolicy } from './split-route.ts';
 import { topTier } from './person-turn.ts';
 import { kindDefault, kindTier } from './kind.ts';
-import { leads } from '../org/standard.ts';
+import { isManager } from '../../shared/model/agent-kind.ts';
 import { companyPlansOnly } from './company-plans.ts';
+import { PAID_SETTING, lockedWhy } from '../accounts/paid-lock.ts';
+
+/** The agents that may report to someone (an org that cannot list them: none, so nobody leads by reports). */
+function managedBy(org: Pick<RuntimeServices['org'], 'list'>): ReturnType<RuntimeServices['org']['list']> {
+  try { return org.list(); } catch { return []; }
+}
 
 export { NO_MODEL_MESSAGE };
 const ALTERNATIVES = 3;
@@ -159,7 +167,7 @@ export class RouterImpl implements Router {
 
     // 2. The start model runs when usable and I ask for nothing myself. It may leave the policy band and cost
     //    preferences; default pins stay inside the agent's band, and so does a start model the agent set itself
-    //    (model.set), on the accounts Auto uses (pool.ts runs: pay-per-use keys only as a spill-over).
+    //    (model.set), on the accounts Auto uses (pool.ts runs: nothing paid while paid use is off).
     //    `only`: the accounts that may run this pin (the helper default's plan logins); none left → undefined, no note.
     let fallbackReason: string | undefined;
     let failedPrice: number | undefined; // B-080: the list price of the first pin that cannot run now
@@ -177,9 +185,10 @@ export class RouterImpl implements Router {
       const unsuitable = why && why !== 'unavailable' ? why : undefined;
       if (pinned && !unsuitable) failedPrice ??= listPrice(pinned); // B-080: it cannot run now (not: unfit for this work)
       // 24.11.2026 (feedback 96AFD12B): a pin that only a pay-per-use key could run says so – the route line was silent on why.
-      const paidOnly = pinned && !why && accountsFor(pinned).length > 0;
+      // 30.11.2026 (feedback 3EF84743): a pin is no permission to pay – the line names the setting.
+      const locked = pinned && !why && !accountsFor(pinned).length ? candidates.lockedFor(pinned) : [];
       fallbackReason ??= unsuitable ? `pinned model unsuitable (${pinProblem(unsuitable, category)})`
-        : paidOnly ? `pinned model unavailable (${pinned.name}: only a pay-per-use key runs it)` : 'pinned model unavailable';
+        : locked.length ? `pinned model unavailable (${pinned!.name}: ${lockedWhy(locked.map((item) => item.cause))}) – paid use is off (${PAID_SETTING})` : 'pinned model unavailable';
       return undefined;
     };
     const startPin = () => (policy.pin ? tryPin(policy.pin, false) : undefined);
@@ -252,7 +261,7 @@ export class RouterImpl implements Router {
     // 5. Auto: the model I am on while it fits my kind – its tier, nothing else – and is not one I only stand on,
     //    an older version as its family's newest; else my kind's default. A part past its start stays where its session
     //    is; a fresh one that names no model starts on its origin's unless that is above what executing needs.
-    const lead = !request.split && leads(s.org, request.agent); // a part executes
+    const lead = !request.split && isManager(request.agent, managedBy(s.org)); // a part executes
     const newest = onModel ? candidates.entryFor(onModel) : undefined;
     const mine = newest ? ranked.find((entry) => entry.model.id === newest.model.id) : undefined;
     const tier = kindTier(pool, lead, costMode);

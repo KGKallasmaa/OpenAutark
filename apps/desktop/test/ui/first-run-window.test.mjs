@@ -1,11 +1,11 @@
 // Electron window check of the first run (B-085: choice → AI → About you) with the demo engine in an
 // isolated test profile:
-//   * a new profile opens on Home's place (My day) with the first-run layer (.first-run-view) at the choice card (step
+//   * a new profile opens on the Tasks page's place with the first-run layer (.first-run-view) at the choice card (step
 //     'tour', no step line; the feedback video also behind its "Watch how it works" link, tour-window.test.mjs covers the
 //     player) – "Set up a new company" plays the video at once (B-090) and leads to the AI card ("Step 1 of 2"), whose Back returns to the choice; the
 //     sidebar and the frame's header row stay where they always are;
-//   * "Connect with an ID" opens the Connect card ("Connect with an ID" of Settings › Devices – Eine-ID: no role, no
-//     ID of its own yet) without writing a step; the frame does not move; Back returns to the choice;
+//   * "Connect to an existing company" opens the Connect card ("Enter a code" of Settings › Devices – identity-sync P5:
+//     no role, no code of its own yet) without writing a step; the frame does not move; Back returns to the choice;
 //   * the AI card is the model setup (settings/ModelSetup.tsx): the rows Claude Code and Codex, the four fixed buttons
 //     Claude plan · Codex plan · API key · Local server, the reserved "Open sign-in page" cell and one status line;
 //     the scan only fills the rows (nothing moves); API key opens its form inline under the buttons (they stay);
@@ -20,7 +20,7 @@
 //     profile, creates nobody, completes the onboarding and opens the Manager's chat with the app's start line as the
 //     person's own line (F07, once) and the Manager's first message directly below it, no model run until the person
 //     answers – that first turn reads the start line and the answer; the spotlight tour then opens over that chat (Skip ends it);
-//   * My day after the first run while no model can answer: the status line says so with Connect → Settings › Models,
+//   * the Tasks page after the first run while no model can answer: the status line says so with Connect → Settings › Models,
 //     which shows the same four buttons; the line goes as soon as a model can answer;
 //   * screenshots light, dark, 640×480 and phone width; no horizontal scroll; no renderer errors.
 // Run: npm run test:ui   (needs a fresh build)   SCREENSHOTS=<dir> keeps the screenshots.
@@ -110,7 +110,7 @@ test('first run: choice → AI (model setup, plan flow) → About you → the st
   assert.deepEqual((await settings()).onboarding, { completed: false, step: 'tour' }, 'the choice first (its step id is still tour)');
   const agentsBefore = (await rpc.call('agents.list')).filter((agent) => !agent.archivedAt).length;
 
-  // The layer in Home's place, inside the frame.
+  // The layer in the Tasks page's place, inside the frame.
   const layer = page.locator('.first-run-view');
   await layer.waitFor({ timeout: 20_000 });
   assert.ok(await page.locator('.sidebar').isVisible(), 'the frame stays');
@@ -122,17 +122,18 @@ test('first run: choice → AI (model setup, plan flow) → About you → the st
   assert.ok(await setUpButton.isVisible(), 'the first choice');
   assert.ok(await choice.getByRole('button', { name: 'Watch how it works' }).isVisible(), 'the video link');
 
-  // "Connect with an ID": the Connect card in the cards' column; Back returns to the choice.
-  const connectButton = choice.locator('button.first-run-choice', { hasText: 'Connect with an ID' });
+  // "Connect to an existing company": the Connect card in the cards' column; Back returns to the choice.
+  const connectButton = choice.locator('button.first-run-choice', { hasText: 'Connect to an existing company' });
   assert.ok(await connectButton.isVisible(), 'the second choice');
   const connectCard = page.locator('.first-run-card[data-card="first-run-connect"]');
   await expectStable(page, ['.first-run-view > .frame-header', '.sidebar'], async () => {
     await connectButton.click();
     await connectCard.waitFor({ timeout: 10_000 });
   });
-  // Eine-ID: one field for a company's ID, my ID or an address, no role; no ID of its own – a company not set up yet has none
-  await connectCard.locator('.remote-connect-row').getByRole('textbox', { name: 'ID or address of the other PC' }).waitFor({ timeout: 15_000 });
-  assert.equal((await connectCard.locator('.remote-connect-row .set-row-label').textContent())?.trim(), 'Connect with an ID');
+  // identity-sync P5: one field for a Company ID or a My ID, no role; no code of its own – a company not set up yet has none
+  await connectCard.locator('.remote-enter-row').getByRole('textbox', { name: 'Company ID or My ID' }).waitFor({ timeout: 15_000 });
+  assert.equal((await connectCard.locator('.remote-enter-row .set-row-label').textContent())?.trim(), 'Enter a code');
+  assert.equal(await connectCard.getByRole('button', { name: 'Join' }).isDisabled(), true, 'Join waits for a whole code');
   assert.equal(await connectCard.locator('.remote-id').count(), 0, 'no Company ID or My ID before the company exists');
   assert.equal(await connectCard.getByRole('button', { name: 'Copy' }).count(), 0);
   assert.equal(await connectCard.getByRole('combobox').count(), 0, 'no role to pick');
@@ -375,7 +376,7 @@ test('first run: choice → AI (model setup, plan flow) → About you → the st
   assert.ok(messages.every((message) => !message.runId), 'both written by the app, no model run');
   assert.deepEqual(await page.locator('article.message').evaluateAll((list) => list.map((item) => item.dataset.messageId)), [startLine.id, welcome[0].id], 'the window shows the start line, then the greeting');
   assert.equal(await page.locator(`article.message.human[data-message-id="${startLine.id}"]`).count(), 1, 'the start line as the person\'s own');
-  assert.deepEqual((await rpc.call('chats.get', { id: chatId })).working, [], 'nobody works until the person answers');
+  assert.deepEqual((await rpc.call('agents.activity')).filter((run) => run.chats?.includes(chatId)), [], 'nobody works until the person answers');
   await shot('first-run-08-manager-welcome-light');
   const composer = page.locator('textarea').first();
   await composer.fill('English with me and inside the team. Start right away.');
@@ -393,9 +394,9 @@ test('first run: choice → AI (model setup, plan flow) → About you → the st
   assert.ok(read >= 0 && answer.body.indexOf('English with me and inside the team.') > read, `the Manager's first turn read the start line and the reply (${answer.body.slice(0, 300)})`);
   await shot('first-run-08-manager-chat-light');
 
-  // My day (Home) after the first run while no model can answer – the status line says so with Connect (the signals
+  // The Tasks page after the first run while no model can answer – the status line says so with Connect (the signals
   // are emptied by pushed runtime events and refilled after); Connect leads to Settings › Models.
-  await page.evaluate(() => { location.hash = '#/home'; });
+  await page.evaluate(() => { location.hash = '#/tasks'; });
   await page.locator('.main-slot .tasks-page').waitFor({ timeout: 10_000 });
   const demoAccounts = await rpc.call('accounts.list');
   const demoModels = await rpc.call('models.list');
@@ -416,7 +417,7 @@ test('first run: choice → AI (model setup, plan flow) → About you → the st
   }
   await shot('first-run-11-settings-models');
   await page.evaluate(([list, all]) => { for (const account of list) window.__planFake.event('account.upserted', account); window.__planFake.event('models.updated', all); }, [demoAccounts, demoModels]);
-  await page.evaluate(() => { location.hash = '#/home'; });
+  await page.evaluate(() => { location.hash = '#/tasks'; });
   await page.locator('.main-slot .tasks-page').waitFor({ timeout: 10_000 });
   await page.waitForTimeout(300);
   assert.equal(await page.locator('[data-notice="no-ai"]').count(), 0, 'gone as soon as a model can answer');

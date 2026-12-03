@@ -11,7 +11,7 @@
 // The chat's agent rows after my last line are read by PhoneSpeech: the live voice's row of this call (meta.call.voice
 // 'talker') sentence by sentence while it is written, any other agent row when final, and a system row of this call
 // (the same reading rules as the page, shared/voice/conversation.ts). The person's tap on the dot ends it (calls.end,
-// events.unsubscribe). No such chat: one line, no call. The link ends or the call row ends: the call is over
+// events.unsubscribe). No such chat: one line, no call. The link ends (CallLost: "Verbindung verloren", the PC's state of the call unknown) or the call row ends: the call is over
 // here, with one line; another device took the call over (this phone is neither its holder nor joined): over quietly.
 // Several devices of the person can be in one call (JOIN): only the one that heard the person's newest line reads the
 // reply – a line said on another device makes me quiet until my next line goes out. Nobody speaks – no line heard, no
@@ -189,7 +189,7 @@ final class BubbleCall implements UseLink.Events {
                 main.post(() -> opened(id, callNow, holderNow, letter, text));
                 return;
             } catch (UseLink.Refused refused) {
-                line = refused.late ? (german ? "Der PC hat nicht geantwortet." : "The PC did not answer.") : refused.getMessage();
+                line = refused.late ? (german ? "Autark hat nicht geantwortet." : "Autark did not answer.") : refused.getMessage();
             } catch (InterruptedException stop) {
                 return;
             } catch (Exception failed) {
@@ -249,7 +249,7 @@ final class BubbleCall implements UseLink.Events {
                     String runtimeCall = Json.str(map(meta.get("call")), "id");
                     post(() -> { inFlight--; sent(seq, runtimeCall); });
                 } catch (UseLink.Refused refused) {
-                    String line = refused.late ? (german ? "Der PC hat nicht geantwortet." : "The PC did not answer.") : refused.getMessage();
+                    String line = refused.late ? (german ? "Autark hat nicht geantwortet." : "Autark did not answer.") : refused.getMessage();
                     post(() -> finish(line));
                 } catch (InterruptedException stop) {
                     Thread.currentThread().interrupt();
@@ -272,7 +272,7 @@ final class BubbleCall implements UseLink.Events {
     }
 
     @Override public void closed() {
-        post(() -> finish(german ? "Die Verbindung zum PC ist weg – Anruf beendet." : "The connection to your PC dropped – call ended."));
+        post(() -> finish(CallLost.line(german))); // the PC's state of the call is unknown now (CallLost)
     }
 
     /** One row of the chat: what of it the person hears (the page's rules, shared/voice/conversation.ts observe). */
@@ -446,9 +446,9 @@ final class BubbleCall implements UseLink.Events {
                         if (!text.isEmpty()) post(() -> { lastVoice = SystemClock.elapsedRealtime(); heard(text); });
                         return;
                     }
-                    line = german ? "Der PC hat die Aufnahme nicht angenommen." : "The PC did not take the recording.";
+                    line = german ? "Autark hat die Aufnahme nicht angenommen." : "Autark did not take the recording.";
                 } catch (UseLink.Refused refused) {
-                    line = refused.late ? (german ? "Der PC hat nicht rechtzeitig zugehört." : "The PC did not answer in time.") : refused.getMessage();
+                    line = refused.late ? (german ? "Autark hat nicht rechtzeitig zugehört." : "Autark did not answer in time.") : refused.getMessage();
                 } catch (InterruptedException stop) {
                     Thread.currentThread().interrupt();
                     return;

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { RuntimeServices } from '../../../src/runtime/contracts.ts';
-import type { CleanupTimers } from '../../../src/runtime/files/cleanup.ts';
+import type { Timers } from '../../../src/shared/flow/timers.ts';
 import { Blobs } from '../../../src/runtime/files/store.ts';
 import { withMediaHook } from '../../../src/runtime/media/hook.ts';
 import { MediaService } from '../../../src/runtime/media/service.ts';
@@ -23,11 +23,11 @@ import type { FileRef } from '../../../src/shared/model/system.ts';
 import { agent, harness } from '../chat/harness.ts';
 import { tempDir } from '../store/helpers.ts';
 
-class FakeTimers implements CleanupTimers {
+class FakeTimers implements Timers {
   armed: Array<{ fn: () => void; ms: number; id: number }> = [];
   private seq = 0;
-  setTimeout(fn: () => void, ms: number): unknown { const id = ++this.seq; this.armed.push({ fn, ms, id }); return id; }
-  clearTimeout(handle: unknown): void { this.armed = this.armed.filter((timer) => timer.id !== handle); }
+  set(fn: () => void, ms: number): unknown { const id = ++this.seq; this.armed.push({ fn, ms, id }); return id; }
+  clear(handle: unknown): void { this.armed = this.armed.filter((timer) => timer.id !== handle); }
   fire(): void {
     assert.equal(this.armed.length, 1, 'exactly one timer is armed');
     const [timer] = this.armed;
@@ -51,7 +51,7 @@ function setup(transcriptionMs = 0) {
   const chat = h.chats.create({ title: 'Brand', agentIds: ['ag_ada'], createdBy: 'human' });
   const stt = {
     ...h.services,
-    settings: { get: () => ({ voice: { vocabulary: [] }, routing: { functions: {} } }) },
+    settings: { get: () => ({ voice: { vocabulary: [] }, routing: { functions: {}, allowPaidFallback: true /* fake paid transcription service */ } }) },
     catalog: { list: () => [MODEL] },
     accounts: { get: () => ACCOUNT, candidates: () => [ACCOUNT], apiKey: async () => undefined },
   } as unknown as RuntimeServices;

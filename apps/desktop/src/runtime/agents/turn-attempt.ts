@@ -51,7 +51,7 @@
 // B-089 / package C (what a run costs): the attempt counts its model calls – one per 'usage' event of a per-request engine
 // (Codex), else the count the event carries (Claude Code: its main-thread message_start), else absent – and costs itself from a
 // session's running total; the engine sets, the kept total and the own cost are in agents/attempt-cost.ts.
-// An in-turn switch that changes the effort makes it the agent's own.
+// An in-turn switch that changes the effort makes it the agent's own. The off switch and the cost lock: account-watch.ts.
 // Never: decides failover or integrates the result (turn.ts / turn-finish.ts do).
 
 import type { RuntimeServices } from '../contracts.ts';
@@ -59,10 +59,11 @@ import type { EngineEvent, EngineTurnResult } from '../engines/types.ts';
 import { addCache } from '../engines/shared.ts';
 import { WAKE_NOTE_MAX, failure, type ToolContext } from '../tools/types.ts';
 import { toErrorData, WorkforceError } from '../../shared/errors.ts';
-import { preview } from '../tools/outputs.ts';
+import { hideLinks, preview, safeRedact } from '../tools/outputs.ts';
 import { maskKeyShapes } from '../secrets/redact.ts';
 import { turnCwd } from '../git/records.ts';
 import { accountFailure } from '../accounts/failure.ts';
+import { accountWatch } from './account-watch.ts';
 import { providerOutage } from '../engines/provider-outage.ts'; // B-059 #184
 import { StallWatch } from './stall-watch.ts';
 import { ReasoningLog } from './reasoning-log.ts';
@@ -117,12 +118,12 @@ export function liveRoute(turn: RoutedTurn, temperature: number | undefined): Li
 }
 
 /** The subconscious's calls in the run's journal, as the calls they are (once per run, also over a failover). Never throws. */
-function journalTrace(services: RuntimeServices, plan: TurnPlan, runId: string): void {
+export function journalTrace(services: RuntimeServices, plan: TurnPlan, runId: string): void {
   try {
     plan.trace?.calls.forEach((call, index) => {
       const callId = traceCallId(runId, index);
       services.runs.item(runId, { kind: 'tool_call', name: call.tool, idemKey: `${callId}:call`, effectStatus: 'none', data: { callId, args: preview(services.secrets, call.args), summary: `Subconscious: ${call.tool}`, subconscious: true } });
-      services.runs.item(runId, { kind: 'tool_result', name: call.tool, idemKey: `${callId}:result`, effectStatus: 'none', data: { callId, ok: true, summary: preview(services.secrets, call.output, 400), output: { content: [{ type: 'text', text: call.output }] } } });
+      services.runs.item(runId, { kind: 'tool_result', name: call.tool, idemKey: `${callId}:result`, effectStatus: 'none', data: { callId, ok: true, summary: preview(services.secrets, call.output, 400), output: { content: [{ type: 'text', text: safeRedact(services.secrets, call.output) }] } } }); // the stored output is masked like its summary: never the raw text (a sign-in link's credential, a key's shape)
     });
   } catch (error) {
     services.log.warn('journaling the subconscious calls failed', { runId, error: String(error) });
@@ -136,14 +137,14 @@ export async function runAttempt(services: RuntimeServices, plan: TurnPlan, turn
   // 17.11.2026 (BEFUND-RUNTIME-JAN §1): a fresh stream buffer per attempt; a mid-turn block that did not arrive is told to
   // this running turn at once (its next model request reads the line), not only to the next turn.
   const steer = turn.engine.steer?.bind(turn.engine);
-  out?.attach(steer ? (line) => { steer(request.runId, line).catch(() => false); } : undefined);
+  out?.attach(steer ? (line) => steer(request.runId, line).catch(() => false) : undefined);
   // B-044: the engine and our calls run on the watch's signal (the turn's own abort, or the stall cut).
   const watch = new StallWatch({ now: () => services.clock.now(), parent: request.signal });
   // Our calls also end with the attempt itself (a failover starts the next one): a call still holding – a waiting
   // agents.split – ends 'stopped' then, so its parts wake the origin instead of counting as read.
   const ended = new AbortController();
   const callSignal = AbortSignal.any([watch.signal, ended.signal]);
-  // The routed model of this attempt (a failover brings its own).
+  const guard = accountWatch(services, turn, watch);
   const toolCtx: Omit<ToolContext, 'services'> = {
     agent: plan.agent, runId: request.runId, conversationId: plan.conversationId, taskId: plan.task?.id,
     mode: plan.mode.key, deviceId: plan.agent.deviceId, modelId: turn.route.modelId, signal: callSignal,
@@ -161,7 +162,7 @@ export async function runAttempt(services: RuntimeServices, plan: TurnPlan, turn
   const thoughts = new ReasoningLog({
     open: (summary) => services.runs.item(request.runId, { kind: 'reasoning', data: { summary, live: true }, effectStatus: 'none' })?.id,
     update: (itemId, data) => services.runs.updateItem(itemId, { data }),
-    redact: (text) => services.secrets.redact(text),
+    redact: (text) => hideLinks(services.secrets.redact(text)),
     status, now: () => services.clock.now(),
     warn: (message, error) => services.log.warn(message, { runId: request.runId, error: String(error) }),
   });
@@ -208,13 +209,14 @@ export async function runAttempt(services: RuntimeServices, plan: TurnPlan, turn
         case 'reasoning_end':
           thoughts.end(event.id, event.text);
           break;
+        case 'narration': out?.unseen(); break; // words before a tool call that arrived only as a summary
         case 'commentary':
           thoughts.close();
           if (event.text.trim()) {
             streamed = ''; // pre-tool text is an update, never the fallback final answer
-            const update = services.runs.item(request.runId, { kind: 'note', name: 'Update', data: { text: services.secrets.redact(event.text).slice(0, 4000), commentary: true }, effectStatus: 'none' });
+            const update = services.runs.item(request.runId, { kind: 'note', name: 'Update', data: { text: hideLinks(services.secrets.redact(event.text)).slice(0, 4000), commentary: true }, effectStatus: 'none' });
             out?.segment(event.text, false, update?.id); // the note names the messages its blocks became (the ledger keeps them through a fold)
-            status(services.secrets.redact(event.text).replace(/\s+/g, ' ').slice(0, 140));
+            status(hideLinks(services.secrets.redact(event.text)).replace(/\s+/g, ' ').slice(0, 140));
           }
           break;
         case 'plan':
@@ -266,7 +268,7 @@ export async function runAttempt(services: RuntimeServices, plan: TurnPlan, turn
             // Never persist the original text when either masking step fails.
             const checked = (value: string, limit = Infinity) => {
               let masked: string;
-              try { masked = maskKeyShapes(services.secrets.redact(value)); }
+              try { masked = hideLinks(maskKeyShapes(services.secrets.redact(value))); }
               catch { masked = '[tool output withheld: redaction unavailable]'; }
               return masked.length > limit ? masked.slice(0, limit) + '…' : masked;
             };
@@ -292,7 +294,7 @@ export async function runAttempt(services: RuntimeServices, plan: TurnPlan, turn
           if (event.contextTokens !== undefined) usage.contextTokens = event.contextTokens;
           break;
         case 'limits':
-          services.accounts.updateLimits(turn.account.id, event.limits);
+          guard.limits(event.limits);
           break;
         case 'status':
           // D5: while an engine-native call runs its worded step is the status; the engine's own raw line
@@ -355,8 +357,7 @@ export async function runAttempt(services: RuntimeServices, plan: TurnPlan, turn
   // The tool offer is computed by buildTurn (SES2: the session's prompt key covers exactly these).
   const tools = turn.engine.caps.dynamicTools ? (turn.tools ?? []) : [];
   let result: EngineTurnResult;
-  // A local or synced off switch cuts the attempt so turn.ts can reroute it immediately.
-  const offSwitch = services.bus.on('account.upserted', (changed) => { if (changed.id === turn.account.id && changed.enabled === false) watch.cutSwitchedOff(); });
+  const offCuts = guard.cuts();
   try {
     if (accountSwitchedOff(services, turn.account.id)) watch.cutSwitchedOff();
     status('Working'); // D5: the reasoning headline or the running step replaces it as soon as there is one
@@ -383,7 +384,7 @@ export async function runAttempt(services: RuntimeServices, plan: TurnPlan, turn
       mcp: lease ? { url: lease.url, token: lease.token } : undefined,
       cwd: splitCwd(services, plan.split) ?? turnCwd(services, plan.task, plan.agent.id), // I02: the task's own worktree once it has one, else (B-044) the agent's home project, else the workspace; B-057: a split's worktree or its group's folder
       onEvent, signal: watch.signal,
-    }, { ...toolCtx, services }, { thread: plan.thread });
+    }, { ...toolCtx, services }, { thread: plan.thread, before: guard.check });
   } catch (error) {
     if (request.signal.aborted) result = { text: streamed, stop: 'interrupted' };
     else if (watch.cutError) result = { text: streamed, stop: 'error', error: watch.cutError }; // the stall cut, or B-059's overrun
@@ -392,7 +393,7 @@ export async function runAttempt(services: RuntimeServices, plan: TurnPlan, turn
       result = { text: streamed, stop: data.code === 'rate_limited' ? 'limit' : 'error', error: error instanceof WorkforceError ? data : { ...data, code: data.code } };
     }
   } finally {
-    offSwitch();
+    offCuts();
     thoughts.close(); // a block still open ends with the attempt (live: false)
     ended.abort();
     watch.stop();

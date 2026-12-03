@@ -3,15 +3,19 @@
 // Owns: agent CRUD (hiring: org/hire.ts; an edit's checks: org/patch.ts), archive – with an optional successor that
 // takes over the archived agent's role, mode, place (manager, space, team), its reports and (tasks/owners.ts) its open
 // tasks; an agent may archive itself; at least one agent stays – and restore (O6: back under the old manager while
-// active, else the person – org/restore.ts), the seed Manager, org tree, management rights, live status, and the
+// active, else the person – org/restore.ts), the seed Manager, org tree, management rights, the person's pause, and the
 // avatar image file ids agents use (references for blob clean-up – org/avatar-files.ts). F14: the list with archived
 // agents leaves out those that never ran and are in no chat and no task (store/agents.ts listWithArchived).
-// Wave 3: the agent's SYSTEM.md (agent-core/service.ts) is written before an edit that changes the
-// instructions is saved, and a hire gets its folder (setCoreFiles; absent in tests = DB only).
-// Emits 'agent.upserted', 'agent.removed', 'agent.activity' ('space.upserted' via spaces.ts); a live status with only a new
-// step note is 'agent.activity' alone (18.11.2026), a changed status both.
+// An agent's instructions are its SYSTEM.md (agent-core/service.ts, setCoreFiles) and nothing else: instructions() reads
+// the file, an edit that brings them writes it right after the row, in one transaction (Einfach-Runde 2 point 1: a
+// refused save never changes the file, a refused write takes the row back), and a hire gets its folder with its first
+// text. Without the agent core (tests) the text is kept while the org runs.
+// Emits 'agent.upserted', 'agent.removed' ('space.upserted' via spaces.ts). Whether an agent works is no part of it: an
+// agent works while it has a running run (agents/dispatch-live.ts, chat/live.ts) – its stored status is only the pause.
 // FIXES-3b F3: an edit that changes the start model (ModelPolicy.pin) ends the agent's older model.set request for another
 // model (agents/next-route.ts startModelSet) – the newest choice holds; an edit of any other field ends nothing.
+// identity-sync P9 (30.11.2026): a move or a new home onto a communication-only device is refused, and no agent is made on
+// one – it would run there (devices/comm-only.ts placeRefusal).
 // Never: runs agents, or gives the seed Manager a space – it spans all areas; spaces appear when the first agent of an
 // area is hired.
 
@@ -20,32 +24,31 @@ import type { Clock, OrgService } from '../contracts.ts';
 import type { Db } from '../db/database.ts';
 import { WorkforceError } from '../../shared/errors.ts';
 import { HUMAN_ID } from '../../shared/ids.ts';
-import type { Agent, AgentTemplate, OrgNode, Space } from '../../shared/model/org.ts';
-import type { AgentActivity } from '../../shared/model/runs.ts';
+import { MAX_SYSTEM_MD } from '../../shared/model/agent-core.ts';
+import type { Agent, AgentPatch, AgentTemplate, OrgNode, Space } from '../../shared/model/org.ts';
+import { isHumanActor, isPersonId } from '../../shared/model/people.ts';
 import { AgentRepo } from '../store/agents.ts';
 import { avatarFiles } from './avatar-files.ts';
 import { hiredAgent, type CreateInput } from './hire.ts';
-import type { StandardKind } from './standard.ts';
-import { patchedAgent, STATUSES } from './patch.ts';
+import { withoutOldStandard, type StandardKind } from './standard.ts';
+import { patchedAgent } from './patch.ts';
 import { restoredAgent } from './restore.ts';
 import { loadTemplates } from './templates.ts';
 import { Spaces } from './spaces.ts';
 import { buildTree } from './tree.ts';
 import { cleanText } from './validate.ts';
-import { isPersonId } from '../../shared/model/people.ts';
 import { activePerson, personManagerId } from '../people/repo.ts';
 import { reportsUpTo } from '../people/manager.ts';
 import { startModelSet } from '../agents/next-route.ts';
+import { giveUser, syncedId } from '../numbers/index.ts';
+import { commOnlyHere, placeRefusal } from '../devices/comm-only.ts';
 
 export interface OrgDeps {
   db: Db;
   bus: Bus;
   clock: Clock;
   templatesDir: string; // <resources>/agents
-  /** Live activity source (the dispatcher). Default: derived from agents with status 'working'. */
-  activity?: () => AgentActivity[];
-  /** The new agent's SYSTEM.md template (org/hire.ts; compose/services.ts renders prompts/system-md.md with the person's name plus `values`: the hire's role). */
-  /** The standard SYSTEM.md of `kind` rendered for a hire (org/standard.ts; `values`: its role). */
+  /** The standard SYSTEM.md of `kind` rendered for a hire (org/standard.ts; `values`: its role); a hire takes its role and "What I have here" parts. */
   systemMd?: (values: Readonly<Record<string, string>>, kind: StandardKind) => string | undefined;
   /** The person's company name (settings.json profile.company) – the company space's name; absent: "Company". */
   companyName?: () => string | undefined;
@@ -69,18 +72,20 @@ export interface ArchiveOptions extends Partial<ChangeBy> {
 
 declare module '../contracts.ts' {
   interface OrgService {
-    update(id: string, patch: Partial<Agent>, by?: ChangeBy): Agent;
+    update(id: string, patch: AgentPatch, by?: ChangeBy): Agent;
     archive(id: string, options?: ArchiveOptions): void;
     restore(id: string, by?: ChangeBy): Agent;
   }
 }
 
-/** Wave 3: the agent core folder (agent-core/service.ts) as the org sees it. */
+/** The agent core folder (agent-core/service.ts) as the org sees it: SYSTEM.md, the agent's instructions. */
 export interface CoreFiles {
-  /** Before an edit is saved; throws to refuse it (SYSTEM.md not writable, changed outside meanwhile). */
-  beforeSave(before: Agent, next: Agent): void;
-  /** After a hire was saved (never throws). */
-  created(agent: Agent): void;
+  /** SYSTEM.md's text now ('' without one). */
+  read(agentId: string): string;
+  /** Writes SYSTEM.md in the edit's transaction, right after its row; throws to roll the row back (it cannot be written). */
+  write(agentId: string, text: string): void;
+  /** After a hire was saved: its folder with its first SYSTEM.md (never throws). */
+  created(agent: Agent, instructions: string): void;
 }
 
 export class Org implements OrgService {
@@ -89,6 +94,8 @@ export class Org implements OrgService {
   private readonly spaceBook: Spaces;
   private templateCache: AgentTemplate[] | undefined;
   private coreFiles: CoreFiles | undefined;
+  /** The instructions while there is no agent core (tests). */
+  private readonly texts = new Map<string, string>();
 
   constructor(deps: OrgDeps) {
     this.deps = deps;
@@ -96,14 +103,9 @@ export class Org implements OrgService {
     this.spaceBook = new Spaces(deps);
   }
 
-  /** Wave 3: SYSTEM.md is the agents' instructions (compose/agent-core.ts). */
+  /** SYSTEM.md is the agents' instructions (compose/agent-core.ts). */
   setCoreFiles(files: CoreFiles | undefined): void {
     this.coreFiles = files;
-  }
-
-  /** Lets the composition root plug in the dispatcher after both exist. */
-  setActivitySource(source: () => AgentActivity[]): void {
-    this.deps.activity = source;
   }
 
   // ---------------------------------------------------------------- spaces (org/spaces.ts)
@@ -137,6 +139,10 @@ export class Org implements OrgService {
     return agent;
   }
 
+  instructions(id: string): string {
+    return this.coreFiles ? this.coreFiles.read(id) : this.texts.get(id) ?? '';
+  }
+
   templates(): AgentTemplate[] {
     this.templateCache ??= loadTemplates(this.deps.templatesDir);
     return this.templateCache.map((template) => structuredClone(template));
@@ -147,7 +153,7 @@ export class Org implements OrgService {
   }
 
   create(input: CreateInput): Agent {
-    const agent = hiredAgent(input, {
+    const { agent, instructions } = hiredAgent(input, {
       template: (key) => this.template(key),
       checkRoom: () => this.checkRoom(),
       requireActive: (agentId) => this.requireActive(agentId),
@@ -156,16 +162,22 @@ export class Org implements OrgService {
       space: (spaceId) => this.spaceBook.get(spaceId),
       spaceForKind: (kind, near) => this.spaceBook.forKind(kind, near),
       now: () => this.deps.clock.now(),
+      newId: () => syncedId(this.deps.db, 'ag', this.deps.clock.now(), input.createdBy), // identity-sync P4: a new agent's id is a stamp
       systemMd: (values, kind) => this.deps.systemMd?.(values, kind),
     });
-    this.agents.save(agent);
+    const refused = placeRefusal(this.deps.db, undefined, agent); // identity-sync P9: it would run on this device
+    if (refused) throw new WorkforceError('conflict', refused);
+    this.deps.db.tx(() => {
+      this.agents.save(agent);
+      giveUser(this.deps.db, agent.id, 'ai', agent.createdAt); // and the agent is a user with the next free number
+    });
     const saved = this.require(agent.id);
-    this.coreFiles?.created(saved);
+    if (this.coreFiles) this.coreFiles.created(saved, instructions); else this.texts.set(saved.id, instructions);
     this.deps.bus.emit('agent.upserted', saved);
     return saved;
   }
 
-  update(id: string, patch: Partial<Agent>, _by?: ChangeBy): Agent {
+  update(id: string, patch: AgentPatch, _by?: ChangeBy): Agent {
     return this.edit(this.require(id), patch);
   }
 
@@ -182,7 +194,7 @@ export class Org implements OrgService {
     if (successor?.id === id) throw new WorkforceError('bad_request', 'The successor must be another agent.');
     const now = this.deps.clock.now();
     const moved = this.agents.reports(id).filter((report) => report.id !== successor?.id);
-    const archived: Agent = { ...agent, ...(successor ? { managerId: successor.id } : {}), archivedAt: now, status: 'idle', statusNote: undefined, updatedAt: now };
+    const archived: Agent = { ...agent, ...(successor ? { managerId: successor.id } : {}), archivedAt: now, status: 'idle', updatedAt: now };
     // A successor from above (one of its managers) only takes the reports and the work; anyone else steps into its place.
     const above = successor !== undefined && this.managers(id).some((boss) => boss.id === successor.id);
     this.deps.db.tx(() => {
@@ -199,7 +211,6 @@ export class Org implements OrgService {
     this.deps.bus.emit('agent.upserted', this.require(id));
     // The task service listens: open tasks move to the successor / the manager chain (tasks/owners.ts).
     this.deps.bus.emit('agent.removed', { id });
-    this.emitActivity();
   }
 
   /**
@@ -232,7 +243,7 @@ export class Org implements OrgService {
    * resources/agents/manager.md; agents.update).
    */
   ensureSeed(): Agent | undefined {
-    if (this.agents.count() > 0) return undefined;
+    if (this.agents.count() > 0 || commOnlyHere(this.deps.db)) return undefined; // P9: no agent is made where none runs
     const template = this.template('manager');
     return this.create({
       template: template ? 'manager' : undefined,
@@ -270,60 +281,56 @@ export class Org implements OrgService {
     return this.managers(targetId).some((boss) => boss.id === viewerId);
   }
 
-  setStatus(id: string, status: Agent['status'], note?: string): void {
-    if (!STATUSES.includes(status)) throw new WorkforceError('bad_request', 'Invalid agent status.');
-    const clean = note === undefined ? undefined : cleanText(note, 'status', 200).slice(0, 200) || undefined;
-    const before = this.agents.get(id)?.status;
-    if (!this.agents.setStatus(id, status, clean, this.deps.clock.now())) throw new WorkforceError('not_found', 'This agent no longer exists.');
-    // 18.11.2026 (phone traffic): a new step note travels in agent.activity alone – the whole agent (its SYSTEM.md, ~27 KB)
-    // went to every window and phone and to every agent.upserted listener at each step of every turn (~1 GB a day to one phone).
-    if (before !== status) this.deps.bus.emit('agent.upserted', this.require(id));
-    this.emitActivity();
-  }
-
   // ---------------------------------------------------------------- helpers
 
-  /** Validates and saves an edit (org/patch.ts). */
-  private edit(agent: Agent, patch: Partial<Agent>): Agent {
+  /** Validates and saves an edit (org/patch.ts); its instructions go to SYSTEM.md right after the row (one transaction). */
+  private edit(agent: Agent, patch: AgentPatch): Agent {
     const id = agent.id;
-    const next = patchedAgent(agent, patch, {
+    const { instructions, ...fields } = patch;
+    const next = patchedAgent(agent, fields, {
       nameTaken: (name) => this.nameTaken(name, id),
       spaceExists: (spaceId) => this.spaceBook.get(spaceId) !== undefined,
       checkManager: (managerId) => {
-        // F-52: a person of the organisation may manage an agent (one org chart; runtime/people).
+        // F-52: a person of the organisation may manage an agent (one org chart; runtime/people) – any person form
+        // (isHumanActor): the owner and, on an employee's PC, their CEO ('owner') are always there.
         if (isPersonId(managerId)) {
           if (!activePerson(this.deps.db, managerId)) throw new WorkforceError('not_found', 'This person is no longer in the organisation.');
-        } else {
+        } else if (!isHumanActor(managerId)) {
           this.requireActive(managerId);
         }
         // No cycles: the new manager must not be the agent itself or one of its reports – across people and agents.
-        const managerOf = (node: string) => (isPersonId(node) || node === HUMAN_ID ? personManagerId(this.deps.db, node) : this.agents.get(node)?.managerId);
+        const managerOf = (node: string) => (isHumanActor(node) ? personManagerId(this.deps.db, node) : this.agents.get(node)?.managerId);
         if (managerId === id || this.managers(managerId).some((boss) => boss.id === id) || reportsUpTo(managerOf, managerId, id)) {
           throw new WorkforceError('bad_request', 'An agent cannot report to itself or to one of its reports.');
         }
       },
     });
     next.updatedAt = this.deps.clock.now();
-    this.coreFiles?.beforeSave(agent, next); // wave 3: SYSTEM.md first – a refused write saves nothing
-    this.agents.save(next);
+    const refused = placeRefusal(this.deps.db, agent, next); // identity-sync P9: never onto a communication-only device
+    if (refused) throw new WorkforceError('conflict', refused);
+    let text: string | undefined; // the new SYSTEM.md, checked before anything is written
+    if (Object.hasOwn(patch, 'instructions')) {
+      const given = cleanText(instructions ?? '', 'instructions', MAX_SYSTEM_MD);
+      text = withoutOldStandard(given); // the next write drops the comment older files carry (org/standard.ts)
+      // A text of nothing but that comment is no text: it is not written, or it would be the newer file on a linked PC.
+      if (text.trim() === '' && given.trim() !== '') text = undefined;
+    }
+    // Einfach-Runde 2 point 1: the row first, then SYSTEM.md, in one transaction – a refused save (a foreign key) leaves the
+    // file untouched, a refused write takes the row back. SYSTEM.md written first and the save failing after it left a
+    // changed file that travelled to the linked PC and back, again and again (1,158 warnings in one company).
+    this.deps.db.tx(() => {
+      this.agents.save(next);
+      if (text === undefined) return;
+      if (this.coreFiles) this.coreFiles.write(id, text); else this.texts.set(id, text);
+    });
     const saved = this.require(id);
     if (agent.modelPolicy?.pin !== saved.modelPolicy?.pin) startModelSet(this.deps.db, id, saved.modelPolicy?.pin); // F3: the newest choice of a model holds
     this.deps.bus.emit('agent.upserted', saved);
-    if (Object.hasOwn(patch, 'status') || Object.hasOwn(patch, 'statusNote')) this.emitActivity();
     return saved;
   }
 
   private checkRoom(): void {
     if (this.agents.list().length >= MAX_AGENTS) throw new WorkforceError('conflict', `An organization can have at most ${MAX_AGENTS} active agents.`);
-  }
-
-  private emitActivity(): void {
-    const active = this.deps.activity
-      ? this.deps.activity()
-      : this.agents.list().filter((agent) => agent.status === 'working').map((agent) => ({
-        agentId: agent.id, runId: '', note: agent.statusNote ?? '', startedAt: agent.updatedAt,
-      }));
-    this.deps.bus.emit('agent.activity', { active });
   }
 
   private requireActive(id: string): Agent {

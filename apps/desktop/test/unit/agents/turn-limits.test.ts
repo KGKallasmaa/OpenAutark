@@ -52,6 +52,8 @@ function limitSetup(options: { provider?: ProviderId & EngineId } = {}) {
   h.state.script = (input) => { calls.push(input.account.id); return (scripts[input.account.id] ?? (async () => ({ text: 'Done.', stop: 'done' })))(input); };
   Object.assign(h.services, {
     accounts: service,
+    // 30.11.2026: a pay-per-use provider's account runs only with paid use allowed
+    settings: { get: () => ({ profile: { timezone: 'UTC' }, routing: { allowPaidFallback: true } }) },
     router: {
       route: async (request: RouteRequest) => {
         const pick = state.pin ?? service.candidates(provider, state.model).find((item) => !request.exclude?.includes(item.id))?.id;
@@ -115,11 +117,12 @@ test('owner 09.11.2026: a limited plan hands the turn to the next signed-in plan
   assert.equal(h.service.get('acc_1')!.state, 'cooling');
   h.calls.length = 0;
   h.scripts.acc_2 = async () => LIMIT;
-  assert.equal((await h.run()).status, 'failed', 'the second plan reaches its limit too');
+  assert.equal((await h.run()).status, 'interrupted', 'the second plan reaches its limit too: cut, no failure (Einfach-Runde 2 point 3)');
   assert.deepEqual(h.calls, ['acc_2']);
   h.calls.length = 0;
   const next = await h.run();
-  assert.equal(next.status, 'failed');
+  assert.equal(next.status, 'interrupted');
+  assert.ok(next.wait, 'its wake goes back – the dispatcher\'s gate keeps such a turn from starting at all (agents/dispatch-gate.ts)');
   assert.match(next.error ?? '', /limited right now/);
   assert.deepEqual(h.calls, [], 'both cool: no plan runs');
 });

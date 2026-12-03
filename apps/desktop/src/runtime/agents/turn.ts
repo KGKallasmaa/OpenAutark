@@ -9,14 +9,15 @@
 //   failover on limit/unavailable (renewal only when no tool ran; failover also after tool calls whose effects are all known – PR3: the
 //   continuation gets them as "What I already did then" (in the cut-off note); finish then judges and books every attempt:
 //   tools, plan, tokens and cost – mergeAttempts; B-083: again after each account that fails, every failed account of the
-//   turn left out, until routing has no other or tools with unknown effects ran; a context fold's turn has neither renewal nor
-//   failover – it folds the session it resumes or nothing, agents/context-fold.ts) → finish (message, blocks, cursor, ownership …)
+//   turn left out, until routing has no other or tools with unknown effects ran) → finish (message, blocks, cursor, ownership …)
 //   → the engine-reported context window is kept with the session. A turn that cannot start
 //   (routing or preparation failed) ends as a failed run; for a task, no model or account to run
 //   on is the ownership outcome 'unavailable' and a limit 'limit' (no stall), anything else
-//   'failed' – an outage of a task leaves one quiet line per outage, no failed bubble (T06); an
-//   outage of a chat turn without a task is noted for one automatic re-delivery (B-044, redelivery.ts) – B-080 wave 3: one
-//   the platform re-delivers by itself leaves one quiet Paused line too (on its first attempt there), no red bubble.
+//   'failed'; Einfach-Runde 2 point 3: an account outage is no failure – the run is cut, no line and no bubble go to the
+//   chat, and the wake goes back (TurnOutcome.wait, dispatch-runs.ts) to run the moment an account can.
+// Einfach-Runde 29.11.2026 (owner: "wenn ein Timeout oder Fehler die KI neu startet, bekommt sie einen kurzen Text als Input"): a
+// session renewal and every failover hand the retry's input one restart line – what went wrong, where it goes on
+// (request.interruption.note, built by restart-note.ts and read by interruption-context.ts).
 // Owns: the phase order, run start, switch/renewal status lines (a turn on another model than my last one says why, as does an
 // effort someone asked for – route-line.ts decides, switch-line.ts words it, RT5), the renewal retry, failover and recording
 // the account consequence of every failed attempt (the rules – limit → cooling, a signed-out plan →
@@ -45,7 +46,7 @@
 // (run error; a failed message where the turn streams one or fails before the engine).
 
 import type { RuntimeServices } from '../contracts.ts';
-import type { Effort, RouteDecision } from '../../shared/model/providers.ts';
+import type { Account, Effort, RouteDecision } from '../../shared/model/providers.ts';
 import type { Run } from '../../shared/model/runs.ts';
 import { toErrorData, type WorkforceErrorData } from '../../shared/errors.ts';
 import type { StatusLine } from '../../shared/model/chat.ts';
@@ -53,14 +54,13 @@ import { buildTurn, planTurn, routeRequest, visionUnavailable, withoutImages } f
 import { renewSession } from './session-choice.ts';
 import { canFailover, liveRoute, runAttempt, sendsTemperature } from './turn-attempt.ts';
 import { effectsKnown } from '../context/recent-actions.ts';
-import { errorOutcome, finishTurn, saveRepairNotes, takeRepairNotes } from './turn-finish.ts';
+import { accountOutage, errorOutcome, finishTurn, saveRepairNotes, takeRepairNotes, waitAfter } from './turn-finish.ts';
 import { ChatOutbox } from './chat-out.ts';
 import { SessionStore } from './sessions.ts';
 import { accountFailure, recordAccountFailure } from '../accounts/failure.ts';
-import { isOutage } from './outages.ts';
-import { outageLine, pausedLine } from './outage-line.ts';
-import { noteChatOutage } from './redelivery.ts';
 import { failoverText } from './switch-line.ts';
+import { DETAILED, accountName, causeOf, restartNote } from './restart-note.ts';
+import { clockText, profileZone } from '../context/time.ts';
 import { postRunLine, routeLine, type SwitchFrom } from './route-line.ts';
 import { takeNextModel, takeNextRoute } from './next-route.ts';
 import { splitTurnFailed } from './split-turn.ts'; // B-057
@@ -74,6 +74,11 @@ function isMember(services: RuntimeServices, conversationId: string, agentId: st
 
 /** Runs looked at for my last done turn. */
 const SWITCH_WINDOW = 50;
+
+/** The account a route names, when the service has it (a name for the restart line; a test's fake may not). */
+function accountOf(services: RuntimeServices, id: string): Account | undefined {
+  try { return services.accounts.get(id); } catch { return undefined; }
+}
 
 /** The engine says its native session cannot continue (context window full, thread gone). */
 export function sessionEnded(attempt: AttemptResult): boolean {
@@ -158,13 +163,13 @@ export class TurnExecutor {
       ...(plan.split ? { splitId: plan.split.splitId } : {}), // B-057: the run of a split (runs.split_id)
     });
     services.usage?.touch(); // 25.11.2026: an agent's turn here is "in use" for the hourly count (runtime/usage)
-    const repairNotes = plan.fold ? [] : takeRepairNotes(services, plan.agent.id, plan.thread); // a fold's turn reads one note; the others wait for my next turn
+    const repairNotes = takeRepairNotes(services, plan.agent.id, plan.thread);
 
     let turn: RoutedTurn;
     try {
       let route: RouteDecision;
       try {
-        route = plan.fold?.route ?? await services.router.route(routeRequest(plan)); // a fold resumes its session where it is (agents/context-fold.ts)
+        route = await services.router.route(routeRequest(plan));
       } catch (error) {
         // Images are a preference, not a requirement: without a model that can read them the
         // turn runs on the text and the agent is told. Failing instead would block the chat –
@@ -191,10 +196,9 @@ export class TurnExecutor {
 
     // Renew once (compaction + fresh session with the full projection) in the same run – only when
     // nothing external happened yet (else it is forgotten below); another folder: no chat line.
-    // A fold turn is never renewed or routed elsewhere: it exists to fold the session it resumes (agents/context-fold.ts).
-    if (sessionEnded(attempt) && attempt.toolCalls === 0 && !request.signal.aborted && !plan.fold) {
+    if (sessionEnded(attempt) && attempt.toolCalls === 0 && !request.signal.aborted) {
       const folder = attempt.result.error?.details?.folder === true;
-      const retry = { ...request, interruption: { at: services.clock.now(), reason: attempt.result.error?.message ?? 'The previous session ended.' } };
+      const retry = { ...request, interruption: { at: services.clock.now(), reason: attempt.result.error?.message ?? 'The previous session ended.', note: restartNote({ cause: 'session', at: clockText(services.clock.now(), profileZone(services)) }) } };
       try { request.onStatus?.('starting a fresh session'); } catch { /* cosmetic */ }
       try {
         await renewSession(services, plan, turn.engine.id, request.runId, folder ? 'folder' : 'overflow');
@@ -212,7 +216,7 @@ export class TurnExecutor {
     // B-083: every account that failed in this turn stays out of the next route; it ends when routing has no other account
     // (the route throws or names a failed one) or when tools with unknown effects ran (canFailover).
     const failedAccounts: string[] = [];
-    while (!plan.fold && canFailover(attempt, request.signal, attempt.toolCalls > 0 && effectsKnown(services, request.runId, attempt.toolCalls))) {
+    while (canFailover(attempt, request.signal, attempt.toolCalls > 0 && effectsKnown(services, request.runId, attempt.toolCalls))) {
       const afterTools = attempt.toolCalls;
       const failed = turn;
       const first = attempt;
@@ -220,10 +224,19 @@ export class TurnExecutor {
       if (attempt.result.error?.details?.declined === true) failedAccounts.push(failed.route.modelId); // 19.11.2026: a model that declined the conversation stays out of this turn on every account
       const limited = accountFailure(attempt.result) === 'limit';
       const switchedOff = attempt.result.error?.details?.switchedOff === true; // 25.11.2026: the person switched the plan off while the turn ran on it
-      const retry = { ...request, interruption: { at: services.clock.now(), reason: attempt.result.error?.message ?? (limited ? 'Usage limit reached.' : 'The model was unavailable.') } };
+      const reason = attempt.result.error?.message ?? (limited ? 'Usage limit reached.' : 'The model was unavailable.');
       try {
         const alternative = turnRoute(plan, await services.router.route(routeRequest(plan, [...failedAccounts])));
         if (failedAccounts.includes(alternative.accountId)) break; // routing has no other account
+        // Einfach-Runde 29.11.2026: the retry's input says what went wrong and where it goes on (restart-note.ts, the one wording).
+        const cause = limited ? 'limit' : switchedOff ? 'switched_off' : causeOf(attempt.result.error ?? { code: 'unavailable' });
+        const to = accountOf(services, alternative.accountId);
+        const note = restartNote({
+          cause, engine: accountName(failed.account), at: clockText(services.clock.now(), profileZone(services)), ...(to ? { to: accountName(to) } : {}),
+          ...(attempt.result.error?.details?.quietMs !== undefined ? { quietMs: Number(attempt.result.error.details.quietMs) } : {}),
+          ...(DETAILED.has(cause) ? { detail: services.secrets.redact(reason) } : {}),
+        });
+        const retry = { ...request, interruption: { at: services.clock.now(), reason, note } };
         turn = await buildTurn(services, plan, retry, alternative, repairNotes);
         bindTurn(request, turn);
         // Once in the log, also for a start model the person had set on that plan (pin): the turn goes on the stand-in, nothing is replaced unseen.
@@ -301,33 +314,29 @@ export class TurnExecutor {
   }
 
   /**
-   * Routing/preparation failed: close the run, tell the chat briefly, let ownership retry later –
-   * no model or account to run on ('unavailable') and limits are no stall of the task. A task's
-   * outage gets one quiet "Paused: … – continues by itself" line per outage instead of a failed
-   * bubble on every retry (T06); B-080 wave 3: so does a chat turn's outage the platform re-delivers by itself (the line
-   * on its first attempt there, by the agent); a setup error or any other failure keeps its bubble.
-   * The subconscious's trace was shown to nobody: it waits for the next turn on the thread.
+   * Routing/preparation failed: close the run, let ownership know – no model or account to run on ('unavailable') and
+   * limits are no stall of the task. Einfach-Runde 2 point 3 (owner 30.11.2026: it never really aborts): such an account
+   * outage is no failure – the run is cut ('interrupted'), nothing goes to the chat, and its wake goes back
+   * (TurnOutcome.wait, dispatch-runs.ts) to run the moment an account can (agents/dispatch-gate.ts). A setup error or any
+   * other failure keeps its bubble. The subconscious's trace was shown to nobody: it waits for the next turn on the thread.
    */
   private failBeforeEngine(services: RuntimeServices, plan: TurnPlan, request: TurnRequest, error: WorkforceErrorData): TurnOutcome {
     const message = error.message;
     if (plan.trace) services.subconscious.putBack?.(plan.agent.id, plan.thread, plan.trace);
-    services.runs.finish(request.runId, { status: 'failed', endedAt: services.clock.now(), error: message });
+    const wait = waitAfter(services, plan, error);
+    const paused = wait !== undefined && accountOutage(error);
+    services.runs.finish(request.runId, { status: paused ? 'interrupted' : 'failed', endedAt: services.clock.now(), error: message });
     let messageId: string | undefined;
-    // B-044: no model or account for a chat turn – delivered again once one becomes usable (redelivery.ts); B-080 wave 3: its attempt number there.
-    const retry = !plan.task && plan.conversationId ? noteChatOutage(services, { agentId: plan.agent.id, conversationId: plan.conversationId, runId: request.runId, cursor: plan.memberCursor, error, toolCalls: 0 }) : 0;
-    const outage = isOutage(errorOutcome(error)) && (Boolean(plan.task) || retry > 0);
     const member = plan.conversationId !== undefined && isMember(services, plan.conversationId, plan.agent.id);
-    if (outage && plan.task) outageLine(services, plan.task, message, request.runId); // meta.fromRun
-    else if (outage) { if (retry === 1 && member) pausedLine(services, plan.conversationId!, message, { runId: request.runId, authorId: plan.agent.id }); } // B-080 wave 3: once per outage
-    else if (plan.conversationId && member) {
+    if (!paused && plan.conversationId && member) {
       messageId = services.chats.postAgentMessage(plan.conversationId, plan.agent.id, request.runId, { body: '', state: 'failed', meta: { error: message } }).id;
     }
     if (plan.task) {
-      try { services.ownership.afterTurn({ agentId: plan.agent.id, taskId: plan.task.id, runId: request.runId, progressed: false, outcome: errorOutcome(error), note: message, ...(error.retryAfterMs ? { retryAfterMs: error.retryAfterMs } : {}) }); } catch (failure) { // B-059 C6: when the route can run again
+      try { services.ownership.afterTurn({ agentId: plan.agent.id, taskId: plan.task.id, runId: request.runId, progressed: false, outcome: errorOutcome(error), note: message }); } catch (failure) {
         services.log.warn('ownership.afterTurn failed', { taskId: plan.task.id, error: String(failure) });
       }
     }
     splitTurnFailed(services, plan, request.runId, error); // B-057: a split's run that never reached its engine
-    return { runId: request.runId, status: 'failed', messageId, error: message };
+    return { runId: request.runId, status: paused ? 'interrupted' : 'failed', messageId, error: message, ...(wait ? { wait } : {}) };
   }
 }

@@ -1,12 +1,12 @@
 // Profile bubble (bottom of the rail) and its menu: name/company, the companies on this PC (B-072, desktop window only:
 // one picked opens its window and this one goes to the tray, its agents keep working) and Settings. B-078: a "+" beside
-// the company name opens the add menu in the same place – New company / Connect with an ID (Eine-ID 22.11.2026: no role
-// to pick, the ID typed decides) – each starts a new company whose first run opens that way (companies.open start). 16.11.2026: the "+" also
-// imports an export as a new company (settings/CompaniesGroup.tsx), and two companies of the same name show their
-// folder ("first", "company-2") under the name. 21.11.2026 (owner): under each company a small line names the person's
+// the company name opens the add menu in the same place – New company / Connect to an existing company (identity-sync P5:
+// the first run's "Enter a code" – a Company ID, or a My ID; no role to pick, the code decides) – each starts a new
+// company whose first run opens that way (companies.open start). 16.11.2026: the "+" also
+// imports an export as a new company (settings/CompaniesGroup.tsx), and two companies of the same name get a local menu ordinal. 21.11.2026 (owner): under each company a small line names the person's
 // role there – "CEO" in their own, how the firm names them in another ("Designer · Kim"). In the phone layout, where
 // the rail with its quota badges is hidden, the menu shows the same badges (QuotaRail). B-084 (decision 7): inside the
-// Android app (once its port is here) the menu is the phone sheet – the photo, the name and one status line
+// Android app or the native iPhone app (02.12.2026; once its port is here) the menu is the phone sheet – the photo, the name and one status line
 // "<company> · 2 of 3 PCs online" (only words: every online PC is linked, there is no picker), the companies this phone is paired with (their pictures, the
 // current one ticked; a pick lets the app switch), "Add a company" (the app's scanner screens) and Settings. "Forget
 // this phone" lives in Settings › Devices now. 20.11.2026 (owner: "ein Drei-Punkte-Menü ... neben der Firma ... dass man da
@@ -17,10 +17,9 @@
 // Owns: the bubble and menu. Never: edits the profile itself (the AI or Settings does), opens or switches a company
 // itself (main does, through companies.open; on the phone the app, pwa/phone-companies.ts).
 
-import { useEffect, useRef, useState } from 'preact/hooks';
-import { signal } from '@preact/signals';
+import { useRef, useState } from 'preact/hooks';
 import type { CompanyEntry, CompanyStart } from '../../shared/model/companies.ts';
-import { companyLabel, roleLine } from '../../shared/model/companies.ts';
+import { companyDetail, companyMenuName } from '../../shared/model/companies.ts';
 import { HumanAvatar, IconButton, Menu, paletteIndex } from '../lib/ui.tsx';
 import type { MenuItem, MenuSection } from '../lib/ui.tsx';
 import { avatarInitials } from '../../shared/text/avatar-looks.ts';
@@ -33,8 +32,9 @@ import { toastError } from '../lib/toasts.ts';
 import { openFeedback } from '../feedback/popover-state.ts';
 import { DeleteDialog, exportCompany, importCompany, leaveCompany } from '../settings/CompaniesGroup.tsx';
 import { companyLine, companyMenu } from '../settings/company-actions.ts';
+import { companyList } from '../settings/settings-lists.ts';
 import type { CompanyAction } from '../settings/company-actions.ts';
-import { isAndroidApp } from '../pwa/native.ts';
+import { inNativeApp } from '../pwa/native.ts';
 import { addCompany, phoneCompanies, phoneStatus, statusLine, switchCompany } from '../pwa/phone-companies.ts';
 import type { PhoneCompany } from '../pwa/phone-companies.ts';
 import { QuotaRail } from './QuotaRail.tsx';
@@ -46,13 +46,9 @@ const ITEMS: MenuItem[] = [
   { label: 'Settings', hint: comboLabel('mod+,'), onSelect: () => go.settings() },
 ];
 
-/** The companies on this PC, kept between openings: the menu opens at its full height, nothing grows under the pointer. */
-const companies = signal<CompanyEntry[]>([]);
-
-function loadCompanies(): void {
-  if (platform !== 'desktop') return; // a phone or browser belongs to the company it is paired with
-  rpc.call('companies.list', { facts: true }).then((result) => { companies.value = result.companies; }, () => { /* the last list stays */ });
-}
+/** The companies on this PC (Settings' list too, settings-lists.ts), kept between openings: the menu opens at its full height. */
+const companies = companyList.items;
+const loadCompanies = companyList.reload;
 
 function openCompany(params: { id: string | null } | { create: true; start: CompanyStart }): void {
   rpc.call('companies.open', params).catch((error: unknown) => toastError(error, 'Could not open the company'));
@@ -61,25 +57,21 @@ function openCompany(params: { id: string | null } | { create: true; start: Comp
 /** The company menu's "+" (B-078): each one starts a new company folder; its first run opens that way (`--start=`). */
 const ADD_ITEMS: MenuItem[] = [
   { label: 'New company', description: 'Your own, with its own first run', onSelect: () => openCompany({ create: true, start: 'new' }) },
-  { label: 'Connect with an ID', description: 'A company’s ID joins it, your own ID adds this PC as yours', onSelect: () => openCompany({ create: true, start: 'join' }) },
+  { label: 'Connect to an existing company', description: 'Enter a code – its Company ID, or your My ID', onSelect: () => openCompany({ create: true, start: 'join' }) },
   { label: 'Import a company', description: 'An export from Autark, as a new company here', onSelect: () => { void importCompany(); } }, // 16.11.2026
 ];
 
-/** The small line under a company: the person's role there ("CEO", "Designer · Kim"), and its folder where another shares its name. */
-const describe = (company: CompanyEntry, shared: boolean): string => [roleLine(company), shared ? company.folder : ''].filter(Boolean).join(' · ');
-
-/** The companies (the current one ticked; one whose name another shares names its folder too), each with its ⋯; none where there is no list (a test profile, the PWA). */
+/** The companies (the current one ticked; shared names get an ordinal – companyDetail), each with its ⋯; none where there is no list (a test profile, the PWA). */
 function companySections(list: CompanyEntry[], more: (company: CompanyEntry) => void): MenuSection[] {
   if (!list.length) return [];
-  const shared = (label: string) => list.filter((other) => other.label === label).length > 1;
   return [{ items: list.map((company) => {
-    const line = describe(company, shared(company.label));
+    const line = companyDetail(company, list);
     return {
-      label: company.label,
+      label: companyMenuName(company.label, company.folder),
       ...(line ? { description: line } : {}),
       checked: company.current,
       onSelect: () => { if (!company.current) openCompany({ id: company.id }); },
-      more: { label: `More for ${company.label}`, onSelect: () => more(company) },
+      more: { label: `More for ${companyMenuName(company.label, company.folder)}`, onSelect: () => more(company) },
     };
   }) }];
 }
@@ -99,7 +91,7 @@ function CompanyPic(props: { company: PhoneCompany }) {
   const { avatar, id, name } = props.company;
   return (
     <span class="avatar company-pic" data-color={paletteIndex(id)} aria-hidden="true">
-      {avatar ? <img src={avatar} alt="" /> : <span>{avatarInitials(name)}</span>}
+      {avatar ? <img src={avatar} alt="" /> : <span>{avatarInitials(companyMenuName(name))}</span>}
     </span>
   );
 }
@@ -109,7 +101,8 @@ const ADD_COMPANY: MenuItem = { label: 'Add a company', icon: 'plus', descriptio
 /** The phone sheet's sections: the paired companies with "Add a company" under them, then Settings. */
 function phoneSections(list: PhoneCompany[]): MenuSection[] {
   const rows: MenuItem[] = list.map((company) => ({
-    label: company.name,
+    label: companyMenuName(company.name),
+    description: list.filter((other) => companyMenuName(other.name) === companyMenuName(company.name)).length > 1 ? `${list.filter((other) => companyMenuName(other.name) === companyMenuName(company.name)).findIndex((other) => other.id === company.id) + 1}` : undefined,
     lead: <CompanyPic company={company} />,
     checked: company.current,
     onSelect: () => { if (!company.current) switchCompany(company.id); },
@@ -126,22 +119,25 @@ export function ProfileButton(props: { size?: number; placement?: 'right-end' | 
   const profile = settings.value?.profile;
   const name = profile?.name || 'Profile';
   const canAdd = companies.value.length > 0;
-  const phone = isAndroidApp(); // the page is the app's own (owner 27.11.2026): it always has the companies
+  const phone = inNativeApp(); // the page is the app's own (owner 27.11.2026; Android or the native iPhone app): it always has the companies
   const current = phoneCompanies.value.find((company) => company.current);
-  useEffect(loadCompanies, []);
+  // 03.12.2026: the head names the company as the list does (this one's entry – "Unnamed company" while it has no name), not the raw saved text
+  const desktopCompany = companies.value.find((company) => company.current);
+  const headCompany = desktopCompany ? companyMenuName(desktopCompany.label, desktopCompany.folder) : companyMenuName(profile?.company);
+  companyList.use(platform === 'desktop'); // a phone or browser belongs to the company it is paired with
   const head = phone ? (
     <div class="profile-head-row phone-head">
       <HumanAvatar size={40} />
       <div class="profile-head-text">
         <span class="profile-name">{name}</span>
-        <span class="profile-status">{statusLine(current?.name ?? companyLabel(profile, null), phoneStatus.value)}</span>
+        <span class="profile-status">{statusLine(companyMenuName(current?.name ?? profile?.company), phoneStatus.value)}</span>
       </div>
     </div>
   ) : (
     <div class="profile-head-row">
       <button type="button" class="profile-head" onClick={() => { setOpen(false); go.settings(); }}>
         <span class="profile-name">{name}</span>
-        {profile?.company && <span class="profile-company">{profile.company}</span>}
+        {headCompany && <span class="profile-company">{headCompany}</span>}
       </button>
       {canAdd && <IconButton icon="plus" label="Add a company" class="profile-add" onClick={() => { setOpen(false); setAdding(true); }} />}
     </div>
@@ -167,8 +163,8 @@ export function ProfileButton(props: { size?: number; placement?: 'right-end' | 
         }
         sections={phone ? phoneSections(phoneCompanies.value) : [...companySections(companies.value, setActing), { items: ITEMS }]}
       />
-      <Menu anchor={ref.current} open={!!acting} onClose={() => setActing(null)} placement={props.placement ?? 'right-end'} width={256} class="profile-menu" label={acting?.label}
-        header={acting && <div class="company-head"><span class="profile-name">{acting.label}</span><span class="profile-company">{companyLine(acting)}</span></div>}
+      <Menu anchor={ref.current} open={!!acting} onClose={() => setActing(null)} placement={props.placement ?? 'right-end'} width={256} class="profile-menu" label={acting ? companyMenuName(acting.label, acting.folder) : undefined}
+        header={acting && <div class="company-head"><span class="profile-name">{companyMenuName(acting.label, acting.folder)}</span><span class="profile-company">{companyLine(acting, false)}</span></div>}
         sections={acting ? [{ items: companyMenu(acting, { only: companies.value.length < 2, canExport: !!bridge?.files.pickFolder }).map((row) => ({ ...row, onSelect: () => companyAction(acting, row.action, setDeleting) })) }] : []} />
       <DeleteDialog entry={deleting} onClose={() => setDeleting(null)} onDone={() => { setDeleting(null); loadCompanies(); }} />
       <Menu anchor={ref.current} open={adding} onClose={() => setAdding(false)} placement={props.placement ?? 'right-end'} width={280} class="profile-menu" label="Add a company" sections={[{ items: ADD_ITEMS }]} />

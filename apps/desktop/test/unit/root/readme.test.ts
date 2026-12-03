@@ -33,7 +33,7 @@ test('the root map names every entry, the app-managed ones, the workspace and ho
   assert.match(text, /\| settings\.json \| Every setting of the app with its current value: .*Above each key a comment line names what it does, the allowed values and the default\. settings\.schema\.json beside it/);
   assert.match(text, /null or a missing key means the default\)\. An invalid value keeps its last good value.*Skill: app-settings\./);
   assert.match(text, /\| theme\.css \| The app's look/);
-  assert.ok(text.includes('standard-agent.md and standard-manager.md (the standard SYSTEM.md a new agent starts from') && text.includes('the comment at its end is the team') && !text.includes('cannot be replaced'), 'every shipped prompt can be replaced, the standards included');
+  assert.ok(text.includes('standard-agent.md and standard-manager.md (the standard SYSTEM.md a new agent starts from') && text.includes('no part of the file: the prompt reads it from the shipped standard') && !text.includes('comment at its end') && !text.includes('cannot be replaced'), 'every shipped prompt can be replaced, the standards included');
   assert.match(text, /runtime\.json \(port and owner token of the running app\)/);
   assert.match(text, /boot\.json .*run-state\.json, next-due\.json and launcher\.json/);
   for (const name of ['git-no-hooks/', 'window-state.json', 'before-restore-<time>/', 'restore-result.json', 'keyring-name']) assert.ok(text.includes(name), name);
@@ -102,7 +102,7 @@ test('system.root: <data>, its map (written when missing) and the settings file 
   const maps = new RootMaps({ paths: { data: temp.dir, workspace: path.join(temp.dir, 'workspace') }, bus: recordingBus().bus, log, agents: () => [], personName: () => '' });
   const services = { paths: { data: temp.dir, workspace: path.join(temp.dir, 'workspace') }, rootMaps: maps, settings: { notice: () => 'In settings.json the voice section was not used.' } };
   const handler = createHandlerTable().get('system.root')!;
-  assert.deepEqual(handler.scope, { capability: 'manage', secure: true }); // 16.11.2026: the owner and the phone's pane
+  assert.deepEqual(handler.rule, { secure: true }); // 16.11.2026: the owner and the phone's pane, over a secure transport
   const readme = path.join(temp.dir, 'README.md');
   rmSync(readme, { force: true });
   const result = await handler.handler(undefined as never, { scope: { kind: 'owner' }, services, extras: {}, topics: new Set(), signal: new AbortController().signal } as never);

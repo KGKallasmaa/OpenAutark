@@ -16,7 +16,7 @@ import type { Agent } from '../../../src/shared/model/org.ts';
 import type { SystemInfo } from '../../../src/shared/model/system.ts';
 import { rpc, RpcError } from '../../../src/ui/lib/rpc.ts';
 import { session } from '../../../src/ui/lib/session.ts';
-import { agents, systemInfo } from '../../../src/ui/lib/store.ts';
+import { allAgents, systemInfo } from '../../../src/ui/lib/store.ts';
 import { toasts } from '../../../src/ui/lib/toasts.ts';
 import { tabsOf } from '../../../src/ui/workspace/pages.ts';
 import { NO_PATH_READ, openPathLink, pathIn, pathRenderer, pathTokenizer, plainInControl } from '../../../src/ui/workspace/path-links.ts';
@@ -59,7 +59,7 @@ test('the renderers: a path link or code span is a chip – data-path, the path 
   assert.equal(md('See `C:\\Users\\ann\\Workforce\\` now'),
     '<p>See <a data-path="C:\\Users\\ann\\Workforce\\" title="C:\\Users\\ann\\Workforce\\" data-folder=""><span data-dir="">C:\\Users\\ann\\</span>Workforce<span data-dir="">\\</span></a> now</p>\n',
     'a folder: its icon, its name without the closing separator');
-  assert.equal(md('[site](https://x.example/a) and [day](#/day)'), '<p><a href="https://x.example/a">site</a> and <a href="#/day">day</a></p>\n');
+  assert.equal(md('[site](https://x.example/a) and [tasks](#/tasks)'), '<p><a href="https://x.example/a">site</a> and <a href="#/tasks">tasks</a></p>\n');
   assert.equal(md('`/rpc` and `npm test` and `C:/x/*.md`'), '<p><code>/rpc</code> and <code>npm test</code> and <code>C:/x/*.md</code></p>\n');
   assert.equal(md('[rel](notes/a.md)'), '<p><a href="notes/a.md">rel</a></p>\n', 'a relative target keeps the default (the sanitizer drops its href)');
   assert.equal(marked.parseInline('`/srv/a/b.txt`') as string, '<a data-path="/srv/a/b.txt" title="/srv/a/b.txt"><span data-dir="">/srv/a/</span>b.txt</a>', 'inline strings too');
@@ -119,10 +119,10 @@ const lastTab = () => tabsOf('global').at(-1);
 test('openPathLink: home PC first, then this PC; folder, media or file tab in the global pane; not found anywhere: the home PC\'s tab', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] }); // toasts expire by timer
   const real = rpc.call;
-  t.after(() => { (rpc as unknown as { call: unknown }).call = real; session.value = null; agents.value = []; systemInfo.value = null; });
+  t.after(() => { (rpc as unknown as { call: unknown }).call = real; session.value = null; allAgents.value = []; systemInfo.value = null; });
   session.value = { kind: 'owner', capabilities: [], secure: true, allowedMethods: [] };
   systemInfo.value = { deviceId: 'dev_here' } as SystemInfo;
-  agents.value = [
+  allAgents.value = [
     { id: 'ag_far', name: 'Far', deviceId: 'dev_note' } as Agent,
     { id: 'ag_here', name: 'Here' } as Agent,
     { id: 'ag_same', name: 'Same', deviceId: 'dev_here' } as Agent,
@@ -164,10 +164,10 @@ test('openPathLink: home PC first, then this PC; folder, media or file tab in th
 test('openPathLink: an offline or unlinked home PC is one toast, no tab; without files.readPath nothing is asked', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const real = rpc.call;
-  t.after(() => { (rpc as unknown as { call: unknown }).call = real; session.value = null; agents.value = []; systemInfo.value = null; toasts.value = []; });
+  t.after(() => { (rpc as unknown as { call: unknown }).call = real; session.value = null; allAgents.value = []; systemInfo.value = null; toasts.value = []; });
   session.value = { kind: 'owner', capabilities: [], secure: true, allowedMethods: [] };
   systemInfo.value = { deviceId: 'dev_here' } as SystemInfo;
-  agents.value = [{ id: 'ag_far', name: 'Far', deviceId: 'dev_note' } as Agent];
+  allAgents.value = [{ id: 'ag_far', name: 'Far', deviceId: 'dev_note' } as Agent];
   toasts.value = [];
 
   const before = tabsOf('global').length;

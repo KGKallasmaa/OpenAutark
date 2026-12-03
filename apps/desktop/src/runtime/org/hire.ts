@@ -5,9 +5,10 @@
 // instructions come from the template only). Placed in the template's area (areaKind/forKind in
 // org/spaces.ts), a same-kind manager's first.
 // Every new agent starts from the standard SYSTEM.md of its kind (org/standard.ts: resources/prompts/standard-manager.md
-// for a hire from a leading template – manager, head –, else standard-agent.md, or the person's own version in <data>/prompts) – "# How I work", then
+// for a hire from a leading template – manager, head –, else standard-agent.md, or the person's own version in <data>/prompts):
 // "## My role" with the template's or creator's text right below its lines, then "## What I have here" – and makes it its
-// own in its first turn (the standard's role part says so; skill system-prompt). The creator's instructions are the new
+// own in its first turn (the standard's role part says so; skill system-prompt). The standard's "# How I work" is not
+// copied: the prompt reads it from the shipped standard (context/prompt-stable.ts). The creator's instructions are the new
 // agent's "who you are"; for a template hire by an agent they stand below the template's body (withTemplateBody). A text that begins with "## My role" is the whole own part; one that begins with "# How I work" is
 // a whole SYSTEM.md. A hire without a name gets a free human first name (org/first-names.ts); a taken name gets a number;
 // the template's role stays its role. How far the team goes on this PC is no line of SYSTEM.md: the security mode stands
@@ -27,7 +28,8 @@ import { freeFirstName } from './first-names.ts';
 import { areaKind } from './spaces.ts';
 import { HAVE_HEADING, hasHavePart, isRoleHeading, ownHowIWork, WORK_HEADING } from './system-parts.ts';
 import { cleanMode, cleanName, cleanSkills, cleanText } from './validate.ts';
-import { LEAD_TEMPLATES, standardKind, type StandardKind } from './standard.ts';
+import { kindOf } from '../../shared/model/agent-kind.ts';
+import { withoutOldStandard, type StandardKind } from './standard.ts';
 
 export type CreateInput = Parameters<OrgService['create']>[0];
 
@@ -43,6 +45,8 @@ export interface HireFacts {
   /** The active space of an area kind (created on demand), near the manager's space. */
   spaceForKind(kind: Space['kind'], near?: string): Space | undefined;
   now(): number;
+  /** identity-sync P4: the new agent's id (runtime/numbers syncedId – this device's next stamp); absent: an old-shape id. */
+  newId?(): string;
   /** The standard SYSTEM.md of `kind` rendered for the new agent (`values`: its role); absent or '' = none. */
   systemMd?(values: Readonly<Record<string, string>>, kind: StandardKind): string | undefined;
 }
@@ -67,16 +71,17 @@ export function splitAtHave(text: string): { head: string; tail: string } {
 const firstLine = (text: string): string => text.trim().split('\n', 1)[0]?.trim() ?? '';
 
 /**
- * The new agent's SYSTEM.md: `body` right under the template's role line, the template's "What I have here" below it
- * (unless `body` has its own). A body that begins with "## My role" replaces the template's role heading and line; one
- * that begins with "# How I work" is taken whole. When both would not fit, the body alone.
+ * The new agent's SYSTEM.md: `body` right under the standard's role line, the standard's "What I have here" below it
+ * (unless `body` has its own). The standard's "# How I work" is left out (the prompt reads it from the shipped
+ * standard). A body that begins with "## My role" replaces the standard's role heading and line; one that begins with
+ * "# How I work" is taken whole. When both would not fit, the body alone.
  */
 export function withSystemMd(body: string, template: string | undefined): string {
   const standard = template?.trim();
   const own = body.trim();
   if (!standard || firstLine(own) === WORK_HEADING) return body;
   const { head, tail } = splitAtHave(standard);
-  const above = isRoleHeading(firstLine(own)) ? ownHowIWork(head).how : head; // an own role part keeps the standard's "# How I work"
+  const above = isRoleHeading(firstLine(own)) ? '' : ownHowIWork(head).rest;
   const text = [above, own, own && hasHavePart(own) ? '' : tail].filter(Boolean).join('\n\n');
   return text.length <= MAX_INSTRUCTIONS ? text : body;
 }
@@ -95,8 +100,8 @@ export function withTemplateBody(own: string, base: string | undefined): string 
   return [head, body, tail].filter(Boolean).join('\n\n');
 }
 
-/** The agent `input` hires, validated; throws a user-safe WorkforceError. */
-export function hiredAgent(input: CreateInput, org: HireFacts): Agent {
+/** The agent `input` hires and its first SYSTEM.md (`instructions`), validated; throws a user-safe WorkforceError. */
+export function hiredAgent(input: CreateInput, org: HireFacts): { agent: Agent; instructions: string } {
   const template = input.template ? org.template(input.template) : undefined;
   if (input.template && !template) throw new WorkforceError('not_found', 'This agent template does not exist.', { details: { template: input.template } });
   org.checkRoom();
@@ -110,7 +115,7 @@ export function hiredAgent(input: CreateInput, org: HireFacts): Agent {
   const given: Pick<CreateInput, 'role' | 'instructions' | 'mode'> = toHuman && !human ? {} : input;
 
   const now = org.now();
-  const id = newId('ag', now);
+  const id = org.newId?.() ?? newId('ag', now);
   // B-047 (D9): no name given – a free human first name (the template's role stays the role); all taken – the old "Writer 2".
   let name = cleanName(input.name ?? freeFirstName(id, (candidate) => org.nameTaken(candidate)) ?? template?.name ?? 'Agent');
   if (org.nameTaken(name)) name = org.uniqueName(name);
@@ -128,7 +133,6 @@ export function hiredAgent(input: CreateInput, org: HireFacts): Agent {
     avatar: defaultAvatar(id, name),
     spaceId: input.spaceId,
     managerId,
-    instructions: '',
     mode: cleanMode(given.mode ?? template?.mode ?? 'general'),
     skills: template ? cleanSkills(template.skills) : [],
     modelPolicy: {},
@@ -138,12 +142,12 @@ export function hiredAgent(input: CreateInput, org: HireFacts): Agent {
     createdAt: now,
     updatedAt: now,
   };
-  agent.instructions = withSystemMd(body, org.systemMd?.({ role }, standardKind(template !== undefined && LEAD_TEMPLATES.has(template.key))));
+  const instructions = withoutOldStandard(withSystemMd(body, org.systemMd?.({ role }, kindOf(agent, []))));
   // After validation (no space left behind by a refused hire): the area, a same-kind manager's first.
   const area = areaKind(template);
   if (!agent.spaceId && area) agent.spaceId = org.spaceForKind(area, boss?.spaceId)?.id;
   if (!agent.spaceId) delete agent.spaceId;
   if (!agent.managerId) delete agent.managerId;
   if (!agent.template) delete agent.template;
-  return agent;
+  return { agent, instructions };
 }

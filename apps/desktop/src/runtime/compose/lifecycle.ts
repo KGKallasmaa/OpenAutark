@@ -14,7 +14,6 @@ import { applyPendingRestore, restorePending } from '../portability/restore.ts';
 import type { Network } from './network.ts';
 import { stopCalls } from '../calls/wiring.ts';
 import { stopCalendar } from './calendar.ts';
-import { stopChatMirror } from './chat-files.ts';
 import type { Core } from './services.ts';
 
 /**
@@ -50,7 +49,7 @@ export interface StopStep {
 }
 
 /**
- * Stop order: the restart pause, the dispatcher (no new turns), the subconscious's calls in flight, then realtime calls and My day, sign-ins, timers,
+ * Stop order: the restart pause, the dispatcher (no new turns), the subconscious's calls in flight, then realtime calls and the calendar, sign-ins, timers,
  * watchers and bridges, the client-facing servers with the device connections (meeting server, LAN
  * answers) before the peer listener, the mesh, engines and child processes, the file owners of the data
  * folder before its watcher, and the database last.
@@ -62,7 +61,7 @@ export function stopSteps(core: Core, network: Network): StopStep[] {
     { name: 'dispatcher', run: () => core.dispatcher.stop() },
     { name: 'subconscious', run: () => settleSubconscious(s) }, // v1 14.11.2026: its routing calls end before the engines stop
     { name: 'calls', run: () => stopCalls(s) }, // realtime sessions close
-    { name: 'my day', run: () => stopCalendar(s) }, // B-041: morning timer, keep-awake hold and calendar sync stop before the engines
+    { name: 'calendar', run: () => stopCalendar(s) }, // B-041: the keep-awake hold and calendar sync stop before the engines
     { name: 'account monitor', run: () => core.accountMonitor.stop() },
     { name: 'sign-ins', run: () => s.accounts.dispose?.() },
     { name: 'apps', run: () => s.apps?.stop() }, // connector sign-ins and the connectors watcher end, connections and servers close
@@ -81,7 +80,7 @@ export function stopSteps(core: Core, network: Network): StopStep[] {
     { name: 'processes', run: () => core.supervisor.killAll() },
     { name: 'data lifecycle', run: () => s.dataLifecycle?.stop() }, // no retention pass after this
     { name: 'data folder maps', run: () => s.rootMaps?.stop() }, // B-044: README.md / agents/README.md follow the team no longer
-    { name: 'chat mirror', run: () => stopChatMirror(s) }, // B-050 K8: pending chat folder writes finish; the backfill resumes at the next start
+    { name: 'system status', run: () => s.status?.stop() }, // Einfach-Runde 29.11.2026: STATUS.md follows the bus no longer
     { name: 'memory', run: () => core.knowledge?.stopMemory?.() }, // <data>/memory leaves the data folder watcher
     { name: 'vectors', run: () => s.vectors?.stop?.() }, // no more background embedding; the local model's worker ends
     { name: 'secret files', run: () => s.secretFiles?.stop() }, // B-044: <data>/secrets leaves the data folder watcher

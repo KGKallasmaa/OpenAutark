@@ -1,7 +1,6 @@
 // F13 review (16.11.2026): what stays the owner's own beside a second CEO – his default 1:1 with a bridged contact in it,
 // the private start of a chat that later became a group, his membership of a company chat, the setup of his personal
-// agents (private space, reporting to him), the titles of his private chats with a member, people's own rooms, and
-// the HTTPS ceiling of the invite methods.
+// agents (private space, reporting to him), the titles of his private chats with a member, and people's own rooms.
 // Owns: these assertions only. Never: real engines, timers or network.
 
 import { test } from 'node:test';
@@ -99,18 +98,20 @@ test("a CEO keeps off the setup of the owner's personal agents and does not read
   for (const id of ['ag_manager', 'ag_secret']) {
     for (const patch of patches) await assert.rejects(ceo.call('agents.update', { id, patch }), /works for the owner personally/, `${id} ${Object.keys(patch)[0]}`);
   }
-  assert.equal(r.org.get('ag_manager')!.instructions, '# How I work\nag_manager agreements');
+  assert.equal(r.org.instructions('ag_manager'), '# How I work\nag_manager agreements');
   await ceo.call('agents.update', { id: 'ag_manager', patch: { role: 'Chief of staff' } }); // its name and role stay editable
   await ceo.call('agents.update', { id: 'ag_research', patch: { instructions: 'Research the market.' } });
-  assert.equal(r.org.get('ag_research')!.instructions, 'Research the market.');
+  assert.equal(r.org.instructions('ag_research'), 'Research the market.');
   // An agent she hired herself stays hers to set up, also at the top of the org.
   r.org.add(agent('ag_hire', 'Nova', { createdBy: anna.person.id }));
   await ceo.call('agents.update', { id: 'ag_hire', patch: { instructions: 'Write.' } });
-  const listed = new Map((await ceo.call<Agent[]>('agents.list')).map((entry) => [entry.id, entry.instructions]));
-  assert.equal(listed.get('ag_manager'), '');
-  assert.equal(listed.get('ag_secret'), '');
-  assert.equal(listed.get('ag_research'), 'Research the market.');
-  assert.equal((personView(r.services as RuntimeServices, scope, 'agent.upserted', r.org.get('ag_manager')) as Agent).instructions, '', 'events too');
+  const read = async (id: string) => (await ceo.call<{ text: string }>('agents.instructions', { id })).text;
+  assert.equal(await read('ag_manager'), '');
+  assert.equal(await read('ag_secret'), '');
+  assert.equal(await read('ag_research'), 'Research the market.');
+  assert.equal(await read('ag_hire'), 'Write.');
+  assert.ok((await ceo.call<Agent[]>('agents.list')).every((entry) => !('instructions' in entry)), 'no list carries a SYSTEM.md');
+  assert.ok(!('instructions' in (personView(r.services as RuntimeServices, scope, 'agent.upserted', r.org.get('ag_manager')) as Agent)), 'events neither');
 });
 
 test("people.chats for a CEO leaves out the owner's private chats with the member", async (t) => {
@@ -138,16 +139,4 @@ test("an agents' room a member joins later is people's own; a CEO writing in one
   await ceo.call('messages.send', { conversationId: agents.id, body: 'Hi team' });
   assert.equal(companyChat(r.db, agents.id), true);
   assert.ok(bodies(await ceo.call<Message[]>('messages.list', { conversationId: agents.id })).includes('agents early'));
-});
-
-test("a CEO's invite methods keep the owner's HTTPS ceiling", async (t) => {
-  const { r, scope, ceo } = await withCeo();
-  t.after(() => r.cleanup());
-  const lan = new TestClient(r.server, { ...scope, secure: false });
-  const cara = await lan.call<Person>('people.save', { name: 'Cara Diaz' });
-  await assert.rejects(lan.call('people.invite', { id: cara.id }), /HTTPS/);
-  await assert.rejects(lan.call('people.closeInvite', { id: cara.id }), /HTTPS/);
-  const allowed = (await lan.call<{ allowedMethods: string[] }>('session.info')).allowedMethods;
-  assert.ok(!allowed.includes('people.invite') && allowed.includes('agents.update') && allowed.includes('people.save'));
-  assert.match((await ceo.call<{ url: string }>('people.invite', { id: cara.id })).url, /#join=/);
 });

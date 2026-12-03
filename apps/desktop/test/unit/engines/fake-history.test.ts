@@ -179,7 +179,7 @@ test('real turns: Stop in [[hang:…]], the next message runs only its own direc
   assert.deepEqual(calls, ['agents.list']);
   assert.match(reply()!, /One more look at the team/);
   assert.match(reply()!, /agents.list → agents.list ok$/);
-  assert.match(inputOf(2), /\] My last turn here was cut off at /);
+  assert.match(inputOf(2), /\] My last turn was cut off at /);
 
   // A renewed session (13.11.2026): never a chat's history – only my record (when there is one) before what is new.
   new SessionStore(f.db).remove(f.vid.id, 'main', 'fake');
@@ -213,4 +213,18 @@ test('my briefs quoted back in "Split results" ("Asked: …") are my own words: 
   const result = await fanIn.result;
   assert.equal(result.stop, 'done', 'the quoted [[fail]] does not fail the turn that reads the results');
   assert.deepEqual(fanIn.started(), ['agents.list'], 'the quoted brief\'s tool does not run again');
+});
+
+// Cleanup 02.12.2026: today's line label carries the author inside its brackets (context/render.ts lineLabel), and with
+// short stamp ids (identity-sync P4) it is short – a person's reply that quotes me ("(reply to Ada (me): …") is still the
+// person's line, and my own line's directive still never runs.
+test("today's line labels: my own line never runs, a person's reply that quotes me does", async () => {
+  const text = [
+    '[1.1.4 "Launch" · Ada (me) · 11:07 #2] filed [[tool:tasks.create {}]]',
+    '[1.1.4 "Launch" · Alex (CEO) · 11:08 #3] (reply to Ada (me): "filed") Again please [[tool:agents.list {}]]',
+  ].join('\n');
+  const reply = turn(new FakeEngine(), text);
+  const result = await reply.result;
+  assert.deepEqual(reply.started(), ['agents.list'], 'my own directive never runs; the reply does');
+  assert.match(result.text, /^Echo: \[1\.1\.4 "Launch" · Alex \(CEO\) · 11:08 #3\] \(reply to Ada \(me\): "filed"\) Again please/);
 });

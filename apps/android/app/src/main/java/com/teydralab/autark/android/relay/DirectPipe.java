@@ -19,7 +19,7 @@ public final class DirectPipe implements Pipe, WebSocketClient.Listener {
     /** One try per address: the TCP connect and the upgrade answer each within this. */
     static final int CONNECT_MS = 1_500;
     private static final long WATCHDOG_MS = 65_000;
-    /** Addresses tried at once per PC (the PC lists at most 8). */
+    /** Addresses tried per PC (the PC lists at most 8). */
     static final int MAX_ADDRESSES = 8;
 
     private volatile WebSocketClient ws;
@@ -47,15 +47,28 @@ public final class DirectPipe implements Pipe, WebSocketClient.Listener {
         } catch (IllegalArgumentException error) { return null; }
     }
 
-    /** One opener per usable address, in the PC's order. */
-    static List<Route.Opener> openers(List<String> addresses) {
+    /**
+     * 29.11.2026: `url(address)` naming the PC meant (`?to=<fingerprint>`): on a PC with several companies the address
+     * may lead to another company's listener, which answers 421 before the upgrade (http/peer.ts misdirected) – that
+     * socket never opens, so Route.first takes the address of the right one instead of a handshake that is refused.
+     */
+    static String url(String address, String fingerprint) {
+        String url = url(address);
+        if (url == null || fingerprint == null || !fingerprint.matches("[0-9a-fA-F]{16,128}")) return url;
+        return url + "?to=" + fingerprint.toLowerCase(Locale.ROOT);
+    }
+
+    /** One opener per usable address, in the PC's order (`fingerprint`: the PC meant; null names none). */
+    static List<Route.Opener> openers(List<String> addresses, String fingerprint) {
         List<Route.Opener> out = new ArrayList<>();
         for (String address : addresses) {
-            String url = url(address);
-            if (url != null && out.size() < MAX_ADDRESSES) out.add(() -> open(url));
+            String url = url(address, fingerprint);
+            if (url != null && out.size() < MAX_ADDRESSES) out.add(Route.keyed(url, () -> open(url))); // Route tries the one that last carried a channel first
         }
         return out;
     }
+
+    static List<Route.Opener> openers(List<String> addresses) { return openers(addresses, null); }
 
     @Override public void listen(Pipe.Listener listener) { this.listener = listener; }
 

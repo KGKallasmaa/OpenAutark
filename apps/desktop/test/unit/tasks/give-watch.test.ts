@@ -8,11 +8,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { HUMAN_ID } from '../../../src/shared/ids.ts';
-import { PAUSED_REASON } from '../../../src/shared/model/tasks.ts';
+import { isRestartNote } from '../../../src/runtime/agents/restart-note.ts';
 import type { RuntimeServices } from '../../../src/runtime/contracts.ts';
 import type { ToolContext } from '../../../src/runtime/tools/types.ts';
 import { taskTools } from '../../../src/runtime/tools/builtin/tasks.ts';
-import { buildVolatile } from '../../../src/runtime/context/prompt-volatile.ts';
+import { threadOf } from '../../../src/runtime/tasks/thread.ts';
+import { volatileSections } from '../../../src/runtime/context/prompt-volatile.ts';
 import { agent, harness } from '../chat/harness.ts';
 
 const DAY = 24 * 3600_000;
@@ -57,7 +58,7 @@ test('tasks.add for a colleague: they hear it at once, it goes into the quest of
   assert.equal(wake?.reason, 'task');
   assert.match(wake?.note ?? '', /^Ida gave me "Login-Bug nachstellen"\./);
   assert.equal(h.tasks.get(mine.id)!.status, 'open', 'giving a to-do holds my own work back in nothing');
-  const live = buildVolatile(h.services as RuntimeServices, { agent: h.org.get('ag_ida')!, route: {} as never });
+  const live = volatileSections(h.services as RuntimeServices, { agent: h.org.get('ag_ida')!, route: {} as never }).map((section) => section.text).join('\n\n');
   assert.match(live, new RegExp(`## My quests\\n- Montagstest · ${mine.id} · Jonas 1 · no next note`));
 });
 
@@ -97,7 +98,7 @@ test('a wait on the person: their line in the task\'s chat wakes its owner with 
   assert.ok(h.wakesOf('ag_ida').some((row) => row.task_id === task.id), 'its owner is woken with the task');
   h.tasks.pause(task.id, HUMAN_ID);
   const paused = h.tasks.get(task.id)!;
-  assert.deepEqual([paused.status, paused.waitingOn?.why], ['waiting', PAUSED_REASON]);
+  assert.deepEqual([paused.status, paused.waitingOn?.on, paused.waitingOn?.who], ['waiting', 'paused', HUMAN_ID], 'a pause is a kind of wait (rebuild tasks P8)');
   h.tasks.update(task.id, { status: 'open' }, HUMAN_ID);
   assert.equal(h.tasks.get(task.id)!.status, 'open');
 });
@@ -132,7 +133,8 @@ test('"team" with the decision model: it sees who fits and who is free right now
   };
   const h = harness({ decisions: decisions as never });
   h.org.add(agent('ag_ida', 'Ida', { role: 'QA' }));
-  h.org.add(agent('ag_jonas', 'Jonas', { role: 'Dev', status: 'working' }));
+  h.org.add(agent('ag_jonas', 'Jonas', { role: 'Dev' }));
+  h.running.push({ agentId: 'ag_jonas', runId: 'run_jonas', note: 'working', startedAt: 0 }); // busy: a running run (the one working state)
   h.org.add(agent('ag_mara', 'Mara', { role: 'Dev' }));
   h.org.add(agent('ag_paul', 'Paul', { role: 'Dev', status: 'paused' }));
   const chat = h.chats.create({ agentIds: ['ag_ida'], createdBy: HUMAN_ID });
@@ -167,20 +169,22 @@ test('an archived owner with no successor: the person hears it once, however oft
   assert.deepEqual([after.status, after.waitingOn?.who], ['waiting', HUMAN_ID]);
 });
 
-test('a wait on a colleague ends with their line – in the task chat or in our 1:1', async () => {
+test('a wait on a colleague ends with their line – in the task\'s room or in our 1:1; in a group chat it is talk (rebuild tasks P2)', async () => {
   const h = setup();
-  const room = h.chats.create({ agentIds: ['ag_ida', 'ag_jonas'], createdBy: HUMAN_ID });
+  const group = h.chats.create({ agentIds: ['ag_ida', 'ag_jonas'], createdBy: HUMAN_ID });
   const direct = h.chats.create({ agentIds: ['ag_ida', 'ag_jonas'], createdBy: HUMAN_ID, settings: { direct: true } });
-  const here = h.tasks.create({ conversationId: room.id, title: 'Build prüfen', assigneeKind: 'agent', assigneeId: 'ag_ida', createdBy: HUMAN_ID });
+  const here = h.tasks.create({ conversationId: group.id, title: 'Build prüfen', assigneeKind: 'agent', assigneeId: 'ag_ida', createdBy: HUMAN_ID });
   h.tasks.update(here.id, { status: 'waiting', waitingOn: { on: 'who', who: 'ag_jonas', why: 'Build-Nummer' } }, 'ag_ida');
-  h.chats.send({ conversationId: room.id, body: 'Build 412.', authorId: 'ag_jonas', authorKind: 'agent' });
-  assert.equal(h.tasks.get(here.id)!.status, 'open', 'his line in the task chat');
+  h.chats.send({ conversationId: group.id, body: 'Build 412.', authorId: 'ag_jonas', authorKind: 'agent' });
+  assert.equal(h.tasks.get(here.id)!.status, 'waiting', 'his line in the group it came from is no line in the task');
+  threadOf(h.services as RuntimeServices, here.id, 'ag_jonas'); // he writes there: <chat to="<task id>">
+  h.chats.send({ conversationId: here.id, body: 'Build 412.', authorId: 'ag_jonas', authorKind: 'agent' });
+  assert.equal(h.tasks.get(here.id)!.status, 'open', 'his line in the task\'s room');
   const elsewhere = h.tasks.create({ conversationId: h.chat.id, title: 'Release-Datum', assigneeKind: 'agent', assigneeId: 'ag_ida', createdBy: HUMAN_ID });
   h.tasks.update(elsewhere.id, { status: 'waiting', waitingOn: { on: 'who', who: 'ag_jonas', why: 'Datum' } }, 'ag_ida');
   h.chats.send({ conversationId: direct.id, body: 'Freitag.', authorId: 'ag_jonas', authorKind: 'agent' });
   assert.equal(h.tasks.get(elsewhere.id)!.status, 'open', 'his line in our 1:1');
 });
-
 test('a piece end merged into a queued task wake keeps the piece rank (child wins)', () => {
   const h = setup();
   h.wakes.wake({ agentId: 'ag_ida', reason: 'task', coalesceKey: 'task:task_x', note: 'go on' });
@@ -192,7 +196,7 @@ test('the watcher rings the person once when a to-do\'s time comes; a time moved
   const h = setup();
   const watcher = h.ownership as unknown as { ring(): number };
   const todo = h.tasks.create({ title: 'Zahnarzt anrufen', assigneeKind: 'human', createdBy: 'ag_ida', at: h.clock.now() + 3600_000 });
-  assert.equal(watcher.ring(), 0, 'the first pass only marks where the rings start');
+  assert.equal(watcher.ring(), 0, 'its time is ahead');
   h.clock.advance(3600_000 + 1000);
   const before = h.notified.length;
   assert.equal(watcher.ring(), 1);
@@ -203,16 +207,24 @@ test('the watcher rings the person once when a to-do\'s time comes; a time moved
   assert.equal(watcher.ring(), 1, '"Later" rings at its new time');
 });
 
-test('the watcher: an outage gets one retry wake later, brought forward when an account comes back', () => {
+test('the watcher: an outage plans nothing – Einfach-Runde 2 point 3: the turn\'s own wake goes back (agents/dispatch-runs.ts)', () => {
   const h = setup();
   const task = h.tasks.create({ conversationId: h.chat.id, title: 'Export', assigneeKind: 'agent', assigneeId: 'ag_ida', createdBy: HUMAN_ID });
   h.db.run('DELETE FROM wakes');
   h.ownership.afterTurn({ agentId: 'ag_ida', taskId: task.id, runId: 'run_x', outcome: 'limit', progressed: false });
-  const wake = h.wakesOf('ag_ida').find((row) => row.task_id === task.id);
-  assert.ok(wake && Number(wake.due_at) > h.clock.now(), 'a retry later, not now');
-  assert.match(String(wake!.note), /did not run \(a usage limit\)/);
-  h.ownership.afterTurn({ agentId: 'ag_ida', taskId: task.id, runId: 'run_y', outcome: 'done', progressed: true });
-  assert.equal(h.wakesOf('ag_ida').filter((row) => row.task_id === task.id).length, 1, 'a finished turn plans nothing');
+  h.ownership.afterTurn({ agentId: 'ag_ida', taskId: task.id, runId: 'run_y', outcome: 'unavailable', progressed: false, note: 'The engine stopped responding.' });
+  assert.deepEqual(h.wakesOf('ag_ida').filter((row) => row.task_id === task.id), [], 'no second retry beside the one going back');
+  assert.equal(h.tasks.get(task.id)?.status, 'open', 'no stall, no pause');
+});
+
+test('the watcher: a cut-off turn goes on now with one restart line', () => {
+  const h = setup();
+  const task = h.tasks.create({ conversationId: h.chat.id, title: 'Export', assigneeKind: 'agent', assigneeId: 'ag_ida', createdBy: HUMAN_ID });
+  h.db.run('DELETE FROM wakes');
+  h.ownership.afterTurn({ agentId: 'ag_ida', taskId: task.id, runId: 'run_x', outcome: 'interrupted', progressed: false });
+  const cut = h.wakesOf('ag_ida').find((row) => row.task_id === task.id);
+  assert.equal(String(cut?.note), 'My last turn on "Export" was cut off (a restart or a stop). I check what it already did, then continue.');
+  assert.ok(isRestartNote(String(cut?.note)));
 });
 
 test('FIXREAL 6a: a quest I make for myself wakes me never; a to-do I give myself still gets its bare wake', async () => {

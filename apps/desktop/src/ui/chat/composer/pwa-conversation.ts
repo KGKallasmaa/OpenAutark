@@ -12,16 +12,16 @@
 // Owns: the page side (capture, speaking, wake lock, hide, the chat topics it holds). Never: audio processing beyond
 // the capture, API keys (the runtime transcribes), or messages the loop did not send.
 
-import { effect } from '@preact/signals';
 import { newId } from '../../../shared/ids.ts';
 import type { Topic } from '../../../shared/api/protocol.ts';
-import { VoiceSessions } from '../../../shared/voice/conversation.ts';
+import { CALL_LOST, VoiceSessions } from '../../../shared/voice/conversation.ts';
 import type { ConversationRpc, VoiceSessionEntry, VoiceSessionView } from '../../../shared/voice/conversation.ts';
 import { recordingProblem } from '../../lib/dictation.ts';
 import { platform } from '../../lib/platform.ts';
 import { hasNativePort } from '../../pwa/native-port.ts';
 import { rpc } from '../../lib/rpc.ts';
-import { activeConversationId, agentMap, settings } from '../../lib/store.ts';
+import { connectionFailure } from '../../lib/rpc-error.ts';
+import { agentMap, settings } from '../../lib/store.ts';
 import { TurnMeter } from '../call/turn-meter.ts';
 import { browserCapture, ConversationCapture } from './conversation-audio.ts';
 import type { CaptureDeps } from './conversation-audio.ts';
@@ -31,7 +31,10 @@ import type { Attachment } from '../../../shared/model/chat.ts';
 
 /** What the page conversation needs (browser defaults: createBrowserConversation). */
 export interface PageConversationDeps {
-  rpc: Pick<ConversationRpc, 'call' | 'on'>;
+  rpc: Pick<ConversationRpc, 'call' | 'on'> & {
+    /** Calls `listener` after every (re)connect to the PC. */
+    onOpen?(listener: () => void): () => void;
+  };
   /** Keeps the chat's topic subscribed until the release is called. */
   holdTopic(topic: Topic): () => void;
   capture: CaptureDeps;
@@ -93,6 +96,7 @@ export class PageConversation {
       nameOf: (agentId) => deps.nameOf?.(agentId),
       shown: (conversationId) => deps.shown?.(conversationId) ?? Promise.resolve([]),
     });
+    deps.rpc.onOpen?.(() => { void this.sessions.resync(); }); // a call the PC ended while the connection was away
   }
 
   get active(): boolean { return this.capture !== null || this.sessions.active; }
@@ -154,7 +158,9 @@ export class PageConversation {
   private published(mic: VoiceSessionView | null, error: string | undefined, chats: VoiceSessionEntry[]): void {
     if (mic) this.capture?.follow(mic);
     else if (!this.sessions.active) this.teardown();
-    this.deps.publish(mic, error, chats);
+    // A line that broke with the connection ends its call: the toast layer keeps quiet about the connection's own
+    // errors (rpc-error.ts), so the call says it in its own words.
+    this.deps.publish(mic, error !== undefined && connectionFailure(error) ? CALL_LOST : error, chats);
   }
 
   private keepAwake(capture: ConversationCapture): void {
@@ -177,23 +183,14 @@ export class PageConversation {
 
 // ------------------------------------------------------------------ browser defaults
 
-/**
- * Holds `chat:<id>` while talking. store-events keeps only the open chat's topic and drops this
- * one when the person opens another chat – it is taken back right after that change (a
- * microtask, after every effect of the navigation ran); on release it stays when that chat is open.
- */
+/** Holds `chat:<id>` while talking (rpc counts the holders: the chat list's hold and this one never drop each other). */
 export function holdChatTopic(topic: Topic): () => void {
   let held = true;
   rpc.subscribe([topic]);
-  const dispose = effect(() => {
-    void activeConversationId.value;
-    queueMicrotask(() => { if (held) rpc.subscribe([topic]); });
-  });
   return () => {
     if (!held) return;
     held = false;
-    dispose();
-    if (`chat:${activeConversationId.peek()}` !== topic) rpc.unsubscribe([topic]);
+    rpc.unsubscribe([topic]);
   };
 }
 
@@ -233,7 +230,7 @@ export function createBrowserConversation(publish: PageConversationDeps['publish
     speech: browserSpeech(),
     wakeLock: screenWakeLock,
     onHide: onPageHidden,
-    microphoneProblem: () => recordingProblem() ?? (typeof MediaRecorder === 'undefined' ? 'This browser cannot record audio.' : undefined),
+    microphoneProblem: () => recordingProblem(), // one recording path (lib/microphone.ts PCM), no MediaRecorder needed
     language: () => settings.value?.profile.language,
     nameOf: (agentId) => agentMap.peek().get(agentId)?.name,
     shown: shownWith,

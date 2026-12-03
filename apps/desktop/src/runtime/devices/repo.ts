@@ -3,10 +3,15 @@
 // the JSON column `allow` of migration 6 as {personId?, joinedAs?}: `personId` for a linked PC that joined
 // this one as an employee, `joinedAs` on the PC that joined the other one (devices/sync reads both; B-081: the UI too);
 // 19.11.2026 `away` – what a linked PC said with device.bye before it went (away.ts), until its link is back.
+// identity-sync P4 (30.11.2026): a row stored here without a number gets the next free one (runtime/numbers giveDevice) –
+// the one door every device comes in by (pairing, accepting a phone, a browser, the devices list, this device's own row); the
+// numbers themselves (n, user_n, added_by, added_at, comm_only) are written only by runtime/numbers. A new row's `user` is
+// whose the Accept said it is (remote/accept.ts) – the number goes to that user, not guessed from the row.
 // Never: crypto, networking, pairing decisions, or the key in what goes to clients.
 
 import { bool, int, json, toJson, type Db } from '../db/database.ts';
 import type { Device, DeviceCaps, DeviceKind, DeviceRole } from '../../shared/model/devices.ts';
+import { giveDevice } from '../numbers/index.ts';
 import { storedAway } from './away.ts';
 
 export interface DeviceRecord extends Device {
@@ -28,6 +33,9 @@ interface DeviceRow {
   last_seen_at: number | null;
   revoked_at: number | null;
   allow?: string; // migration 6: {personId?} of an employee's PC
+  n?: number | null; // migration 120: the device's number (runtime/numbers)
+  user_n?: number | null;
+  comm_only?: number;
 }
 
 function toRecord(row: DeviceRow): DeviceRecord {
@@ -42,13 +50,16 @@ function toRecord(row: DeviceRow): DeviceRecord {
     status: row.status as Device['status'],
     self: bool(row.self),
   };
+  if (row.n !== null && row.n !== undefined) record.n = Number(row.n);
+  if (row.user_n !== null && row.user_n !== undefined) record.user = Number(row.user_n);
+  if (Number(row.comm_only ?? 0) === 1) record.commOnly = true;
   if (row.public_key) record.publicKey = row.public_key;
   if (row.paired_at !== null) record.pairedAt = Number(row.paired_at);
   if (row.last_seen_at !== null) record.lastSeenAt = Number(row.last_seen_at);
   if (row.revoked_at !== null) record.revokedAt = Number(row.revoked_at);
   const extra = json<{ personId?: unknown; joinedAs?: unknown; away?: unknown }>(row.allow ?? '{}', {});
   if (record.kind === 'pc' && !record.self && typeof extra.personId === 'string' && extra.personId) record.personId = extra.personId;
-  if (record.kind === 'pc' && !record.self && (extra.joinedAs === 'ceo' || extra.joinedAs === 'employee')) record.joinedAs = extra.joinedAs;
+  if (record.kind === 'pc' && !record.self && (extra.joinedAs === 'ceo' || extra.joinedAs === 'employee' || extra.joinedAs === 'colleague')) record.joinedAs = extra.joinedAs;
   const away = record.kind === 'pc' && !record.self ? storedAway(extra.away) : undefined;
   if (away) record.away = away;
   return record;
@@ -102,7 +113,16 @@ export class DevicesRepo {
         toJson({ ...(record.personId ? { personId: record.personId } : {}), ...(record.joinedAs ? { joinedAs: record.joinedAs } : {}), ...(record.away ? { away: record.away } : {}) }),
       ],
     );
+    if (record.n === undefined && record.revokedAt === undefined) {
+      giveDevice(this.db, record.id, { user: record.user, personId: record.personId, colleague: record.joinedAs === 'colleague', at: record.pairedAt ?? record.lastSeenAt ?? Date.now() });
+    }
     return this.get(record.id)!;
+  }
+
+  /** identity-sync P8: a phone's link came or went – only its status and last-seen time change (its `allow` stays as stored). */
+  seen(id: string, status: 'online' | 'offline', at: number): DeviceRecord | undefined {
+    this.db.run(`UPDATE devices SET status = ?, last_seen_at = ? WHERE id = ? AND revoked_at IS NULL AND status != 'revoked'`, [status, at, id]);
+    return this.get(id);
   }
 
   patch(id: string, patch: Partial<Omit<DeviceRecord, 'id'>>): DeviceRecord | undefined {

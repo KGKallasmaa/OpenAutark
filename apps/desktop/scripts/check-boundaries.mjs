@@ -12,6 +12,9 @@
 // - bridges (src/runtime/bridge/*, one-time conversions of older data): each names the release it ships in
 //   ("bridge 0.3.16" in its leading comment) and is due two releases later – a warning names one that is due, counted
 //   from the newer of package.json's version and the newest bridge, and one that names no release.
+//   The update floor (Einfach-Runde 2, 30.11.2026): an install updates from 0.3.21 or newer; phones and linked devices
+//   older than that are not served by compat code. Code only an older version needs is deleted, not kept; a conversion
+//   that must stay lives here with its release (the release it first ships in), so this check says when it is due.
 // The checkers work on an in-memory tree { 'src/…' posix path → text } and are exported for
 // test/unit/scripts/check-boundaries.test.ts; run as a script it checks this package's src/.
 // Owns: these structure rules, ENTRIES and KNOWN_ORPHANS. Never: changes or deletes a file.
@@ -55,7 +58,11 @@ export const ENTRIES = [
 ];
 
 /** Modules nothing imports yet, on purpose, with the reason. Warned about, never silently ignored. */
-export const KNOWN_ORPHANS = {};
+export const KNOWN_ORPHANS = {
+  // Rebuild tasks P6 (30.11.2026): the chat's task card that showed them is a chip now; the task's own view (P5, TaskView.tsx) takes them.
+  'src/ui/tasks/ResultView.tsx': 'a task\'s result with its evidence – for the task view (rebuild tasks P5)',
+  'src/ui/tasks/StepList.tsx': 'a task\'s parts as a checklist – for the task view (rebuild tasks P5)',
+};
 
 const MODULE = /\.(?:ts|tsx|mjs|css)$/;
 // Statements only: an import or export at the start of a line, so import-like text in a string

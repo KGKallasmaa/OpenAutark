@@ -11,6 +11,9 @@ import { WorkforceError } from '../../../src/shared/errors.ts';
 import { encodeWav } from '../../../src/shared/voice/wav.ts';
 import { join, RATE, rumble, silence, speech, tap } from '../../helpers/voice-signals.ts';
 
+/** What an agent asks of hearFile: the plain text of a file. */
+const FILE = { purpose: 'file' as const };
+
 const FILE_ID = 'c'.repeat(64);
 
 function account(patch: Partial<Account> = {}): Account {
@@ -26,7 +29,7 @@ function sttModel(acc: Account, model: string): ModelInfo {
 function fakeServices(input: { acc?: Account; model: string; functions: Record<string, string>; voice: Record<string, unknown>; key?: string; files: unknown }): RuntimeServices {
   const { acc } = input;
   return {
-    settings: { get: () => ({ voice: input.voice, routing: { ...input.functions } }) },
+    settings: { get: () => ({ voice: input.voice, routing: { ...input.functions, allowPaidFallback: true /* fake paid transcription service */ } }) },
     catalog: { list: () => (acc ? [sttModel(acc, input.model)] : []) },
     accounts: { get: (id: string) => (acc && id === acc.id ? acc : undefined), candidates: () => (acc?.enabled ? [acc] : []), apiKey: async () => input.key ?? 'sk-test-key-123' },
     files: input.files,
@@ -87,7 +90,7 @@ test('the key never comes back in the text; errors are clear and user-safe', asy
   const code = async (options: Parameters<typeof setup>[0], input = { fileId: FILE_ID }) => {
     try { await setup(options).transcriber.transcribe(input); return 'ok'; } catch (error) { assert.ok(error instanceof WorkforceError, String(error)); return `${error.code}: ${error.message}`; }
   };
-  assert.match(await code({ account: undefined }), /^unavailable: Speech to text is not set up yet: this PC downloads its speech model/);
+  assert.match(await code({ account: undefined }), /^unavailable: Speech to text is not set up yet: nothing here can turn speech into text/);
   assert.match(await code({ functions: { stt: 'off' } }), /^unavailable: Speech to text is turned off/);
   assert.match(await code({ account: undefined, functions: { stt: 'openai:whisper-1' } }), /^unavailable: The chosen speech-to-text model is not available/);
   assert.match(await code({ account: account({ provider: 'anthropic', baseUrl: undefined }) }), /^bad_request: This account offers no transcription endpoint/);
@@ -156,12 +159,12 @@ test('SM9: a dictation without words is empty text, not a failure; agent hearing
     const invalid = (error: unknown) => error instanceof WorkforceError && error.code === 'unavailable' && /invalid answer/.test(error.message);
     for (let i = 0; i < 3; i++) await assert.rejects(bad.transcriber.transcribe({ fileId: FILE_ID }), invalid, `${JSON.stringify(broken)}: no dictation slot was left taken`);
     Object.assign(bad.services as unknown as Record<string, unknown>, { db: undefined, secrets: { redact: (text: string) => text }, log: { debug() {} } });
-    await assert.rejects(bad.transcriber.transcript(FILE_ID), invalid, 'agent hearing refuses it the same way');
+    await assert.rejects(bad.transcriber.hearFile(FILE_ID, FILE), invalid, 'agent hearing refuses it the same way');
   }
 
   const agent = setup({ respond: () => new Response(JSON.stringify({ text: '   ' })) });
   Object.assign(agent.services as unknown as Record<string, unknown>, { db: undefined, secrets: { redact: (text: string) => text }, log: { debug() {} } });
-  await assert.rejects(agent.transcriber.transcript(FILE_ID), (error: unknown) => error instanceof WorkforceError && error.code === 'unavailable' && /no usable text/.test(error.message));
+  await assert.rejects(agent.transcriber.hearFile(FILE_ID, FILE), (error: unknown) => error instanceof WorkforceError && error.code === 'unavailable' && /no usable text/.test(error.message));
 });
 
 /** Gives the fake store the blob clean-up's side (files/cleanup.ts Reclaimer) and a clock; records what it queues, due when. */
@@ -200,7 +203,7 @@ test('SM9: a heard dictation take goes to the blob clean-up after a hold; a fail
   const agent = setup();
   Object.assign(agent.services as unknown as Record<string, unknown>, { db: undefined, secrets: { redact: (text: string) => text }, log: { debug() {} } });
   const agentQueued = withReclaimer(agent.services).queued;
-  assert.equal(await agent.transcriber.transcript(FILE_ID), 'Hello Workforce');
+  assert.equal((await agent.transcriber.hearFile(FILE_ID, FILE)).text, 'Hello Workforce');
   assert.deepEqual(agentQueued, [], 'an agent hears a file that a message or the library still holds');
 
   const broken = setup();
@@ -218,10 +221,10 @@ test('other errors are not retried: a rate limit and a refused take keep their c
 });
 
 test('25.11.2026: no account address or name reaches a recognizer as its hint – learned words, the chat\'s last message, the text heard before', async () => {
-  const found = [{ id: 'acc_9', label: 'Claude Code · Salzburg Lernstudio', email: 'jane.example@example.org' }];
+  const found = [{ id: 'acc_9', label: 'Claude Code · Muster Lernstudio', email: 'jane.example@example.org' }];
   const { transcriber, requests, services } = setup({
     functions: { stt: 'compatible:whisper-large-v3' },
-    voice: { vocabulary: ['Teydra', 'jane.example@example.org', 'jane.example', 'Claude Code · Salzburg Lernstudio', 'Workforce'] },
+    voice: { vocabulary: ['Teydra', 'jane.example@example.org', 'jane.example', 'Claude Code · Muster Lernstudio', 'Workforce'] },
   });
   (services.accounts as unknown as { list: () => unknown[] }).list = () => found;
   await transcriber.transcribe({ fileId: FILE_ID, language: 'de' });
@@ -230,7 +233,7 @@ test('25.11.2026: no account address or name reaches a recognizer as its hint �
   assert.equal(/example|@|Lernstudio/.test(hint), false);
 
   // the listener's context: the last agent message talks about the found login – the hint must not
-  (services as unknown as { db: unknown }).db = { get: () => ({ body: 'Ich habe ein Login gefunden: jane.example@example.org (Claude Code · Salzburg Lernstudio). Soll ich es nutzen?' }) };
+  (services as unknown as { db: unknown }).db = { get: () => ({ body: 'Ich habe ein Login gefunden: jane.example@example.org (Claude Code · Muster Lernstudio). Soll ich es nutzen?' }) };
   (services as unknown as { secrets: unknown }).secrets = { redact: (text: string) => text };
   const context = (transcriber as unknown as { dictationContext: (s: RuntimeServices, chat: string, before: string) => { lastReply?: string; vocabulary?: string; before?: string } })
     .dictationContext(services, 'chat_1', 'Schreib an jane.example@example.org dass es passt');
@@ -247,13 +250,13 @@ test('24.11.2026: a WAV dictation piece without voice reaches no recognizer – 
       acc: account(), model: 'whisper-large-v3', functions: { stt: 'compatible:whisper-large-v3' }, voice: { vocabulary: [] },
       files: { get: (id: string) => (id === FILE_ID ? { id, createdAt: 1, mime: 'audio/wav', name: 'dictation-3.wav', size: bytes.byteLength } : undefined), read: async () => bytes },
     });
-    const fetch: FetchFn = async () => { heardBy.push('service'); return new Response(JSON.stringify({ text: 'Colearning Salzburg.' }), { status: 200 }); };
-    const plan = async () => { heardBy.push('plan'); return { text: 'Colearning Salzburg.' }; };
+    const fetch: FetchFn = async () => { heardBy.push('service'); return new Response(JSON.stringify({ text: 'Muster Werkstatt.' }), { status: 200 }); };
+    const plan = async () => { heardBy.push('plan'); return { text: 'Muster Werkstatt.' }; };
     return new Transcriber({ services: () => services, fetch, plan }).transcribe({ fileId: FILE_ID, language: 'de' });
   };
   assert.deepEqual(await hear(encodeWav(join(rumble(2000, 0.0056), tap()), RATE)), { text: '' }, 'the pause before Stop');
   assert.deepEqual(await hear(encodeWav(silence(8000), RATE)), { text: '' }, 'digital silence');
   assert.deepEqual(heardBy, []);
-  assert.deepEqual(await hear(encodeWav(join(speech(2000, 0.1), silence(1000)), RATE)), { text: 'Colearning Salzburg.', by: 'service' }, 'a piece with voice is heard as before');
+  assert.deepEqual(await hear(encodeWav(join(speech(2000, 0.1), silence(1000)), RATE)), { text: 'Muster Werkstatt.', by: 'service' }, 'a piece with voice is heard as before');
   assert.deepEqual(heardBy, ['service']);
 });

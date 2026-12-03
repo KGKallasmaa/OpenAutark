@@ -62,8 +62,7 @@ function setup(options: { accounts?: Account[]; devices?: Device[] } = {}) {
   const boss = f.org.add(agent('ag_boss', 'Mara', { mode: 'manager', role: 'Manager', spaceId: 'sp_co' }));
   const chat = f.chats.create({ agentIds: [boss.id], createdBy: 'human' });
   const tokens = new TokenService(f.db, f.clock);
-  const link = tokens.createLink({ name: 'Pixel' });
-  tokens.exchange(link.secret, 'dev_phone', 'Pixel');
+  tokens.issueDevice('dev_phone', 'Pixel');
   new BridgeRepo(f.db).insert({ id: 'br_1', kind: 'telegram', conversationId: chat.id, externalChatId: '123', status: 'connected', createdAt: 0, updatedAt: 0, secretId: 'sec_bot' });
   return { ...f, boss, chat, settings };
 }
@@ -84,7 +83,7 @@ const TEAM_LINES = [
 const APP_LINES = [
   '- First run: not finished',
   '- Spaces: Company (company)',
-  '- Routing: cost mode balanced · paid API fallback off',
+  '- Routing: cost mode balanced · paid use off',
   '- Linked PCs: Laptop (online), Office (offline)',
   '- Paired phones/browsers: 1 · browsers reach this PC over lan',
   '- Chat bridges: Telegram on – 1 chat (1 connected)',
@@ -117,7 +116,7 @@ test('the manager sees which models answer decisions and search by meaning, by n
   assert.ok(!status(f).split('\n').find((line) => line.startsWith('- Decisions:'))!.includes('auto'), status(f));
 
   const typed = setup({ accounts: [account('acc_ts', { provider: 'decision-api', label: 'TypeSafe', auth: 'api_key' })] });
-  typed.settings.routing = { ...typed.settings.routing, decision: 'acc_ts:jev-1', embeddings: 'off' };
+  typed.settings.routing = { ...typed.settings.routing, decision: 'acc_ts:jev-1', embeddings: 'off', allowPaidFallback: true };
   assert.ok(status(typed).includes('- Decisions: jev-1 on TypeSafe (a decision model) · Search by meaning: off'), status(typed));
 
   // A long case (labels up to 40 characters, a gone pin, a hosted search model) keeps the pointer to settings.json.

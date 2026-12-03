@@ -1,10 +1,11 @@
-// Owns: the native pairing levels (B-084 decision 3), also used for "Add a company": 1 "Connect to your PC" (icon, where
-// the code is on the PC, "How feedback works" – the feedback video again, 16.11.2026 F15 –, the one big "Scan QR code",
-// a small "Enter the code instead"); 2 the full-height scanner
-// (ScanView) with the one "Choose QR image" button (ChooseImage) pinned below and a status overlay that never moves anything; 2b the
-// 9-digit code grouped 3-3-3 with "Connect" enabled at 9 digits; 3 the wait while the PC accepts (the 4-digit code
-// large, Cancel). Light/dark from uiMode. Back walks the levels. Every way to an ID (scan, picture, typing) ends in one
-// callback; the pairing itself, its texts and what follows belong to MainActivity. Never: pairs, stores or sends anything.
+// Owns: the native pairing levels (B-084 decision 3), also used for "Add a company": 1 "Connect to Autark" (icon, where
+// the code is – a Company ID or My ID on a device of the company, identity-sync P5 –, "How feedback works" – the feedback
+// video again, 16.11.2026 F15 –, the one big "Scan QR code", a small "Enter a code instead"); 2 the full-height scanner
+// (ScanView) with the one "Choose QR image" button (ChooseImage) pinned below and a status overlay that never moves anything; 2b
+// "Enter a code": the 9 digits grouped 3-3-3 with "Connect" enabled at 9 digits; 3 the wait while a person accepts on a
+// device of the company ("Joining …", the 4-digit code large, Cancel). Light/dark from uiMode. Back walks the levels. Every
+// way to a code (scan, picture, typing) ends in one callback; the pairing itself, its texts and what follows belong to
+// MainActivity. Never: pairs, stores or sends anything.
 package com.teydralab.autark.android.pair;
 
 import android.app.Activity;
@@ -17,6 +18,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import com.teydralab.autark.android.ConnectionAddress;
 import com.teydralab.autark.android.usage.UsageText;
@@ -30,7 +32,7 @@ public final class PairScreens {
     private static FrameLayout host;
     private static PairLook look;
     private static boolean cancelable;
-    private static Consumer<String> onRemoteId;
+    private static Consumer<String> onCode;
     private static Runnable onCancel;
     private static BiConsumer<String, String> bars;
     private static Runnable tour;
@@ -45,15 +47,15 @@ public final class PairScreens {
     private PairScreens() {}
 
     /**
-     * Shows level 1 in host (or level 2b with remoteIdOrNull filled in, one tap on Connect). onRemoteId gets the 9
-     * digits the person scanned, picked or typed – the screens then wait (level 3) – or null when the person cancels
-     * that wait. cancelable: Back on level 1 leaves through onCancel (Add a company); otherwise back() returns false there.
+     * Shows level 1 in host (or level 2b with codeOrNull filled in, one tap on Connect). onId gets the 9 digits (a
+     * Company ID or My ID) the person scanned, picked or typed – the screens then wait (level 3) – or null when the person
+     * cancels that wait. cancelable: Back on level 1 leaves through onCancel (Add a company); otherwise back() returns false there.
      */
-    public static void show(Activity a, FrameLayout into, String remoteIdOrNull, boolean canCancel, Consumer<String> onId, Runnable cancel) {
+    public static void show(Activity a, FrameLayout into, String codeOrNull, boolean canCancel, Consumer<String> onId, Runnable cancel) {
         stop();
-        activity = a; host = into; look = new PairLook(a); cancelable = canCancel; onRemoteId = onId; onCancel = cancel;
-        typed = remoteIdOrNull == null ? "" : remoteIdOrNull;
-        if (remoteIdOrNull != null) code(); else start();
+        activity = a; host = into; look = new PairLook(a); cancelable = canCancel; onCode = onId; onCancel = cancel;
+        typed = codeOrNull == null ? "" : codeOrNull;
+        if (codeOrNull != null) code(); else start();
     }
 
     /** Optional: paints the system bar strips (CSS colours top, bottom) for each level, e.g. SystemBars::apply. */
@@ -64,6 +66,11 @@ public final class PairScreens {
 
     /** Optional: what "How feedback works" on level 1 plays (MainActivity: the feedback video); null shows no link. */
     public static void tour(Runnable play) { tour = play; }
+
+    /** No entered code, camera or outstanding pairing. */
+    public static boolean updateIdle(Activity owner) {
+        return owner == activity && level == START && !cancelable && typed.isEmpty();
+    }
 
     /** Back: one level up; true when the screens took it. */
     public static boolean back() {
@@ -77,7 +84,7 @@ public final class PairScreens {
     /** Leaves the screens: the camera and the photo thread end, nothing is kept. */
     public static void stop() {
         leaveCamera();
-        activity = null; host = null; look = null; onRemoteId = null; onCancel = null; message = null; digits = null; level = 0;
+        activity = null; host = null; look = null; onCode = null; onCancel = null; message = null; digits = null; level = 0;
     }
 
     /** Request 44 (camera); true when it was that. */
@@ -107,16 +114,19 @@ public final class PairScreens {
             message.setText(split < 0 ? value : value.substring(0, split));
             if (digits != null) digits.setText(split < 0 ? "" : value.substring(split + 1).replaceAll("\\s", "").replaceAll("(\\d)(?=\\d)", "$1 "));
             if (level == SCAN) message.setVisibility(value.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+            // A refusal under the code field is hidden by the keyboard: put the keyboard away so it can be read.
+            if (level == CODE && !value.isEmpty() && host != null) keyboard().hideSoftInputFromWindow(host.getWindowToken(), 0);
         });
     }
 
-    /** The pairing did not work: back to the level the ID came from, with the reason in its status slot. Any thread. */
+    /** The pairing did not work: back to the level the code came from, with the reason in its status slot. Any thread. */
     public static void failed(String reason) {
         Activity shown = activity;
         if (shown == null) return;
         shown.runOnUiThread(() -> {
             if (activity == null) return;
-            if (from == SCAN) scan(); else if (from == CODE) code(); else start();
+            // Back on the code level with a reason: no keyboard, it would cover the reason (S9 density 640, rc2 29.11.2026).
+            if (from == SCAN) scan(); else if (from == CODE) code(false); else start();
             status(reason);
         });
     }
@@ -130,16 +140,16 @@ public final class PairScreens {
         page.addView(look.topRow(cancelable ? look.back(look.ink, PairScreens::back) : null), PairLook.row(look.dp(48)));
         page.addView(new View(activity), PairLook.fill());
         page.addView(look.icon(), look.centred(96));
-        page.addView(look.text("Connect to your PC", 26, look.ink, true), look.spaced(24, 0));
-        page.addView(look.text("On your PC: Settings › Devices › My ID", 15, look.muted, false), look.spaced(8, 0));
+        page.addView(look.text("Connect to Autark", 26, look.ink, true), look.spaced(24, 0));
+        page.addView(look.text("The Company ID or My ID: Settings › Devices on a device of the company", 15, look.muted, false), look.spaced(8, 0));
         Runnable play = tour;
         if (play != null) page.addView(look.quiet("How feedback works", look.link, play), look.spaced(8, 0));
         page.addView(new View(activity), PairLook.fill());
         if (usageOn != null && usageSet != null) page.addView(look.check("Anonymous usage count", UsageText.SENTENCE, usageOn.getAsBoolean(), usageSet), look.spaced(8, 0));
         page.addView(slot(), PairLook.row(look.dp(64)));
         page.addView(look.primary("Scan QR code", PairScreens::scan), PairLook.row(look.dp(56)));
-        page.addView(look.quiet("Enter the code instead", look.link, PairScreens::code), look.spaced(8, 0));
-        put(page, look.bg, look.bg);
+        page.addView(look.quiet("Enter a code instead", look.link, PairScreens::code), look.spaced(8, 0));
+        put(scrolling(page), look.bg, look.bg);
     }
 
     private static void scan() {
@@ -153,7 +163,7 @@ public final class PairScreens {
         FrameLayout.LayoutParams backAt = new FrameLayout.LayoutParams(look.dp(48), look.dp(48), Gravity.TOP | Gravity.START);
         backAt.setMargins(look.dp(8), look.dp(8), 0, 0);
         camera.addView(look.back(0xFFFFFFFF, PairScreens::back), backAt);
-        TextView hint = look.text("Point at the QR code on your PC", 15, 0xFFFFFFFF, true);
+        TextView hint = look.text("Point at the QR code of a Company ID or My ID", 15, 0xFFFFFFFF, true);
         FrameLayout.LayoutParams hintAt = new FrameLayout.LayoutParams(-1, look.dp(48), Gravity.TOP);
         hintAt.setMargins(look.dp(56), look.dp(8), look.dp(56), 0);
         camera.addView(hint, hintAt);
@@ -173,23 +183,34 @@ public final class PairScreens {
         strip.start();
     }
 
-    private static void code() {
+    private static void code() { code(true); }
+
+    /** The code level; keyboard false when it comes back with a refusal to read – a tap on the field brings the keyboard. */
+    private static void code(boolean keyboardUp) {
         leaveCamera();
         level = CODE;
         LinearLayout page = look.column(look.bg);
         page.addView(look.topRow(look.back(look.ink, PairScreens::back)), PairLook.row(look.dp(48)));
-        page.addView(look.text("Enter the code", 26, look.ink, true), look.spaced(24, 0));
-        page.addView(look.text("The 9 digits under Settings › Devices on your PC", 15, look.muted, false), look.spaced(8, 0));
+        page.addView(look.text("Enter a code", 26, look.ink, true), look.spaced(24, 0));
+        page.addView(look.text("Company ID or My ID – the 9 digits under Settings › Devices on a device of the company", 15, look.muted, false), look.spaced(8, 0));
         EditText[] field = new EditText[1];
         TextView connect = look.primary("Connect", () -> typedId(field[0]));
         field[0] = CodeField.create(look, typed, connect, () -> typedId(field[0]), () -> { if (message != null) message.setText(""); });
         page.addView(field[0], look.spaced(24, 72));
-        page.addView(slot(), PairLook.row(look.dp(64)));
+        TextView status = slot();
+        status.setMinHeight(look.dp(64)); // grows with the text: a fixed 64 dp cut the refusal after "accepting" on the S9 at density 640 (29.11.2026)
+        page.addView(status, PairLook.row(-2));
         page.addView(new View(activity), PairLook.fill());
         page.addView(connect, PairLook.row(look.dp(56)));
         put(page, look.bg, look.bg);
-        field[0].requestFocus();
-        field[0].post(() -> { if (level == CODE) keyboard().showSoftInput(field[0], InputMethodManager.SHOW_IMPLICIT); });
+        // With a refusal to read the field takes no focus: a focused field got the keyboard back after Home and return,
+        // over the refusal from line 4 on (emulator, density 640, font 2.0, 30.11.2026) – the page holds the focus.
+        View holder = keyboardUp ? field[0] : page;
+        page.setDefaultFocusHighlightEnabled(false);
+        holder.setFocusableInTouchMode(true);
+        holder.requestFocus();
+        if (keyboardUp) field[0].post(() -> { if (level == CODE) keyboard().showSoftInput(field[0], InputMethodManager.SHOW_IMPLICIT); });
+        else field[0].post(() -> keyboard().hideSoftInputFromWindow(field[0].getWindowToken(), 0));
     }
 
     private static void waiting() {
@@ -200,8 +221,8 @@ public final class PairScreens {
         page.addView(new View(activity), PairLook.fill());
         page.addView(look.icon(), look.centred(72));
         TextView line = look.text("Connecting…", 18, look.ink, true);
-        line.setMaxLines(2);
-        page.addView(line, look.spaced(24, 56));
+        line.setMaxLines(3); // "Joining <company> as <person>'s device. Accept …"
+        page.addView(line, look.spaced(24, 84));
         digits = look.text("", 44, look.ink, true);
         digits.setLetterSpacing(0.1f);
         page.addView(digits, look.spaced(8, 64));
@@ -228,7 +249,7 @@ public final class PairScreens {
 
     private static void typedId(EditText field) {
         String id;
-        try { id = ConnectionAddress.remoteId(field.getText().toString()); } catch (IllegalArgumentException wrong) { status(wrong.getMessage()); return; }
+        try { id = ConnectionAddress.code(field.getText().toString()); } catch (IllegalArgumentException wrong) { status(wrong.getMessage()); return; }
         keyboard().hideSoftInputFromWindow(field.getWindowToken(), 0);
         typed = id;
         go(id);
@@ -236,13 +257,13 @@ public final class PairScreens {
 
     private static void go(String id) {
         from = level;
-        Consumer<String> target = onRemoteId;
+        Consumer<String> target = onCode;
         waiting();
         if (target != null) target.accept(id);
     }
 
     private static void cancelWait() {
-        Consumer<String> target = onRemoteId;
+        Consumer<String> target = onCode;
         start();
         if (target != null) target.accept(null);
     }
@@ -253,6 +274,19 @@ public final class PairScreens {
         host.removeAllViews();
         host.addView(page, new FrameLayout.LayoutParams(-1, -1));
         if (bars != null) bars.accept(PairLook.css(top), PairLook.css(bottom));
+    }
+
+    /**
+     * The first level on a scroll view (29.11.2026, S9 with a large display size): the usage-count sentence is long, and on a small or
+     * zoomed screen the column was taller than the screen and pushed "Scan QR code" out of reach. fillViewport keeps the roomy
+     * look (the spacers share the free height) while the page fits and lets it scroll when it does not.
+     */
+    private static ScrollView scrolling(LinearLayout page) {
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(page, new FrameLayout.LayoutParams(-1, -2));
+        return scroll;
     }
 
     private static void leaveCamera() {
@@ -267,7 +301,7 @@ public final class PairScreens {
     /** The level's status line: two lines high, empty until something is said. */
     private static TextView slot() {
         message = look.text("", 14, look.muted, false);
-        message.setMaxLines(3); // the meeting server's refusal is three lines at 14 sp on a 360 dp phone (S9, 27.11.2026: "connection requests?" was cut off)
+        message.setMaxLines(8); // a refusal is read whole: four lines at 14 sp on the S9 at density 640, more with large fonts (29.11.2026)
         return message;
     }
 }

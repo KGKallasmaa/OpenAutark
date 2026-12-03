@@ -7,7 +7,8 @@
 // quietUnlessPerson). @Name in the text reaches exactly that member (chat/mentions.ts,
 // chat/delivery.ts). Ask blocks and ```app todo blocks in a posted text become to-dos as before (tasks.ingestBlocks).
 // A block to a chat the agent is no member of is not posted; the run log notes it in one line and the agent's next turn
-// reads it (its repair notes). A block posts once per run (by its addresses and text), however often it is seen again.
+// reads it (its repair notes). A block posts once per run into each chat (by its addresses and text), however often it is
+// seen again; one that did not arrive gets another chance when it is written again after the text it came in (30.11.2026).
 // Owns: the block format (chatBlocks), the outbox of one run (ChatOutbox) and what it posted. Never: decides who is woken
 // or notified (delivery does), posts a block before its closing tag (but the final text's last open block, at the end).
 // 17.11.2026 (runtime fixes, BEFUND-RUNTIME-JAN §1): a whole text – a commentary segment before a tool call, or the final
@@ -18,15 +19,25 @@
 // member, missing files, a failed post) is told to the running turn at once (attach: engine.steer), besides the repair note.
 // A call turn's blocks to the call's chat are not posted here: the outbox keeps them (held), mid-turn ones too, and the
 // turn's end joins them to its call line (agents/turn-finish.ts).
-// Quests 20.11.2026: `to="task_…"` is that task's own thread (tasks/thread.ts) – made, or joined, when I write there; an
-// unknown task gets the repair note instead.
+// Quests 20.11.2026: `to="<task id>"` is that task's own thread (tasks/thread.ts) – made, or joined, when I write there
+// (rebuild tasks P1: an id a task has, whatever its form); the not-member repair note otherwise. Rebuild tasks P4: a part's
+// id is its top task's room – the line lands there and carries the task it names (Message.taskId: its part title shows,
+// an ask in it becomes a part of that task – tasks/human.ts). Rebuild tasks P5 (plan §2.5, owner's answer Q5): progress is
+// quiet – a line without a level in a task's room is posted quiet (no dot, no push, wakes only whom it @mentions) unless it
+// asks (an ask block or an app to-do in it – asks()) or @mentions a person (chat/service.ts quietUnlessPerson makes that a
+// normal line); `push` stays push. The end of a task tells whoever gave it, once (tasks/lifecycle.ts).
+// 30.11.2026 (lost blocks in mid-turn text): words before a tool call that the model API returns only as a summary
+// ('narration', engines/claude/stream.ts) are never scanned or posted – the summary is no block of mine. The running
+// turn is told to write a missing block again; only when it cannot be told, the next turn is (untold). Neither counts
+// as having addressed a chat, so the closing text still answers the person. Each chat of a block on its own: one that
+// fails never keeps the block from the others; a failed block may be written again (release).
 
 import type { RuntimeServices } from '../contracts.ts';
-import { isTaskThread, type Message } from '../../shared/model/chat.ts';
+import type { Message } from '../../shared/model/chat.ts';
 import { appTodosOf, uiBlocksOf } from '../../shared/blocks/parse.ts';
 import { importFiles } from '../media/outputs.ts';
 import { imitatedCall } from '../engines/rebuild-text.ts';
-import { threadOf } from '../tasks/thread.ts';
+import { isTaskRoom, threadOf } from '../tasks/thread.ts';
 
 export type ChatLevel = 'normal' | 'push' | 'quiet';
 
@@ -83,7 +94,13 @@ export function chatBlocks(text: string, options: { final?: boolean } = {}): { b
 /** The repair note of a block to a chat I am no member of (the agent's next turn reads it). */
 export const notMemberNote = (id: string) => `My <chat to="${id}"> block was not posted: I am no member of a chat ${id} (chat.list shows mine).`;
 
-/** One block as the outbox knows it: posted once per run. */
+/** The repair note of a block whose to= holds no chat id the outbox can read. */
+const UNREADABLE_NOTE = 'My <chat> block was not posted: its to= names no chat id in straight quotes (to="ch_…").';
+
+/** The line about mid-turn words that arrived only as a summary (the running turn, else the next one, reads it). */
+export const UNSEEN_NOTE = 'Text I wrote before a tool call reached Autark only as the model API\'s summary: nobody saw it, and no <chat> block in it was posted. If it held one that is not in its chat, I write that block again in my closing text, after my last tool call.';
+
+/** One block as the outbox knows it: posted once per run into each of its chats. */
 const blockKey = (block: ChatBlock) => `${block.level}|${block.to.join(',')}|${block.body}`;
 
 /** The outbox of one run: posts each block once, as soon as it is complete. */
@@ -92,9 +109,15 @@ export class ChatOutbox {
   readonly posted: string[] = [];
   /** One-line notes about blocks that were not posted. */
   readonly notes: string[] = [];
+  /** Lines for the next turn that the running one could not be told; no part of `addressed`. */
+  readonly untold: string[] = [];
   /** The blocks to the call's chat (`skip`) it left out, in order – also those of a mid-turn text; the turn's end joins them to its call line. */
   readonly held: ChatBlock[] = [];
   private readonly seen = new Set<string>();
+  /** `<chat>|<blockKey>` that arrived – never sent twice in a run. */
+  private readonly delivered = new Set<string>();
+  /** blockKeys with a chat they did not reach, until the whole text they came in is through. */
+  private readonly failed = new Set<string>();
   /** The ids of the messages each block (blockKey) became. */
   private readonly sent = new Map<string, string[]>();
   private buffer = '';
@@ -104,8 +127,10 @@ export class ChatOutbox {
   private readonly runId: string;
   /** A call's chat: its blocks are spoken with the call's answer at the end, never posted on their own. */
   private readonly skip?: string;
-  /** Tells the running turn about a mid-turn block that was not posted (engine.steer); absent: the repair note only. */
-  private tell?: (line: string) => void;
+  /** Tells the running turn about a mid-turn block that was not posted (engine.steer; false: it takes no line); absent: the repair note only. */
+  private tell?: (line: string) => unknown;
+  /** Whether this attempt's turn was already told about a summary: once per attempt, the run log keeps each one. */
+  private toldUnseen = false;
 
   constructor(services: RuntimeServices, input: { agentId: string; runId: string; skip?: string }) {
     this.services = services;
@@ -120,9 +145,10 @@ export class ChatOutbox {
   }
 
   /** A new attempt (runAttempt): its engine's steer, and a stream buffer without the last attempt's leftovers. */
-  attach(tell?: (line: string) => void): void {
+  attach(tell?: (line: string) => unknown): void {
     this.tell = tell;
     this.buffer = '';
+    this.toldUnseen = false;
   }
 
   /** A streamed text delta: complete blocks post now, an open one waits for its closing tag (or its whole text). */
@@ -141,6 +167,7 @@ export class ChatOutbox {
   segment(text: string, final = false, noteId?: string): ChatBlock[] {
     this.buffer = '';
     const blocks = this.take(text, true, !final);
+    this.queue = this.queue.then(() => this.release());
     // The run note `noteId` (a commentary segment's 'Update') names the messages its blocks became – also those its stream
     // posted already –, so the ledger keeps those words in view through a fold like my closing text (context/ledger/store.ts postedItems).
     if (noteId) this.queue = this.queue.then(() => {
@@ -148,6 +175,30 @@ export class ChatOutbox {
       if (messageIds.length) this.services.runs.updateItem(noteId, { data: { messageIds } });
     }).catch(() => { /* the note only stays unnamed */ });
     return blocks;
+  }
+
+  /** A turn that did not end done: a block still open in the stream is never posted – said, not dropped in silence. */
+  cut(): void {
+    const left = this.buffer;
+    this.buffer = '';
+    if (!chatBlocks(left).open) return;
+    const to = chatBlocks(left, { final: true }).blocks.at(-1)?.to ?? [];
+    this.note(`My <chat to="${to.join(' ')}"> block was cut off when the turn ended and was not posted.`);
+  }
+
+  /**
+   * Mid-turn words arrived only as a summary: said in the run log each time, never posted from it. The running turn is
+   * told once per attempt (Felix review 30.11.2026: a summary comes with ~1.5 % of tool calls, the same line again only costs).
+   */
+  unseen(): void {
+    const tell = this.tell;
+    const later = () => { if (!this.untold.includes(UNSEEN_NOTE)) this.untold.push(UNSEEN_NOTE); };
+    this.record(UNSEEN_NOTE, 'mid-turn text arrived only as a summary');
+    this.queue = this.queue.then(async () => {
+      if (this.toldUnseen) return;
+      if (!tell || (await tell(`[chat delivery] ${UNSEEN_NOTE}`)) === false) later();
+      else this.toldUnseen = true;
+    }).catch(later);
   }
 
   /** Waits for every post started so far. */
@@ -159,15 +210,14 @@ export class ChatOutbox {
     const { blocks } = chatBlocks(text, { final: whole });
     for (const block of blocks) {
       const key = blockKey(block);
-      if (!block.body || !block.to.length || this.seen.has(key)) continue;
+      if (!block.body || this.seen.has(key)) continue;
       this.seen.add(key);
+      // 30.11.2026 (feedback CC08DBC5): an address that cannot be read is told, never dropped in silence.
+      if (!block.to.length) { this.note(UNREADABLE_NOTE, live); continue; }
       // 20.11.2026 (feedback 33b2e3af): a block that only imitates a call ("[ran …]") never reaches a chat, like a final text.
       if (imitatedCall(block.body)) { this.note(`My <chat to="${block.to.join(' ')}"> block only imitated a tool call ("[ran …]") and was not posted: nothing of it ran; a tool runs only as a real tool call.`, live); continue; }
       if (this.skip && block.to.includes(this.skip)) this.held.push(block);
-      this.queue = this.queue.then(() => this.post(block, live, key)).catch((error) => {
-        this.services.log.warn('chat block not posted', { runId: this.runId, error: String(error) });
-        this.note(`My <chat to="${block.to.join(' ')}"> block failed to post (${String(error).slice(0, 200)}); it did not arrive.`, live);
-      });
+      this.queue = this.queue.then(() => this.post(block, live, key));
     }
     return blocks;
   }
@@ -176,38 +226,72 @@ export class ChatOutbox {
     try { return this.services.chats.members(conversationId).some((member) => member.memberId === this.agentId && !member.leftAt); } catch { return false; }
   }
 
-  /** A task's thread: made or joined now (tasks/thread.ts); why not, in my words, when there is no such task. */
-  private joinThread(taskId: string): string | undefined {
-    try { threadOf(this.services, taskId, this.agentId); return undefined; } catch (error) {
-      return `My <chat to="${taskId}"> block was not posted: ${error instanceof Error ? error.message : String(error)}`;
+  /** A task's room: made or joined now (tasks/thread.ts – a part's is its top task's); why not, in my words, when it cannot be. */
+  private joinRoom(taskId: string): { room: string } | { refused: string } {
+    try { return { room: threadOf(this.services, taskId, this.agentId).id }; } catch (error) {
+      return { refused: `My <chat to="${taskId}"> block was not posted: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
 
   private async post(block: ChatBlock, live: boolean, key: string): Promise<void> {
-    for (const conversationId of block.to) {
-      if (conversationId === this.skip) continue;
-      const refused = isTaskThread(conversationId) && !this.member(conversationId) ? this.joinThread(conversationId) : undefined;
-      if (refused) { this.note(refused, live); continue; }
-      if (!this.member(conversationId)) { this.note(notMemberNote(conversationId), live); continue; }
-      const files = block.files.length ? await importFiles(this.services, this.agentId, block.files, conversationId) : undefined;
-      if (files?.errors.length) this.note(`Files of my block to ${conversationId}: ${files.errors.join(' ')} The text went out without them.`, live);
-      const message = this.services.chats.send({
-        conversationId, body: block.body, authorId: this.agentId, authorKind: 'agent', runId: this.runId,
-        priority: block.level === 'push' ? 'important' : 'normal', silent: block.level === 'quiet',
-        ...(files?.attachments.length ? { attachments: files.attachments } : {}),
-      });
-      this.posted.push(conversationId);
-      this.sent.set(key, [...(this.sent.get(key) ?? []), message.id]);
-      todos(this.services, message);
+    for (const to of block.to) {
+      const target = `${to}|${key}`;
+      if (to === this.skip || this.delivered.has(target)) continue;
+      // Each chat on its own: one that fails never keeps the block from the others, and the note names only it.
+      try {
+        // A task's id is its room – a part's line goes into its top task's room and names the part (one log per task, P4).
+        const joined = isTaskRoom(this.services, to) ? this.joinRoom(to) : undefined;
+        const conversationId = joined && 'room' in joined ? joined.room : to;
+        const refused = joined && 'refused' in joined ? joined.refused : !this.member(conversationId) ? notMemberNote(to) : undefined;
+        if (refused) {
+          this.failed.add(key);
+          this.note(refused, live);
+          continue;
+        }
+        const files = block.files.length ? await importFiles(this.services, this.agentId, block.files, conversationId) : undefined;
+        if (files?.errors.length) this.note(`Files of my block to ${to}: ${files.errors.join(' ')} The text went out without them.`, live);
+        const quiet = block.level === 'quiet' || (joined !== undefined && block.level === 'normal' && !asks(block.body)); // a task's room: quiet by default
+        const message = this.services.chats.send({
+          conversationId, body: block.body, authorId: this.agentId, authorKind: 'agent', runId: this.runId,
+          priority: block.level === 'push' ? 'important' : 'normal', silent: quiet,
+          ...(joined ? { taskId: to } : {}), ...(files?.attachments.length ? { attachments: files.attachments } : {}),
+        });
+        this.delivered.add(target);
+        this.posted.push(conversationId);
+        this.sent.set(key, [...(this.sent.get(key) ?? []), message.id]);
+        // The message is out: a failing to-do step is only logged, never told as a block that did not arrive.
+        try { todos(this.services, message); }
+        catch (error) { this.services.log.warn('chat block to-dos failed', { runId: this.runId, messageId: message.id, error: String(error) }); }
+      } catch (error) {
+        this.failed.add(key);
+        this.services.log.warn('chat block not posted', { runId: this.runId, error: String(error) });
+        this.note(`My <chat to="${to}"> block failed to post (${String(error).slice(0, 200)}); it did not arrive.`, live);
+      }
     }
+  }
+
+  /** After a whole text: a block that did not arrive may be written again (its chats that got it are left out). */
+  private release(): void {
+    for (const key of this.failed) this.seen.delete(key);
+    this.failed.clear();
   }
 
   private note(line: string, live = false): void {
     this.notes.push(line);
     if (live && this.tell) { try { this.tell(`[chat delivery] ${line}`); } catch { /* the repair note stays */ } }
-    try { this.services.runs.item(this.runId, { kind: 'note', data: { chatOut: line }, effectStatus: 'none' }); } catch { /* the log line below stays */ }
-    this.services.log.info('chat block not posted', { runId: this.runId, note: line });
+    this.record(line, 'chat block not posted');
   }
+
+  /** The line in the run log and the app's log. */
+  private record(line: string, event: string): void {
+    try { this.services.runs.item(this.runId, { kind: 'note', data: { chatOut: line }, effectStatus: 'none' }); } catch { /* the log line below stays */ }
+    this.services.log.info(event, { runId: this.runId, note: line });
+  }
+}
+
+/** Whether a text asks the person something: an ask block or an ```app todo block in it (each becomes their to-do – todos()). */
+export function asks(body: string): boolean {
+  return uiBlocksOf(body).length > 0 || appTodosOf(body).length > 0;
 }
 
 /** Ask blocks and ```app todo blocks of a posted message become the person's to-dos, in their own savepoint (a failing one is logged). */

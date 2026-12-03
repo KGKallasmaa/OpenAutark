@@ -77,7 +77,7 @@ export interface TurnRequest {
   /** Runde „Halb“ 21.11.2026: other chats due at the turn's start, riding along – their notes; their unseen lines come with them (agents/turn-riders.ts). */
   riders?: Array<{ conversationId: string; notes: Array<{ text: string; at: number; reason?: WakeReason }> }>;
   /** An earlier attempt in this same run failed; the next input can explain its retry. */
-  interruption?: { at: number; reason: string };
+  interruption?: { at: number; reason: string; /** The restart line the retry reads (agents/restart-note.ts). */ note?: string };
   signal: AbortSignal;
   control: TurnControl;
   /** Short live status ("running tests"). */
@@ -183,4 +183,10 @@ export interface TurnOutcome {
   status: RunStatus | 'skipped';
   messageId?: string;
   error?: string;
+  /**
+   * Einfach-Runde 2 point 3: the turn failed in a way that heals itself (agents/outages.ts healsItself – an account, a limit,
+   * the engine) and nothing ran whose effect is unknown – its wake goes back with this restart line (agents/restart-note.ts),
+   * due after againIn(its attempts, PACE.work) (agents/dispatch-runs.ts). Absent: the failure is the person's to see.
+   */
+  wait?: { note: string };
 }

@@ -6,12 +6,13 @@
 
 import type { ConversationSummary } from '../../shared/model/chat.ts';
 import { askText, confirm, type MenuItem, type MenuSection } from '../lib/ui.tsx';
+import { pickFiles } from '../lib/field/pick-files.ts';
 import { uploadFile } from '../lib/files.ts';
 import { navigate } from '../lib/router.ts';
 import { rpc } from '../lib/rpc.ts';
 import { can } from '../lib/session.ts';
 import { isPersonSession } from '../lib/people.ts';
-import { activeConversationId, conversations, messages, removeById } from '../lib/store.ts';
+import { activeConversationId, conversations, markRead, messages, removeById } from '../lib/store.ts';
 import { pushToast, toastError } from '../lib/toasts.ts';
 import { openPath } from '../blocks/host.ts';
 import { chatTitle } from '../lib/chat-face.tsx';
@@ -19,7 +20,7 @@ import { archiveNote, listSection } from './archive.ts';
 import { openContextMenu } from '../lib/context-menu.tsx';
 import { orderChats } from './list-order.ts';
 import { leaveChat, leaveShown, type LeaveEnv } from './leave.ts';
-import { isThread } from './threads.ts';
+import { isTaskRoom } from './threads.ts';
 
 type Patch = { title?: string; pinned?: boolean; settings?: Partial<ConversationSummary['settings']> };
 
@@ -27,9 +28,9 @@ async function update(chat: ConversationSummary, patch: Patch, failTitle = 'Coul
   try { await rpc.call('chats.update', { id: chat.id, ...patch }); } catch (error) { toastError(error, failTitle); }
 }
 
-/** Leaves the open chat for Home when it is the one that went away. */
+/** Leaves the open chat for the Tasks page when it is the one that went away. */
 function away(id: string): void {
-  if (activeConversationId.peek() === id) navigate({ view: 'home' });
+  if (activeConversationId.peek() === id) navigate({ view: 'tasks' });
 }
 
 async function rename(chat: ConversationSummary): Promise<void> {
@@ -37,19 +38,13 @@ async function rename(chat: ConversationSummary): Promise<void> {
   if (title && title !== chat.title) await update(chat, { title }, 'Could not rename');
 }
 
-function changeImage(chat: ConversationSummary): void {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = 'image/*';
-  input.onchange = async () => {
-    const file = input.files?.[0];
-    if (!file) return;
-    try {
-      const ref = await uploadFile(file);
-      await update(chat, { settings: { image: ref.fileId } }, 'Could not change the image');
-    } catch (error) { toastError(error, 'Could not change the image'); }
-  };
-  input.click();
+async function changeImage(chat: ConversationSummary): Promise<void> {
+  const [file] = await pickFiles({ accept: 'image/*' });
+  if (!file) return;
+  try {
+    const ref = await uploadFile(file);
+    await update(chat, { settings: { image: ref.fileId } }, 'Could not change the image');
+  } catch (error) { toastError(error, 'Could not change the image'); }
 }
 
 /** Writes this chat's folder (chats.export) and opens it where this connection may; its path in a notice either way. */
@@ -79,11 +74,11 @@ if (typeof document !== 'undefined') {
   document.addEventListener('pointerdown', keep, true);
 }
 
-/** B-078: the chats `chat` can go under – every top chat of its list section, not threads, not itself, without a parent. */
+/** B-078: the chats `chat` can go under – every top chat of its list section, no task's room, not itself, without a parent. */
 export function parentChoices(chat: ConversationSummary, all: readonly ConversationSummary[]): ConversationSummary[] {
   const section = listSection(chat);
-  if (!section || isThread(chat) || all.some((other) => other.settings.parentId === chat.id && !isThread(other))) return [];
-  return orderChats(all.filter((other) => other.id !== chat.id && !other.settings.parentId && !isThread(other) && listSection(other) === section), chatTitle);
+  if (!section || isTaskRoom(chat) || all.some((other) => other.settings.parentId === chat.id && !isTaskRoom(other))) return [];
+  return orderChats(all.filter((other) => other.id !== chat.id && !other.settings.parentId && !isTaskRoom(other) && listSection(other) === section), chatTitle);
 }
 
 /** How many of the most active parents come first in "Put under"; every other one follows A–Z (the menu scrolls). */
@@ -123,13 +118,13 @@ export function chatMenu(chat: ConversationSummary, options: { open?: boolean } 
   const first: MenuItem[] = [
     ...(options.open ? [{ label: 'Open', onSelect: () => navigate({ view: 'chat', id: chat.id }) }] : []),
     ...(editable ? [{ label: chat.pinned ? 'Unpin' : 'Pin', onSelect: () => void update(chat, { pinned: !chat.pinned }) }] : []),
-    ...(chat.unread > 0 ? [{ label: 'Mark read', onSelect: () => void rpc.call('chats.markRead', { id: chat.id, seq: chat.lastSeq }).catch((error: unknown) => toastError(error)) }] : []),
+    ...(chat.unread > 0 ? [{ label: 'Mark read', onSelect: () => void markRead(chat.id, chat.lastSeq).catch((error: unknown) => toastError(error)) }] : []),
     ...(editable ? [{ label: muted ? 'Unmute' : 'Mute', onSelect: () => void update(chat, { settings: { notifications: muted ? 'default' : 'off' } }) }] : []),
   ];
   const edit: MenuItem[] = editable ? [
     ...(chat.settings.direct ? [] : [{ label: 'Rename…', onSelect: () => void rename(chat) }]), // the default 1:1 is named after the other member
-    ...(chat.settings.direct ? [] : [{ label: 'Change image…', onSelect: () => changeImage(chat) }]),
-    ...(chat.settings.parentId && !isThread(chat) ? [{ label: 'Top level', onSelect: () => void setParent(chat, null) }]
+    ...(chat.settings.direct ? [] : [{ label: 'Change image…', onSelect: () => void changeImage(chat) }]),
+    ...(chat.settings.parentId && !isTaskRoom(chat) ? [{ label: 'Top level', onSelect: () => void setParent(chat, null) }]
       : parentChoices(chat, conversations.peek()).length ? [{ label: 'Put under…', onSelect: () => putUnder(chat) }] : []),
   ] : [];
   const last: MenuItem[] = [

@@ -7,7 +7,7 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AccountServiceImpl, type AccountServiceDeps } from '../../../src/runtime/accounts/service.ts';
 import { AccountRepo } from '../../../src/runtime/accounts/repo.ts';
-import { AccountMonitor, REFRESH_MS, isStale, usageSummaries } from '../../../src/runtime/accounts/monitor.ts';
+import { AccountMonitor, QUIET_MS, REFRESH_MS, STALE_MS, isStale, usageSummaries } from '../../../src/runtime/accounts/monitor.ts';
 import { Db } from '../../../src/runtime/db/database.ts';
 import { migrate } from '../../../src/runtime/db/migrate.ts';
 import { Bus } from '../../../src/runtime/bus.ts';
@@ -194,6 +194,29 @@ test('stale: readings older than two minutes or with a passed reset are flagged;
   assert.equal(h.usage.length, 1, 'published once');
   assert.deepEqual(h.checks, []);
   assert.equal(h.service.get('acc_out')?.limits?.stale, undefined, 'the stored reading is not rewritten');
+  h.db.close();
+});
+
+// Review of round Schlank (26.11.2026): since only a change is sent, usage.list must not hand one window something the
+// others never got – a reading gone stale while its read was on the way left that window on "stale reading", because
+// the read's result said the same as what was last sent.
+test('usage.list while a stale reading is read again: what it answers is sent, so the read\'s result follows though the numbers are the same', async () => {
+  const h = harness();
+  const { windows } = reading(T0);
+  h.repo.save(plan('acc_c', 'claude', { checkedAt: T0, plan: 'max', email: 'c@example.test', limits: reading(T0) }));
+  h.answers.set('acc_c', { state: 'ok', plan: 'max', email: 'c@example.test', limits: { windows, readAt: T0 } });
+  h.service.monitor.start();
+  await h.settle();
+  const sent = h.usage.length;
+  h.clock.advance(QUIET_MS + STALE_MS + MIN); // the PC slept or a read was late: past the quiet cadence's stale age
+  let release!: () => void;
+  h.holds.set('acc_c', new Promise<void>((resolve) => { release = resolve; }));
+  h.answers.set('acc_c', { state: 'ok', plan: 'max', email: 'c@example.test', limits: { windows, readAt: h.clock.now() } });
+  const asked = await h.service.usage(); // the window came to the front
+  assert.equal(asked[0].limits?.stale, true, 'the answer comes before the read ends');
+  release();
+  await h.settle();
+  assert.deepEqual(h.usage.slice(sent).map((list) => list[0].limits?.stale), [true, false], 'the stale answer to everyone, then the fresh reading');
   h.db.close();
 });
 

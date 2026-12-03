@@ -26,8 +26,8 @@ const SETTINGS_FILE = { path: 'settings.json', label: 'Open settings.json' };
 export const SECTIONS: readonly SectionInfo[] = [
   { id: 'general', title: 'General', icon: 'gear-six', file: SETTINGS_FILE, requires: ['settings.update'], keywords: [
     'profile', 'name', 'company', 'photo', 'appearance', 'theme', 'dark', 'light',
-    'enter sends', 'send', 'tray', 'close', 'login', 'startup', 'start with windows', 'notifications', 'sound',
-    'behavior', 'keep running', 'screen', 'keep awake', 'sleep',
+    'enter sends', 'send', 'tray', 'close', 'login', 'startup', 'start with windows', 'notifications', 'sound', 'phone audio',
+    'pointer', 'mouse', 'pointer speed', 'cursor speed', 'behavior', 'keep running', 'screen', 'keep awake', 'sleep', 'broker', 'desktop broker', 'lock screen',
     'companies', 'delete company', 'leave company', 'export company', 'import company', 'recycle bin', // 16.11.2026: CompaniesGroup.tsx
   ] },
   // Listed everywhere (B-078: it holds the former Voice page); its providers and uses show where accounts.detect is allowed.
@@ -67,10 +67,11 @@ export const SECTIONS: readonly SectionInfo[] = [
     'skills', 'skill', 'new skill', 'descriptions', 'memory', 'memories', 'knowledge', 'library', 'open folder', 'modes', 'mode',
   ] },
   { id: 'devices', title: 'Devices', icon: 'monitor', file: SETTINGS_FILE, requires: [], keywords: [
-    'this pc', 'remote id', 'connect', 'connect a pc', 'connect a phone', 'connection', 'accept connection requests', 'requests', 'accept', 'devices', 'pairing', 'code', 'qr', 'scan', 'tailscale',
-    'phone', 'pwa', 'web app', 'revoke', 'relay', 'meeting server', 'device name', 'nearby', 'invite a colleague',
+    'this pc', 'company id', 'my id', 'enter a code', 'join', 'join requests', 'connect', 'connect a pc', 'connect a phone', 'connection', 'accept connection requests', 'requests', 'accept',
+    'devices', 'pairing', 'code', 'qr', 'scan', 'tailscale', 'phone', 'pwa', 'web app', 'revoke', 'remove a device', 'communication only', 'new company id', 'relay', 'meeting server',
+    'device name', 'add a colleague',
   ] },
-  { id: 'feedback', title: 'Feedback', icon: 'megaphone', file: SETTINGS_FILE, requires: ['feedback.list'], keywords: [
+  { id: 'feedback', title: 'Feedback', icon: 'megaphone', file: SETTINGS_FILE, requires: ['feedback.status'], keywords: [
     'feedback', 'report', 'reports', 'bug', 'idea', 'from agents', 'inbox', 'watch how it works', 'tour',
   ] },
   { id: 'about', title: 'About', icon: 'info', file: SETTINGS_FILE, requires: [], keywords: [
@@ -99,17 +100,13 @@ export function searchSections(text: string, sections: readonly SectionInfo[] = 
   });
 }
 
-/** Skills also has a named Settings-device catalog, without the legacy chat/file capabilities. */
-const available = (section: SectionInfo, can: (method: MethodName) => boolean): boolean =>
-  section.requires.every(can) || (section.id === 'skills' && can('skills.catalog'));
-
 /** The pages this session may use, in order. */
 export function visibleSections(can: (method: MethodName) => boolean): SectionInfo[] {
-  return SECTIONS.filter((section) => available(section, can));
+  return SECTIONS.filter((section) => section.requires.every(can));
 }
 
 /** The page #/settings/<id> shows on this connection: itself where the session may use it, else the first it may. */
 export function resolveVisibleSection(id: string | undefined, can: (method: MethodName) => boolean): SectionInfo {
   const wanted = sectionById(id);
-  return available(wanted, can) ? wanted : visibleSections(can)[0] ?? wanted;
+  return wanted.requires.every(can) ? wanted : visibleSections(can)[0] ?? wanted;
 }

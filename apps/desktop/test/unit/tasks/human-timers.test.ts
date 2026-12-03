@@ -1,8 +1,7 @@
 // A person's timer, "Later" and repeating to-dos (F03; Quests round 20.11.2026: the ring is the to-do's own `at`, the
 // watcher pushes once when it comes – no schedule row rings): a timer's duration is its to-do's time; "Later" moves the
 // time (the to-do stays open, no receipt, nobody woken) and it rings again then; a daily timer's Done posts a receipt and
-// moves its time to the next day – its author hears only the first Done – and "Stop repeating" ends it; an older widget's
-// {event:'snoozed'} answer moves it too; a timer block posted again with its id moves the time, and "Later" or an answer on
+// moves its time to the next day – its author hears only the first Done – and "Stop repeating" ends it; a timer block posted again with its id moves the time, and "Later" or an answer on
 // the newer message reaches the same to-do; an ask block sent in a <chat> block is a to-do ("todo": false is not); a
 // To-do-only phone link may use "Later" and stop repeating; a day without a time rings at the start of work, not at
 // midnight; Repeat › Daily · Weekdays · Weekly makes a to-do repeat at its time; a timer's wall time (and a block's due
@@ -14,6 +13,7 @@ import assert from 'node:assert/strict';
 import { HUMAN_ID } from '../../../src/shared/ids.ts';
 import { uiBlocksOf } from '../../../src/shared/blocks/parse.ts';
 import { countNow, isLater } from '../../../src/shared/model/todo-later.ts';
+import { presetOf } from '../../../src/shared/model/tasks.ts';
 import { isDayOnly, nextWorkStart } from '../../../src/shared/model/day-settings.ts';
 import { addDays, wallOf, wallTime } from '../../../src/shared/text/when.ts';
 import { dayZone } from '../../../src/runtime/day/clock.ts';
@@ -33,10 +33,10 @@ function setup() {
   h.org.add(agent('ag_ava', 'Ava'));
   const chat = h.chats.create({ agentIds: ['ag_ava'], createdBy: HUMAN_ID });
   const watcher = h.ownership as unknown as { ring(): number };
-  watcher.ring(); // the rings start here
+  /** A timer Ava set in the chat (rebuild tasks P2: only a to-do that points to its message keeps that chat – its receipts go there). */
   const timer = (widget: Record<string, unknown>, title = 'Take the bread out') => h.tasks.create({
     conversationId: chat.id, title, assigneeKind: 'human', createdBy: 'ag_ava', widget: { type: 'timer', label: title, ...widget },
-  });
+  }, { anchor: h.chats.send({ conversationId: chat.id, authorId: 'ag_ava', authorKind: 'agent', body: title, silent: true }) });
   const at = (ms: number) => { h.clock.set(ms); watcher.ring(); };
   /** Pushes for the ring of a to-do (not the 'new to-do' notice). */
   const rings = (title: string) => h.notified.filter((note) => note.kind === 'todo' && note.title === title).length;
@@ -73,16 +73,6 @@ test('"Later": the time moves, the to-do stays open – no receipt, nobody woken
   h.at(start + 15 * M + 2000);
   assert.equal(h.rings('Take the bread out'), 2, 'it rings at its new time');
   assert.throws(() => h.tasks.snooze(todo.id, h.clock.now() + 1000), /at least a minute/);
-});
-
-test('an older widget\'s snooze answer moves the time instead of finishing', () => {
-  const h = setup();
-  const todo = h.timer({ duration: 'PT5M' });
-  const now = h.clock.now();
-  h.tasks.answer({ taskId: todo.id, answer: { event: 'snoozed', minutes: 15 }, by: HUMAN_ID });
-  const after = h.tasks.get(todo.id)!;
-  assert.deepEqual([after.status, after.at], ['open', now + 15 * M]);
-  assert.equal(h.receipts().length, 0);
 });
 
 test('a daily timer: Done posts a receipt and moves to the next day, its author hears only the first; Stop repeating ends it', () => {
@@ -149,12 +139,12 @@ test('an ask block an agent posts in a <chat> block is a to-do, so "Later" works
 });
 
 test('a To-do-only phone link may move a to-do later and stop repeating', () => {
-  const info = sessionInfo(createHandlerTable(), { kind: 'device', deviceId: 'dv_phone', capabilities: ['todo'], secure: false });
+  const info = sessionInfo(createHandlerTable(), { kind: 'device', deviceId: 'dv_phone', secure: false });
   assert.ok(info.allowedMethods.includes('todos.snooze'));
   assert.ok(info.allowedMethods.includes('todos.stopRepeating'));
 });
 
-test('the first ring after the update (or on a new PC) is not swallowed: the watcher\'s start marks the rings from then', () => {
+test('the first ring after the update (or on a new PC) is not swallowed: a time that comes after the watcher\'s start rings at once', () => {
   const h = harness();
   const watcher = h.ownership as unknown as { start(): () => void; ring(): number };
   const stop = watcher.start();
@@ -189,10 +179,11 @@ test('Repeat › Daily · Weekly: a timer that repeats at the to-do\'s time – 
   const day = addDays(wallOf(h.clock.now(), zone).date, 1);
   const plants = h.tasks.create({ title: 'Water the plants', assigneeKind: 'human', createdBy: HUMAN_ID, at: wallTime(day, 0, zone) });
   const daily = h.tasks.changeWidget(plants.id, 'timer', 'daily');
-  assert.deepEqual([daily.widget?.type, daily.widget?.repeat, daily.at], ['timer', 'daily', wallTime(day, 8 * 60, zone)]);
+  assert.deepEqual([daily.widget?.type, presetOf(daily.widget?.repeat), daily.at], ['timer', 'daily', wallTime(day, 8 * 60, zone)]);
+  assert.deepEqual((daily.widget?.repeat as { times?: string[] }).times, ['08:00'], 'stored as its schedule at the to-do\'s time (rebuild tasks P8)');
   const stretch = h.tasks.create({ title: 'Stretch', assigneeKind: 'human', createdBy: HUMAN_ID });
   const weekly = h.tasks.changeWidget(stretch.id, 'timer', 'weekly');
-  assert.deepEqual([weekly.widget?.repeat, weekly.at], ['weekly', nextWorkStart(h.clock.now(), zone, '08:00')]);
+  assert.deepEqual([presetOf(weekly.widget?.repeat), weekly.at], ['weekly', nextWorkStart(h.clock.now(), zone, '08:00')]);
   assert.throws(() => h.tasks.changeWidget(stretch.id, 'confirm', 'daily'), /Only a timer repeats/);
   assert.equal(h.tasks.changeWidget(stretch.id, 'confirm').widget?.repeat, undefined, 'another widget ends the repeat');
 });

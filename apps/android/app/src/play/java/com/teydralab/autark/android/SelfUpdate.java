@@ -18,5 +18,11 @@ final class SelfUpdate {
 
     static void start(Activity activity, Map<String, Object> release, UpdateBar.Progress progress, Runnable retry) {}
 
+    static void startAutomatically(Activity activity, Map<String, Object> release, UpdateBar.Progress progress, Runnable retry) {}
+
+    static void pageIdle(MainActivity activity, long id, boolean ready) {}
+
     static void resumed(Activity activity, UpdateBar.Progress progress) {}
+
+    static void maybeShowConfirm(MainActivity activity) {}
 }

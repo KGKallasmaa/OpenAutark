@@ -20,9 +20,11 @@
 // as a chip, a recording or video not bound to the 20 MB of other files; Send waits while a take records, attaches or
 // waits there); Photos & videos takes both; on a phone Take photo and Record video are the camera app's.
 // Owner 24.11.2026 (task_ec8e4ztn): a Send while a take is still heard shows the line in the chat at once (pending-sends.ts).
+// Einfach-Runde 2 (point 29): the field's height, the file picker, the mic cell and the waveform are the text field island's
+// (lib/field/), shared with a message's edit, the Tasks page's line and the feedback form.
 // Owns: input handling and when to send (the send itself: composer/send.ts). Never: message rendering or chat settings UI.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ConversationSummary, MessageLevel } from '../../shared/model/chat.ts';
 import { Icon } from '../lib/ui.tsx';
 import { useContextMenu } from '../lib/context-menu.tsx';
@@ -38,7 +40,7 @@ import { ChatSecretBar } from '../settings/SecretRows.tsx';
 import { ReplyQuote } from './ReplyQuote.tsx';
 import { draftFor, flushDraft, setReply, updateDraft } from './composer/draft.ts';
 import { sendDraft } from './composer/send.ts';
-import { addPending, pendingSends, removePending } from './pending-sends.ts';
+import { addPending, isTranscribing, removePending } from './pending-sends.ts';
 import { joinPieces } from '../lib/take-pieces.ts';
 import { dictation } from '../lib/dictation.ts';
 import { newId } from '../../shared/ids.ts';
@@ -53,15 +55,18 @@ import { ScheduleBar } from './composer/ScheduleBar.tsx';
 import { leaveScheduleMode, openScheduleMode, patchForm, scheduleDraft, scheduleModeFor } from './composer/schedule-mode.ts';
 import { scheduleSpec } from './composer/schedule-form.ts';
 import { useNextRun } from './composer/schedule-next.ts';
-import { clearDraftSpeech, dictateIntoDraft, dictating, retryTake, settleTake, transcribing } from './composer/voice.ts';
-import { MicButton, targetOf, useDictationField, waveState } from './composer/MicButton.tsx';
-import { DictationWave } from './composer/DictationWave.tsx';
+import { clearDraftSpeech, dictateIntoDraft, dictating, retryTake, settleTake, startDictation, transcribing } from './composer/voice.ts';
+import { useAutoHeight } from '../lib/field/auto-height.ts';
+import { MicCell, targetOf, useDictationField } from '../lib/field/MicCell.tsx';
+import { pickFiles } from '../lib/field/pick-files.ts';
+import { Wave, WAVE_FIELD, waveState } from '../lib/field/Wave.tsx';
 import { mentionsIn, targetAgent } from './composer/target.ts';
 import { composerControls } from './composer/controls.ts';
 import type { SpanMark } from '../../shared/voice/marks.ts';
 import { markAt } from './composer/draft-marks.ts';
 import { MarkLayer } from './composer/MarkLayer.tsx';
 import { MarkMenu } from './composer/MarkMenu.tsx';
+import { requestClipPicture } from '../pwa/clip-picture.ts';
 
 /** Preview only this take: another chat can start recording before the last piece comes back. */
 function dictationPreview(chatId: string): (() => string) | undefined {
@@ -84,8 +89,6 @@ export function Composer(props: { chat: ConversationSummary; slim?: boolean }) {
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   const [openMark, setOpenMark] = useState<SpanMark | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const imageRef = useRef<HTMLInputElement>(null);
   const [caret, setCaret] = useState(0);
   const [uploading, setUploading] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
@@ -104,13 +107,7 @@ export function Composer(props: { chat: ConversationSummary; slim?: boolean }) {
   const setText = (value: string) => updateDraft(chat.id, { text: value });
   useDictationField(chat.id, fieldRef, setCaret); // D13: the caret after a dictated take
 
-  // Auto-grow up to ~40 % of the viewport, then scroll (schedule mode: from a taller minimum, composer.css).
-  useLayoutEffect(() => {
-    const field = fieldRef.current;
-    if (!field) return;
-    field.style.height = 'auto';
-    field.style.height = `${Math.min(field.scrollHeight, Math.round(innerHeight * 0.4))}px`;
-  }, [text, scheduling]);
+  useAutoHeight(fieldRef, [text, scheduling], 'window'); // up to ~40 % of the window, then scroll (schedule mode: from a taller minimum, composer.css)
   useEffect(() => { if (scheduling) fieldRef.current?.focus(); }, [scheduling]); // opened from a menu: write the message
 
   useEffect(() => {
@@ -160,7 +157,7 @@ export function Composer(props: { chat: ConversationSummary; slim?: boolean }) {
     }
   };
 
-  const pickFiles = async (images: boolean) => {
+  const pickAttachments = async (images: boolean) => {
     if (bridge) {
       // Desktop: the native dialog; main uploads the choice by path (no bytes through here).
       try {
@@ -169,11 +166,18 @@ export function Composer(props: { chat: ConversationSummary; slim?: boolean }) {
       } catch (error) { toastError(error, 'Upload failed'); }
       return;
     }
-    (images ? imageRef : fileRef).current?.click();
+    void pickFiles({ multiple: true, ...(images ? { accept: 'image/*,video/*' } : {}) }).then(addFiles);
+  };
+
+  // task_zz5dc291: Plus › Paste picture from clipboard (the Android app reads its clipboard at the tap) attaches like a photo.
+  const pasteClipPicture = async () => {
+    const got = await requestClipPicture();
+    if (typeof got === 'string') pushToast({ title: got, tone: 'info' }, 5000);
+    else void addFiles([got]);
   };
 
   // The whole draft goes out – files, secrets, reply – also at another level (composer/send.ts).
-  const sendAs = (body: string, sentLevel: MessageLevel, clientId?: string) => sendDraft({ conversationId: chat.id, body, level: sentLevel, mentions: (sent) => mentionsIn(sent, chat), ...(clientId ? { clientId } : {}) });
+  const sendAs = (body: string, sentLevel: MessageLevel, id?: string) => sendDraft({ conversationId: chat.id, body, level: sentLevel, mentions: (sent) => mentionsIn(sent, chat), ...(id ? { id } : {}) });
 
   /** `sentLevel`: the Plus menu's "Send as important" / "Send silently" (no slash command then). */
   const send = async (sentLevel?: MessageLevel) => {
@@ -181,10 +185,10 @@ export function Composer(props: { chat: ConversationSummary; slim?: boolean }) {
     preparingSend.current = true;
     setSending(true); // also while a dictation is transcribed first (a second tap sends nothing twice)
     // Owner 24.11.2026 (task_ec8e4ztn): a Send while the take is still heard shows the line at once – the typed text and
-    // the words heard so far (PendingMessages.tsx) – instead of an empty chat until the last piece is transcribed.
-    const early = dictating.peek() === chat.id || transcribing.peek().has(chat.id) ? newId('req') : undefined;
+    // the words heard so far (MessageItem.tsx draws it as a line on its way) – instead of an empty chat until the last piece is transcribed.
+    const early = dictating.peek() === chat.id || transcribing.peek().has(chat.id) ? newId('msg') : undefined;
     if (early) addPending({
-      clientId: early, conversationId: chat.id, body: draft.peek().text.trim(), attachments: draft.peek().attachments,
+      id: early, conversationId: chat.id, body: draft.peek().text.trim(), attachments: draft.peek().attachments,
       state: 'transcribing', preview: dictationPreview(chat.id),
     });
     let ownsPreparation = true;
@@ -196,7 +200,7 @@ export function Composer(props: { chat: ConversationSummary; slim?: boolean }) {
       fieldRef.current?.focus();
     };
     const dispatch = (body: string, level: MessageLevel) => {
-      // sendDraft stages its pending row and clears the composer synchronously. The next draft
+      // sendDraft shows its line and clears the composer synchronously (the chat outbox holds the line). The next draft
       // can send now; this request's eventual completion must not unlock a newer preparation.
       const pending = sendAs(body, level, early);
       releasePreparation();
@@ -223,7 +227,7 @@ export function Composer(props: { chat: ConversationSummary; slim?: boolean }) {
       }
       await dispatch(body, sentLevel ?? draft.value.level);
     } finally {
-      if (early && pendingSends.peek().some((line) => line.clientId === early && line.state === 'transcribing')) removePending(early); // nothing went out
+      if (early && isTranscribing(chat.id, early)) removePending(chat.id, early); // nothing went out
       releasePreparation();
     }
   };
@@ -331,22 +335,20 @@ export function Composer(props: { chat: ConversationSummary; slim?: boolean }) {
         </div>
         <div class="composer-actions">
           <PlusMenu chat={chat} actions={{
-            pickFiles: () => void pickFiles(false),
-            pickImages: () => void pickFiles(true),
+            pickFiles: () => void pickAttachments(false),
+            pickImages: () => void pickAttachments(true),
+            pastePicture: () => void pasteClipPicture(),
             secret: secrets.length < 20 ? () => setSecretOpen(true) : undefined,
             makeTask: () => void makeTask(),
             ...record.actions,
             ...sendActions,
           }} />
-          <div class="composer-spacer"><DictationWave state={waveState(chat.id)} /></div>
+          <div class="composer-spacer"><Wave state={waveState(chat.id)} look={WAVE_FIELD} class="dictation-wave" /></div>
           {!props.slim && <ModelChip chat={chat} agentId={agentId} openSignal={modelSignal} />}
-          <MicButton draftKey={chat.id} field={fieldRef} onStop={() => void dictateIntoDraft()} />
+          <MicCell draftKey={chat.id} onToggle={() => void (dictating.peek() === chat.id ? dictateIntoDraft() : startDictation(chat.id, targetOf(fieldRef.current)))} />
           {primary}
         </div>
       </div>
-      <input ref={fileRef} type="file" multiple hidden onChange={(event) => { const input = event.target as HTMLInputElement; void addFiles([...(input.files ?? [])]); input.value = ''; }} />
-      <input ref={imageRef} type="file" accept="image/*,video/*" multiple hidden onChange={(event) => { const input = event.target as HTMLInputElement; void addFiles([...(input.files ?? [])]); input.value = ''; }} />
-      {record.input}
     </div>
   );
 }

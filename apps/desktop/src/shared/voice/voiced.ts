@@ -1,4 +1,4 @@
-// 24.11.2026 (owner: "Colearning Salzburg" stood at the end of a dictated message he never said – the name of the
+// 24.11.2026 (owner: "Muster Werkstatt" stood at the end of a dictated message he never said – the name of the
 // ChatGPT login that heard it): a recognizer given a piece with no speech in it – the pause before Stop, the tap on the
 // button, room noise – may write words of its own, and a model with the account behind it writes the account's name.
 // The request carried only the file and the language (plan-transcribe.ts, the app's PlanHearing.java), so the cure is
@@ -10,6 +10,8 @@
 // VOICE_LOUD outright; a piece with VOICE_MIN_MS of such frames holds voice. Steady noise, hum and digital silence
 // have no frame that rises over their own floor, a tap is shorter than VOICE_MIN_MS; quiet speech over room noise
 // (0.008 over 0.004, the take-pieces.ts case) rises by more than the ratio and stays voice.
+// Einfach-Runde 29.11.2026: one recording path (lib/microphone.ts → shared/voice/wav.ts), WAV only, silence checked once: the
+// page asks pcmHasVoice once per piece when it is cut, before anything is uploaded (ui/lib/dictation.ts) – no copy in the UI.
 // Owns: that rule. Never: decides what was said, or touches audio a person keeps (attachments keep every piece).
 
 import { parseWav } from './wav.ts';

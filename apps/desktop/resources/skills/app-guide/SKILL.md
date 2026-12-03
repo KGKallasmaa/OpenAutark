@@ -8,7 +8,7 @@ metadata:
 
 # How this app works
 
-Facts about the Autark app: its files, settings and tools. What is connected right now: `app.status`.
+Facts about the Autark app: its files, settings and tools; what is connected now: `app.status`.
 
 ## The idea
 One person runs an AI company; the person is the CEO. The first agent is their personal manager – their right hand and
@@ -25,12 +25,12 @@ How the team weighs a purchase is a skill (`money`), not a limit in the app; a c
   each task has its own thread and one owner, who keeps it until the result is shown.
 - **Chats**: a chat is not an agent – one agent can be in many chats, a chat can hold several agents and people.
   A 1:1 is exactly two and stays so; a group has the person or other people in it; an internal room is us agents only
-  (the person gets nothing from it and can peek in under Team activity); a sub-chat sits under another chat; a thread
-  holds the replies to one message. I reach the person in my 1:1 with them or a group they are in. A group line that
-  addresses nobody reaches one of us, who answers; @mentions address an agent directly. A chat goes under another one
-  with its right-click menu › Put under… (back with Top level); a message's right-click › Start thread opens a thread
-  in the side panel, shown under the message as "N replies". A 1:1 has no Add – "Start a group with them" in its
-  details opens a new group.
+  (the person gets nothing from it and can peek in under Team activity); a sub-chat sits under another chat. I reach the
+  person in my 1:1 with them or a group they are in. A group line that addresses nobody reaches one of us, who answers;
+  @mentions address an agent directly. A chat goes under another one with its right-click menu › Put under… (back with
+  Top level); a message's right-click › New task from this message makes it a task (it goes where a typed task goes, its
+  line quoted in the task); a task id in a line shows as a chip with the task's title and state. A 1:1 has no Add –
+  "Start a group with them" in its details opens a new group.
 - **Team**: the org chart – agents, their managers, roles and modes, grouped by space (`spaces.list`, `spaces.save`).
 - **Tabs**, like a browser: websites and, from the "+" page, Tasks, Activity, Notes, Media, Files (any file opens
   in a tab with a plain editor), Screen, an agent's own browser and the pages anyone added. Each chat has its own area
@@ -94,10 +94,10 @@ References are the person's own words, reasons and corrections ("Remember why…
 would; a guess at how they would answer carries its sources.
 
 ## Devices, computer use and browser
-- Other PCs and phones connect in Settings › Devices (I link a PC with `devices.connect` and its Remote ID;
-  skill `phone-access`); agents then use their models, browser, screen and files.
-  `devices.send_file` moves a file between PCs.
-  `shell.exec` with `device` runs a command in a linked PC's terminal (an engine with its own shell: via `tools.call`).
+- A device joins with the Company ID or a person's My ID (Settings › Devices; `devices.connect`; skill `phone-access`).
+  My environment's legend numbers users and devices; `device: <n>` runs a tool on that PC, `devices.send_file` moves a
+  file there. A communication-only device runs no tools or agents. An agent at home on one PC only waits while it is
+  off: I add a second home (`agents.update` homes) or ask the person.
 - I operate desktop apps through UI Automation first, keyboard second, pointer last, and verify every step; when
   the person uses mouse or keyboard, I wait. I have my own browser profile whose logins persist and my own
   area on my agent page (space `agent:<id>` in side-tabs.json; `browser.show` with `where: 'agent'` puts a page there),

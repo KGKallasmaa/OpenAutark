@@ -9,7 +9,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clickPath, dragPath, flatSteps, MAX_PATH_STEPS, movePath, pathTimeout, retime, wheelPath } from '../../../src/runtime/computer/motion.ts';
+import { clickPath, dragPath, flatSteps, MAX_PATH_STEPS, MAX_WHEEL_MS, MAX_WHEEL_NOTCHES, MAX_WHEEL_PAUSE_MS, MAX_WHEEL_PULSES, movePath, retime, wheelPath } from '../../../src/runtime/computer/motion.ts';
+import { deadlineOf } from '../../../src/runtime/computer/protocol.ts';
 import { ComputerService } from '../../../src/runtime/computer/service.ts';
 import { computerTools } from '../../../src/runtime/computer/tools.ts';
 import { isPresenceRefusal } from '../../../src/runtime/computer/presence.ts';
@@ -24,16 +25,17 @@ import { PointerHub } from '../../../src/runtime/pointers/hub.ts';
 import { MemoryLogger } from '../fakes.ts';
 import { WorkforceError } from '../../../src/shared/errors.ts';
 import { planMotion } from '../../../src/shared/model/pointer-motion.ts';
+import { DEFAULT_PACE } from '../../../src/shared/model/pointer-pace.ts';
 import { POINTER_PATH_MAX } from '../../../src/shared/model/pointers.ts';
 import { agent } from '../chat/harness.ts';
 
-type Call = { op: HelperOp; args: Record<string, unknown>; timeoutMs?: number };
+type Call = { op: HelperOp; args: Record<string, unknown>; inputMs?: number };
 
 class FakeHelper implements HelperClient {
   calls: Call[] = [];
   answers: Partial<Record<HelperOp, (args: Record<string, unknown>) => unknown>> = {};
-  async call<T>(op: HelperOp, args: Record<string, unknown> = {}, options: { timeoutMs?: number } = {}): Promise<T> {
-    this.calls.push({ op, args, timeoutMs: options.timeoutMs });
+  async call<T>(op: HelperOp, args: Record<string, unknown> = {}, options: { inputMs?: number } = {}): Promise<T> {
+    this.calls.push({ op, args, inputMs: options.inputMs });
     const answer = this.answers[op];
     return (answer ? answer(args) : { done: true }) as T;
   }
@@ -80,12 +82,12 @@ test('flatSteps: whole pixels and ms, t never falls, at most MAX_PATH_STEPS with
 test('click, move and wheel paths: from where the pointer was, the style\'s hold, dwell and double-click gap', () => {
   const human = clickPath({ x: 10, y: 10 }, { x: 600, y: 400 }, 'human', { count: 2, button: 'right', targetSize: 30 });
   assert.deepEqual([human.args.end, human.args.from, human.args.button, human.args.count], ['click', [10, 10], 'right', 2]);
-  assert.ok(human.args.pressMs! >= 55 && human.args.pressMs! <= 120, 'a hand holds the button 55–120 ms');
+  assert.ok(human.args.pressMs! >= 60 && human.args.pressMs! <= 220, 'a hand holds the button as recorded: 70–212 ms');
   assert.ok(human.args.dwellMs! >= 40 && human.args.gapMs! >= 70 && human.args.gapMs! < 110);
   assert.deepEqual(triples(human.args.steps).at(-1)!.slice(0, 2), [600, 400]);
   const travel = triples(human.args.steps).at(-1)![2];
   assert.equal(human.ms, travel + human.args.dwellMs! + 2 * human.args.pressMs! + human.args.gapMs!);
-  assert.equal(pathTimeout(human), human.ms + 10_000);
+  assert.equal(deadlineOf('path', human.ms), Math.round(human.ms) + 10_000, 'the helper\'s deadline: the path\'s length plus the op\'s own (protocol.ts DEADLINE_MS)');
   const glide = clickPath({ x: 10, y: 10 }, { x: 600, y: 400 }, 'glide');
   assert.deepEqual([glide.args.pressMs, glide.args.dwellMs, glide.args.count, glide.args.button], [25, 20, 1, 'left'], 'a glide presses briefly after a short beat');
   assert.ok(triples(glide.args.steps).at(-1)![2] <= 420);
@@ -94,6 +96,38 @@ test('click, move and wheel paths: from where the pointer was, the style\'s hold
   assert.deepEqual(movePath({ x: 0, y: 0 }, { x: 50, y: 0 }, 'glide').args.end, 'none');
   const wheel = wheelPath({ x: 0, y: 0 }, { x: 50, y: 0 }, 'glide', 0, -3);
   assert.deepEqual([wheel.args.end, wheel.args.dx, wheel.args.dy], ['wheel', 0, -3]);
+  assert.equal(wheel.args.wheel, undefined, 'a glide stays one request');
+});
+
+test('human wheel: whole-notch impulses that sum to dy, on time, within the helper limits, another series each run', () => {
+  const series = new Set<string>();
+  for (let run = 0; run < 6; run += 1) {
+    const planned = wheelPath({ x: 5, y: 5 + run }, { x: 400, y: 300 }, 'human', 0, 12);
+    const pulses = triples(planned.args.wheel!);
+    assert.ok(pulses.length >= 1 && pulses.length <= MAX_WHEEL_PULSES);
+    assert.equal(pulses.reduce((sum, [, , n]) => sum + n!, 0), 12, 'the notches add up');
+    assert.ok(pulses.every(([, dx, n], i) => dx === 0 && Number.isInteger(n) && Math.abs(n!) <= MAX_WHEEL_NOTCHES && (i === 0 || pulses[i - 1]![0]! <= pulses[i]![0]!)));
+    assert.ok(pulses.at(-1)![0]! <= MAX_WHEEL_MS);
+    // Rounded times: a gap may exceed the cap by the rounding of its two ends.
+    // At computer use's default pace (0.5) the cap is 75 ms: MAX_WHEEL_PAUSE_MS × pace.
+    assert.ok(pulses.every(([time], i) => time! - (i ? pulses[i - 1]![0]! : 0) <= MAX_WHEEL_PAUSE_MS * DEFAULT_PACE.computer + 1), 'no reading pause is replayed');
+    assert.ok(planned.ms >= pulses.at(-1)![0]! + triples(planned.args.steps).at(-1)![2]!, 'the helper timeout covers the series');
+    series.add(JSON.stringify(pulses));
+  }
+  assert.ok(series.size > 1, 'the same wheel turn is not the same every time');
+  const up = triples(wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, -7).args.wheel!);
+  assert.equal(up.reduce((sum, [, , n]) => sum + n!, 0), -7);
+  assert.equal(wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 3, 5).args.wheel, undefined, 'a horizontal turn stays one request');
+  assert.equal(wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 0).args.wheel, undefined, 'nothing to turn');
+  assert.equal(wheelPath(undefined, { x: 9, y: 9 }, 'instant', 0, 4).args.wheel, undefined);
+  const slow = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 0.5).args.wheel!;
+  const normal = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 1).args.wheel!;
+  assert.ok(slow.length >= 3 && normal.length >= 3);
+  const gaps = (wheel: number[]) => triples(wheel).map(([time], i, all) => time! - (i ? all[i - 1]![0]! : 0));
+  assert.ok(Math.max(...gaps(normal)) <= MAX_WHEEL_PAUSE_MS + 1 && Math.max(...gaps(slow)) <= MAX_WHEEL_PAUSE_MS * 0.5 + 1, 'the cap scales with the pace: 150 ms at 1, 75 ms at 0.5');
+  // At twice the time some recorded series outlast the helper's limit: those stay one request.
+  const long = wheelPath({ x: 0, y: 0 }, { x: 9, y: 9 }, 'human', 0, 12, 2).args.wheel;
+  assert.ok(!long || long.at(-3)! <= MAX_WHEEL_MS);
 });
 
 test('drags: to the start, pressed, along a path that never overshoots, as long as asked', () => {
@@ -121,7 +155,7 @@ test('ComputerService: a glide click reads the pointer, then replays the whole p
   const steps = triples(path.args.steps as number[]);
   assert.ok(steps.length > 3 && steps[0]![2] > 0);
   assert.deepEqual(steps.at(-1)!.slice(0, 2), [640, 360]);
-  assert.ok(path.timeoutMs! >= steps.at(-1)![2] + 10_000, 'the helper gets the path\'s time plus a margin');
+  assert.ok(path.inputMs! >= steps.at(-1)![2], 'the call names the path\'s time; its deadline adds the op\'s own (protocol.ts)');
   assert.deepEqual([done.x, done.y, done.window], [640, 360, 77]);
 
   await r.computer.click({ x: 640, y: 360, motion: 'instant' });
@@ -166,7 +200,7 @@ test('an element click travels to the observed element; the helper bends the pat
   const path = act.args.path as { steps: number[]; from: number[]; count: number; end: string };
   assert.deepEqual([act.args.action, act.args.expectName, path.from, path.count], ['double_click', 'Export', [100, 100], 2]);
   assert.deepEqual(triples(path.steps).at(-1)!.slice(0, 2), [440, 315], 'planned to the observed centre');
-  assert.ok(act.timeoutMs! > 30_000, 'the path\'s time on top');
+  assert.ok(act.inputMs! > 0, 'the path\'s time on top of the act deadline');
   await r.computer.act({ ref: 'e2', action: 'click', caller: ada, motion: 'instant', settleMs: 0 });
   assert.equal(r.helper.last('act').args.path, undefined, 'instant: the helper jumps as before');
   await r.computer.act({ ref: 'e2', action: 'invoke', caller: ada, settleMs: 0 });

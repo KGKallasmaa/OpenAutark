@@ -10,7 +10,7 @@
 // admission; an agent runs at most SPLIT_LIMITS.runningPerAgent (4) of its parts at a time.
 // B-057 S12 (dispatch-lanes.ts): an agent's splits run on lanes of their own beside its main lane (startSplit – started at
 // once, or 'busy' at its own four, dispatch-lanes.ts); every lane's end fires the waiting splits (onLaneFree); haltAll and stop() cover the lanes; interrupt() never stops a
-// split (the person's Stop in a chat ends them through the split service – rpc/handlers/chats.ts messages.stop), but every
+// split (the person's Stop in a chat ends them through the split service – rpc/handlers/messages.ts messages.stop), but every
 // person's Stop of a turn stops the groups it split that have not started, at once (split-stop.ts);
 // urgent/steer/relay and the quiet pickup address the main lane only; B-083: tell() and continueNow() reach split lanes too (dispatch-lanes.ts).
 // Lines for an agent whose main turn runs – urgent(), steer(), hear(), relay(): dispatch-incoming.ts.
@@ -34,17 +34,15 @@
 // lines, their tasks' results) goes back to the queue and the agent waits for those turns – when one ended,
 // handOver() pumps it (event-driven, `awaiting`); an urgent pick never waits. A hand-over or follow-up group (handoff, retry or review
 // only) of a finished task is settled without a turn, and a hand-over the agent already answered in its chat without it carries answeredNote.
-// KI-Runde 17.11.2026 (the context fold, agents/context-fold.ts): a main-lane turn that ended done and whose session calls for a
-// fold (RunEntry.fold) is followed by the fold's turn, before the agent's own queued work – it waits only for a wake a person
-// caused or a call the agent takes part in (foldWaitsFor), for its parts and for the person's Stop of that turn (foldAfter); a
-// fold that cannot start now is not kept, the next turn's end asks again. While a fold's turn runs it takes no line: a person's
-// line for the agent cuts it at its next tool boundary and runs as its own turn (nothing is marked then); a person's line for
-// someone else, a colleague's line (a push line too) and an urgent task wait the one turn it takes, and no live voice is
-// relayed into it.
 // Linked PCs (owner 31.10.2026): an agent runs on its home PC – one whose home is another CEO PC starts no turn and no
 // quiet pickup here; its due wakes go there (devices/sync/home.ts homeElsewhere, rows.ts hands them over). Umzug 21.11.2026:
 // leave() ends what an agent runs here once it moved to another PC (agents/move.ts); one that just came here starts no
 // turn while it waits for the hand-over from the PC it came from (isArriving).
+// Einfach-Runde 2 point 3 (30.11.2026): before it claims, the account gate (dispatch-gate.ts) asks whether routing could take
+// an account now – no: nothing is claimed, the wakes stay due and the agent is held until an account or model event or the
+// first account's free time hands it back (pumped, the split lanes fired); a split lane asks the same gate.
+// identity-sync P9 (30.11.2026): a device that is communication only starts no turn – the wakes wait until the flag goes
+// off (numbers.changed) or the agent gets another home (devices/comm-only.ts; STATUS.md says which agent waits).
 // Owns: when and what runs – pump gates, interrupt/stop, held (paused) agents, the idle moment.
 // Never: runs two main-lane turns for one agent, drops wakes of a paused agent, or polls.
 
@@ -58,6 +56,7 @@ import {
 } from './dispatch-groups.ts';
 import { hasPerson, type SteerResult } from './dispatch-steer.ts';
 import { FoldRetries } from './dispatch-fold.ts'; // B-080
+import { AccountGate } from './dispatch-gate.ts'; // Einfach-Runde 2 point 3
 import { IncomingLines, SETTLE_MS, taskOf } from './dispatch-incoming.ts';
 import { LiveStatus } from './dispatch-live.ts';
 import { abortTurn, RunningTurns, setModelInTurn, type RunEntry, type TurnDeps } from './dispatch-runs.ts';
@@ -70,8 +69,7 @@ import { homeElsewhere } from '../devices/sync/home.ts';
 import { fromEmployer } from '../devices/sync/employee.ts';
 import { noteAway } from './dispatch-wait-lines.ts'; // B-079: why a line waits, in its chat
 import { isArriving } from './move.ts'; // Umzug 21.11.2026
-import type { FoldWhy } from './compaction-policy.ts';
-import { foldWaitsFor } from './context-fold.ts'; // KI-Runde 17.11.2026: what holds a context fold back
+import { commOnlyHere } from '../devices/comm-only.ts'; // identity-sync P9
 
 export class DispatcherImpl implements Dispatcher {
   private readonly deps: TurnDeps;
@@ -87,6 +85,7 @@ export class DispatcherImpl implements Dispatcher {
   private told = 0; // B-083: each note its own fold (a retry re-sends that note only)
   private readonly live: LiveStatus;
   private readonly lines: IncomingLines; // urgent/steer/hear/relay into a running turn (dispatch-incoming.ts)
+  private readonly accounts: AccountGate; // Einfach-Runde 2 point 3: no claim while no account can run a turn (dispatch-gate.ts)
   private readonly unsubscribe: Array<() => void> = [];
   private started = false;
   private paused = false;
@@ -95,11 +94,14 @@ export class DispatcherImpl implements Dispatcher {
   constructor(deps: TurnDeps) {
     this.deps = deps;
     this.live = new LiveStatus(deps.services, () => this.activity());
-    this.runs = new RunningTurns(deps, this.live, (agentId, split, ended) => this.handOver(agentId, split, ended));
+    this.runs = new RunningTurns(deps, this.live, (agentId, split) => this.handOver(agentId, split), (agentId) => this.accounts.usable(agentId));
+    // Einfach-Runde 2 point 3: an agent held for an account runs again the moment one can run it – its wakes and its parts.
+    this.accounts = new AccountGate(deps.services, (agentIds) => { for (const id of agentIds) this.pump(id); this.lanes.fire(); }, deps.timers);
     this.lanes = new SplitLanes({
       services: deps.services, runs: this.runs,
       gate: () => (this.halted ? 'refused' : !this.started || this.paused ? 'busy' : 'ok'),
       hold: (agentId) => { this.held.add(agentId); },
+      accounts: (agentId) => this.accounts.allows(agentId),
     });
     this.lines = new IncomingLines(deps, this.runs, this.folds, this.urgentPick);
   }
@@ -111,11 +113,18 @@ export class DispatcherImpl implements Dispatcher {
     this.started = true;
     const services = this.deps.services();
     this.shutdownRuns(services, []); // running again here: nothing is cut off any more
-    this.live.attach();
+    this.accounts.start(); // Einfach-Runde 2 point 3: account and model events hand held agents back
     // Immediate wakes (delivery → wakes.wake, due now) reach us through the scheduler's
     // wakes.onChange subscription in a microtask batch; future ones through its single timer.
     this.unsubscribe.push(services.scheduler.onDueWakes((agentIds) => { for (const id of agentIds) this.pump(id); }));
     this.unsubscribe.push(services.bus.on('agent.upserted', (agent) => this.onAgentChanged(agent)));
+    let commOnly = commOnlyHere(services.db); // identity-sync P9: once this device takes tools and agents again, what waited runs
+    this.unsubscribe.push(services.bus.on('numbers.changed', (change) => {
+      if (change?.list !== 'devices') return;
+      const was = commOnly;
+      commOnly = commOnlyHere(services.db);
+      if (was && !commOnly) this.resumeQueue();
+    }));
     for (const id of services.wakes.dueAgents()) this.pump(id);
     // K4 round 3: quiet lines still open from before the start – every agent not working now picks them up a little later.
     for (const agent of services.org.list()) if (!this.runs.has(agent.id)) this.idle(agent.id, QUIET_DELAY_MS);
@@ -126,6 +135,7 @@ export class DispatcherImpl implements Dispatcher {
   async stop(): Promise<void> {
     this.started = false;
     this.folds.stop(); // B-080
+    this.accounts.stop(); // held agents' wakes stay queued: start() pumps every agent with due wakes
     for (const off of this.unsubscribe.splice(0)) off();
     this.held.clear();
     this.awaiting.clear(); // their wakes stay queued: start() pumps every agent with due wakes
@@ -211,7 +221,7 @@ export class DispatcherImpl implements Dispatcher {
     if (lane?.split) return lane.agentId === agentId && !lane.controller.signal.aborted && target !== undefined // B-083: inside its turn or not at all
       && switchLane(this.deps.services(), lane, target, (text) => { void this.tell(agentId, runId, text); });
     const entry = this.runs.get(agentId);
-    if (!entry || entry.runId !== runId || entry.controller.signal.aborted || !entry.conversationId || entry.reason === 'fold') return false; // a context fold's turn stays on its session's model: nothing continues it elsewhere
+    if (!entry || entry.runId !== runId || entry.controller.signal.aborted || !entry.conversationId) return false;
     if (target && entry.route?.model === target.modelId && (target.effort === undefined || target.effort === entry.route.effort)) return true; // B-080 wave 3: already on it – no switch, no cut; the stored request stays
     const conversationId = entry.conversationId;
     const cut = () => entry.boundary.at(() => {
@@ -239,7 +249,7 @@ export class DispatcherImpl implements Dispatcher {
     const cut = () => {
       if (!entry || entry.controller.signal.aborted || this.runs.get(agentId) !== entry) return;
       const { conversationId, taskId } = entry;
-      if (entry.reason !== 'fold') this.deps.services().wakes.wake({ agentId, reason: entry.reason, conversationId, taskId, note, coalesceKey: `moved:${conversationId ?? ''}:${taskId ?? ''}` });
+      this.deps.services().wakes.wake({ agentId, reason: entry.reason, conversationId, taskId, note, coalesceKey: `moved:${conversationId ?? ''}:${taskId ?? ''}` });
       abortTurn(entry, 'I moved to another PC.', 'urgent', 'release');
     };
     if (entry && entry.runId === ownRun) entry.boundary.at(cut);
@@ -255,6 +265,9 @@ export class DispatcherImpl implements Dispatcher {
   }
 
   activity(): AgentActivity[] { return this.runs.activity(); }
+
+  /** Einfach-Runde 2 point 3: could routing take an account for this agent now (dispatch-gate.ts)? */
+  accountsUsable(agentId: string): boolean { return this.accounts.usable(agentId); }
 
   /** B-080: how many of its parts an agent runs at once – the one bound on parallel turns (system.resources shows it). */
   capacity(): number { return SPLIT_LIMITS.runningPerAgent; }
@@ -285,6 +298,7 @@ export class DispatcherImpl implements Dispatcher {
       if (home && fromEmployer(services.db, agentId)) { services.wakes.done(services.wakes.claim(agentId).map((wake) => wake.id)); return false; } // 21.11.2026: my employer's agent – the company delivers the line itself
       if (home) { noteAway(services, agentId, home, this.awayTold); return false; } // its home PC runs it: the wakes stay unclaimed for the hand-over
       if (isArriving(services, agentId)) return false; // Umzug 21.11.2026: it just came here – its first turn waits for the PC it came from (agents/move.ts)
+      if (commOnlyHere(services.db)) return false; // identity-sync P9: no agent turn on a communication-only device – its wakes wait (STATUS.md names it)
       return this.pumpNow(services, agentId);
     } catch (error) {
       services.log.error('dispatcher pump failed', { agentId, error: String(error) });
@@ -306,6 +320,7 @@ export class DispatcherImpl implements Dispatcher {
       this.held.add(agentId); // paused by the human or a manager: wakes wait (onAgentChanged)
       return false;
     }
+    if (!this.accounts.allows(agentId)) return false; // Einfach-Runde 2 point 3: nothing claimed – its wakes wait for an account (dispatch-gate.ts)
 
     const wakes = services.wakes.claim(agentId);
     if (!wakes.length) return false;
@@ -342,38 +357,15 @@ export class DispatcherImpl implements Dispatcher {
   }
 
   /** A turn of `agentId` ended and its wakes are settled (dispatch-runs.ts): its next turn and the colleagues it answered; every lane's end starts waiting splits (there are no global places; a split whose start failed is tried again). */
-  private handOver(agentId: string, split: boolean, ended: RunEntry): void {
+  private handOver(agentId: string, split: boolean): void {
     if (split) { this.lanes.fire(); return; }
     const stopped = this.stopped.delete(agentId);
     const answering = this.awaiting.get(agentId); // B-050: the colleagues its turn wrote to answer now
     this.awaiting.delete(agentId);
-    // The fold runs before the agent's own background work: that work then reads the small context (KI-Runde 17.11.2026).
-    if (stopped || ended.fold === undefined || !this.foldAfter(ended, ended.fold)) this.pump(agentId);
+    this.pump(agentId);
     for (const id of answering ?? []) this.pump(id);
     if (!stopped && !this.runs.has(agentId)) this.idle(agentId);
     this.lanes.fire(); // B-080 review: also the retry for a split whose start failed with 'busy' (no other lane may end soon)
-  }
-
-  /**
-   * KI-Runde 17.11.2026: the context fold after a turn whose session calls for one – it runs before the agent's own queued
-   * work, and waits only for a wake a person caused or a call the agent takes part in (context-fold.ts foldWaitsFor) and for
-   * its parts. True when it started; else nothing is kept and the next turn's end asks again.
-   */
-  private foldAfter(ended: RunEntry, why: FoldWhy): boolean {
-    const agentId = ended.agentId;
-    if (!this.started || this.paused || this.halted || this.runs.has(agentId) || this.runs.lanes(agentId).length) return false;
-    const services = this.deps.services();
-    try {
-      const agent = services.org.get(agentId);
-      if (!agent || agent.archivedAt || agent.status === 'paused' || homeElsewhere(services, agentId)) return false;
-      const waits = foldWaitsFor(services, agentId);
-      if (waits) return false; // a person's line, answer or approval, or a live call: that goes first
-      this.runs.fold(services, ended, why);
-      return true;
-    } catch (error) {
-      services.log.warn('the context fold did not start', { agentId, error: String(error) });
-      return false;
-    }
   }
 
   /** K4: the agent finished and nothing is due for it – the person's quiet lines it has not seen get a review wake (chat/quiet-pickup.ts), `delayMs` later. */

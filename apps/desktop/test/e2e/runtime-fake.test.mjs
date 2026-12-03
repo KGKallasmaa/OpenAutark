@@ -1,13 +1,14 @@
 // End-to-end: the real headless runtime (built app/runtime-cli.mjs) with the deterministic fake
 // engine, driven over the real WebSocket RPC – the same path the PWA and phone use.
 // Covers: seed manager, model catalog, chat → agent reply (posted as one final message), an agent tool call
-// creating a task, an agent ask block marked "todo": true or important (B-078 D9: plain blocks stay quick replies)
-// becoming a human to-do with the right widget, the human's
+// creating a task (its origin the chat – tasks rebuild P2: a task never enters a chat), an agent ask block marked
+// "todo": true or important (B-078 D9: plain blocks stay quick replies) becoming a human to-do with the right widget, the human's
 // answer completing the to-do and waking the agent with the person's own line (B-076; F06: the recording attached
 // to that line and its stored path in the woken input), the person declining a to-do ("Can't do
 // this…", F06: dropped, the agent woken with their line "I can't do this: <reason>"), an agent's mini-app to-do
 // (```app todo=true, F01) reaching the For-you list and finishing through blocks.answer (what its
-// wf.complete sends) with the line "Done in mini-app" and its data, a free-text to-do as a plain Done (no guessing), schedules,
+// wf.complete sends) with the line "Done in mini-app" and its data, a free-text to-do as a plain Done (no guessing; tasks
+// rebuild P5: a typed line without a time or "Only me" goes to the person's assistant), schedules,
 // knowledge, an agent's own task getting a quiet turn of its own with its continuations bounded (tasks/ownership.ts: a
 // text-only echo turn did nothing, so the next waits a minute – never a 1-second loop; B-047 D4: its answer stays in
 // the run journal; B-075: its silent live row goes at its end), and a clean shutdown.
@@ -54,11 +55,12 @@ test('agent OS end-to-end over WebSocket RPC with the fake engine', { timeout: 3
     assert.match(reply.body, /Hello team/);
   });
 
-  await t.test('agent tool call creates a task anchored in the chat', async () => {
+  await t.test('agent tool call creates a task started from the chat', async () => {
     await client.call('messages.send', { conversationId: chat.id, body: 'Plan it [[tool:tasks.add {"title":"Draft launch plan"}]]' });
     const task = await client.waitFor('task.upserted', (item) => item.title === 'Draft launch plan', 90_000);
-    assert.equal(task.conversationId, chat.id);
-    const tasks = await client.call('tasks.list', { conversationId: chat.id });
+    assert.equal(task.origin?.source, `chat:${chat.id}`, 'the chat is its origin');
+    assert.equal(task.conversationId, undefined, 'it lives in no chat');
+    const tasks = await client.call('tasks.list', {});
     assert.ok(tasks.some((item) => item.id === task.id));
   });
 
@@ -110,12 +112,16 @@ test('agent OS end-to-end over WebSocket RPC with the fake engine', { timeout: 3
     await client.waitFor(MESSAGE_EVENTS, finalFrom(chat.id, manager.id, /Done in mini-app\ntake: 1/), 90_000);
   });
 
-  await t.test('a typed line is a plain Done – no guessing of widgets or times (tasks/quick.ts)', async () => {
-    const { task: reminder } = await client.call('tasks.quickCreate', { text: 'Remind me at 17:00 to call the bank' });
-    assert.equal(reminder.widget?.type, 'confirm');
+  await t.test('a typed line is a plain Done – no guessing of widgets (tasks/quick.ts through the one task door)', async () => {
+    const [reminder] = (await client.call('tasks.addLine', { text: 'Remind me at 17:00 to call the bank', clientId: 'e2e-reminder' })).tasks;
+    assert.equal(reminder.widget?.type, 'confirm', 'a line with its time is the person\'s own to-do');
     assert.equal(reminder.assigneeKind, 'human');
-    const { task: recording } = await client.call('tasks.quickCreate', { text: 'Record the intro video for the course' });
+    const [recording] = (await client.call('tasks.addLine', { text: 'Record the intro video for the course', private: true, clientId: 'e2e-recording' })).tasks;
     assert.equal(recording.widget?.type, 'confirm', 'another widget is picked with "Show as…" or by an agent');
+    assert.equal(recording.assigneeKind, 'human', '"Only me" keeps it the person\'s');
+    const result = await client.call('tasks.addLine', { text: 'Find three sticker printers', clientId: 'e2e-assistant' });
+    assert.deepEqual([result.tasks[0].assigneeKind, result.tasks[0].widget], ['agent', undefined], 'a line without a time goes to the assistant');
+    await client.call('tasks.finish', { id: result.tasks[0].id, status: 'dropped' }); // the echo would keep working on it
   });
 
   await t.test('agent self-reminder becomes a visible schedule', async () => {
@@ -124,12 +130,6 @@ test('agent OS end-to-end over WebSocket RPC with the fake engine', { timeout: 3
     await client.waitFor(MESSAGE_EVENTS, finalFrom(chat.id, manager.id, /tasks\.remind/), 90_000);
     const schedules = await client.call('schedules.list', { ownerId: manager.id });
     assert.ok(schedules.length >= 1, 'the reminder is listed');
-  });
-
-  await t.test('knowledge round trip', async () => {
-    const item = await client.call('knowledge.save', { title: 'Brand color', body: 'Our brand color is teal.', scope: 'global', kind: 'fact' });
-    const hits = await client.call('knowledge.search', { text: 'brand color', limit: 3 });
-    assert.ok(hits.some((hit) => hit.item.id === item.id));
   });
 
   await t.test('an own task gets a quiet turn of its own; its continuations stay bounded', { timeout: 150_000 }, async () => {

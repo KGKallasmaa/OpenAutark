@@ -4,13 +4,11 @@
 // the handler table, replies `{id, result}` / `{id, error}` and pushes bus events to the
 // connections subscribed to the event's topic and allowed to see it, each with the payload its
 // scope may see (scopes.ts).
-// Every handler runs as its caller (rpc/caller.ts: the scope, and the address of a tokenless
-// call) so code further down can narrow what that caller's answer may do (DEV5B).
+// Every handler runs as its caller (rpc/caller.ts: the scope) so code further down can narrow what that caller's answer may do (DEV5B).
 // Owns: dispatch, per-connection state (topics, abort signal, in-flight cap), event fan-out
-// (incl. `run.item` → `runs:<agentId>`, and `agent.activity` with the other PCs' runs added – F10), the KEPT events'
-// last state and closing connections of revoked devices. The
-// tokenless `POST /rpc` route is served by rpc/tokenless.ts on this server's table.
-// Roles: the owner and the owner's paired phones (scope kind 'device', the CEO's) see everything their
+// (incl. `run.item` → `runs:<agentId>`, and `agent.activity` as chat/live.ts allActivity: each running run's step and
+// chats, the other PCs' runs added – F10), the KEPT events'
+// last state and closing connections of revoked devices.// Roles: the owner and the owner's paired phones (scope kind 'device', the CEO's) see everything their
 // tier allows (scopes.ts); an employee's device (scope kind 'person') gets only what
 // runtime/people/events.ts lets through (the chats they are a member of, their tasks, their colleagues),
 // seen from the person's perspective, and loses its connection when its token or person ends
@@ -39,10 +37,8 @@ import { parseFrame } from './connection.ts';
 import type { RpcConnection } from './connection.ts';
 import type { RpcExtras } from './extras.ts';
 import { createHandlerTable } from './handlers/index.ts';
-import { deviceAgent, mayReceive, visibleData } from './scopes.ts';
-import type { Agent } from '../../shared/model/org.ts';
+import { mayReceive, visibleData } from './scopes.ts';
 import { scopeDenial, secureScope } from './table.ts';
-import { serveTokenless, type HttpCallMeta } from './tokenless.ts';
 import { personMayReceive, personRemoval, personRights, personView } from '../people/events.ts';
 import type { Person } from '../../shared/model/people.ts';
 import type { HandlerContext, HandlerTable } from './table.ts';
@@ -71,8 +67,6 @@ interface Client {
   closed: boolean;
   /** F-52: a person's rights when the connection was attached (people/events.ts personRights). */
   rights?: string;
-  /** A device's agents as last sent on this connection (scopes.ts deviceAgent). */
-  agents?: Map<string, string>;
   detach(): void;
 }
 
@@ -154,17 +148,6 @@ export class RpcServer {
     }
   }
 
-  /**
-   * The unauthenticated `POST /rpc` route: only the TOKENLESS methods – pairing a new
-   * phone/browser by link, or asking this PC for access and waiting for the answer (DEV5B).
-   * `meta` carries the caller's address (per-address limits) and ends a long wait when the page goes.
-   */
-  handleHttp(frame: unknown, meta: HttpCallMeta = {}): Promise<RpcResponse> {
-    return serveTokenless(frame, meta, {
-      table: this.table, context: (scope, signal) => this.context(scope, new Set(), signal), errorData: (error, method) => this.errorData(error, method),
-    });
-  }
-
   // ------------------------------------------------------------------ requests
 
   private receive(client: Client, data: unknown): void {
@@ -183,15 +166,22 @@ export class RpcServer {
     client.inflight++;
     const before = request.method === 'events.subscribe' ? new Set(client.topics) : undefined;
     let reply: RpcResponse;
+    let replied = false;
     try {
-      const result = await this.dispatch(request.method, request.params, this.context(client.scope, client.topics, client.abort.signal));
+      const ctx = this.context(client.scope, client.topics, client.abort.signal);
+      ctx.replyNow = (result) => {
+        if (replied) return;
+        replied = true;
+        this.send(client, { id: request.id, result: result ?? null });
+      };
+      const result = await this.dispatch(request.method, request.params, ctx);
       reply = { id: request.id, result: result ?? null };
     } catch (error) {
       reply = { id: request.id, error: this.errorData(error, typeof request.method === 'string' ? request.method : '?') };
     } finally {
       client.inflight--;
     }
-    if (client.closed) return;
+    if (replied || client.closed) return;
     this.send(client, reply);
     if (before) this.sendKept(client, before);
   }
@@ -209,7 +199,7 @@ export class RpcServer {
     if (typeof method !== 'string' || !method || method.length > 80) throw new WorkforceError('bad_request', 'Invalid method name.');
     const entry = this.table.get(method);
     if (!entry) throw new WorkforceError('not_found', 'Unknown method.', { details: { method } });
-    const denial = scopeDenial(entry.scope, ctx.scope);
+    const denial = scopeDenial(entry.rule, ctx.scope);
     if (denial === 'insecure') throw new WorkforceError('forbidden', 'Open the HTTPS address to do this.', { details: { method, needsSecure: true } });
     if (denial) throw new WorkforceError('forbidden', 'This device is not allowed to do that.', { details: { method } });
     return await withCaller({ scope: ctx.scope }, () => entry.handler(params as never, ctx));
@@ -248,7 +238,7 @@ export class RpcServer {
 
   private forward(event: EventName, data: unknown): void {
     if (event === 'run.upserted') this.rememberRun(data as Run);
-    if (event === 'device.upserted' || event === 'device.removed') this.dropRevoked(event, data);
+    if (event === 'device.upserted') this.dropRevoked(data as Device);
     if (event === 'person.upserted' || event === 'settings.updated') this.dropPeople(event === 'person.upserted' ? data as Person : undefined); // revoked or rights changed
     if (!this.clients.size) return;
     let topic: Topic;
@@ -261,7 +251,7 @@ export class RpcServer {
     } else {
       topic = topicOf(event, data);
     }
-    // F10 (16.11.2026): windows and phones hear this PC's running runs with those of the person's other PCs (chat/live.ts).
+    // Windows and phones hear the running runs with their steps and chats, this PC's and the person's other PCs' (chat/live.ts).
     if (event === 'agent.activity') data = { active: allActivity(this.deps.services().bus, (data as { active: AgentActivity[] }).active) };
     const shared: { frame?: RpcEvent } = {};
     for (const client of this.clients) {
@@ -273,10 +263,6 @@ export class RpcServer {
   private deliver(client: Client, topic: Topic, event: EventName, data: unknown, shared: { frame?: RpcEvent } = {}): void {
     if (client.scope.kind === 'person') { this.forwardPerson(client, topic, event, data); return; }
     if (!mayReceive(client.scope, topic, event, data)) return;
-    if (event === 'agent.upserted' && client.scope.kind === 'device') { // a phone: no SYSTEM.md again for a status change
-      this.send(client, { event, data: deviceAgent(client.agents ??= new Map(), data as Agent) });
-      return;
-    }
     const visible = visibleData(client.scope, event, data); // per-scope payload (an external agent's messages)
     this.send(client, visible === data ? (shared.frame ??= { event, data }) : { event, data: visible });
   }
@@ -349,10 +335,9 @@ export class RpcServer {
   }
 
   /** A revoked or removed phone/browser loses its live connections immediately, not at the next reconnect. */
-  private dropRevoked(event: EventName, data: unknown): void {
-    const device = data as Partial<Device> | undefined;
-    if (!device?.id || (event === 'device.upserted' && device.status !== 'revoked' && !device.revokedAt)) return;
-    for (const client of [...this.clients]) if (client.scope.kind === 'device' && client.scope.deviceId === device.id) this.drop(client);
+  private dropRevoked(device: Partial<Device> | undefined): void {
+    if (!device?.id || (device.status !== 'revoked' && !device.revokedAt)) return;
+    for (const client of [...this.clients]) if ((client.scope.kind === 'device' || client.scope.kind === 'person') && client.scope.deviceId === device.id) this.drop(client); // P8: a person's phone too
   }
 
   private log(): Logger | undefined {

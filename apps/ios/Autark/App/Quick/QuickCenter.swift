@@ -1,10 +1,13 @@
 // Owns: the app's side of every quick way in – the Live Activity's buttons (answer, Pause / Continue / Stop), the Control Center and
 // Lock Screen buttons (open, newest screenshot, dictation), the App Intents of Shortcuts / Action button / Back Tap / Siri (send a
-// screenshot, a reply, open a chat) and the share extension's posts – each over the app's own socket to the PC (AppModel.useLink, the
-// core's UseLink): it starts the connection when iOS launched the app in the background for an intent, waits until the PC answered
-// attach, then sends (QuickSend). The last chat a post went to is remembered (the default of the next one) and the chat list is kept in
-// the App Group folder for the share extension's pick (ShareInbox; without a signed App Group the app's own folder).
-// Never: sends without a chat, or reads the photo library before the person allowed it once in the app.
+// screenshot, a reply, open a chat) and the share extension's posts – each as the app's own calls on the company's one link (AppModel.useLink,
+// the core's UseLink over PageLink): it starts the connection when iOS launched the app in the background for an intent, waits until a
+// device of the company answered attach, then sends (QuickSend). Einfach-Runde 2 point 23 (30.11.2026): what has no chosen chat – the dictation, a screenshot – is a
+// task through tasks.addLine, kept first as a post in the inbox with its fixed client id (post), so it arrives once the link stands,
+// also after a restart; a reply and a share into a chosen chat stay chat lines. The last chat a post went to is remembered (the
+// default of the next one) and the chat list is kept in the App Group folder for the share extension's pick (ShareInbox; without a
+// signed App Group the app's own folder).
+// Never: sends a chat line without a chat, or reads the photo library before the person allowed it once in the app.
 import Foundation
 import Photos
 import UIKit
@@ -47,12 +50,11 @@ enum QuickCenter {
         case .open(let chat):
             await MainActor.run { AppModel.shared.openChat(chat) }
         case .screenshot:
-            await MainActor.run { AppModel.shared.openChat(lastChat?.id) }
+            await MainActor.run { AppModel.shared.openChat(nil) }
             do {
                 let shot = try await newestScreenshot()
-                let chat = try await sendTarget(nil)
-                try await send(chat: chat, text: "", files: [shot])
-                await MainActor.run { AppModel.shared.quickNote = "Screenshot sent to \(chat.title)." }
+                let went = try await post(text: "", files: [shot])
+                await MainActor.run { AppModel.shared.quickNote = went ? "Screenshot sent to Autark as a task." : keptNote }
             } catch {
                 await MainActor.run { AppModel.shared.quickNote = (error as? AutarkError)?.message ?? error.localizedDescription }
             }
@@ -61,7 +63,7 @@ enum QuickCenter {
         }
     }
 
-    /// The app's model with its socket up (started when iOS launched the app for this), or nil when the PC did not answer in time.
+    /// The app's model with its link up (started when iOS launched the app for this), or nil when no device answered in time.
     static func linkedModel() async -> AppModel? {
         let link = await MainActor.run { () -> UseLink? in AppModel.shared.ensureStarted(); return AppModel.shared.useLink }
         guard let link = link else { return nil }
@@ -70,10 +72,10 @@ enum QuickCenter {
         return await MainActor.run { AppModel.shared }
     }
 
-    /// The socket to the PC, up; throws when there is none.
+    /// The app's calls on the link, up; throws when there is none.
     static func caller() async throws -> UseLink {
         guard let model = await linkedModel(), let link = await MainActor.run(body: { model.useLink }) else {
-            throw AutarkError("Autark could not reach your PC. Open the app once it is paired and online.")
+            throw AutarkError("Autark could not reach a device of the company. Open the app once it is paired and online.")
         }
         return link
     }
@@ -98,15 +100,29 @@ enum QuickCenter {
         throw AutarkError("Pick a chat first – Autark knows none yet.")
     }
 
-    /// Sends `text` and `files` into `chat` over the app's socket; the chat becomes the default of the next post.
+    /// Sends `text` and `files` into `chat` over the link; the chat becomes the default of the next post.
     static func send(chat: ChatRef, text: String, files: [OutFile]) async throws {
         let link = try await caller()
         let id = QuickSend.clientId()
-        try await Task.detached { try QuickSend.send(link, chat: chat.id, text: text, files: files, clientId: id) }.value
+        try await Task.detached { _ = try QuickSend.send(link, chat: chat.id, text: text, files: files, clientId: id) }.value
         lastChat = chat
     }
 
-    /// The share extension's posts, sent in order (after the socket came up).
+    /// What a task that could not go yet says: it is kept and goes by itself.
+    static let keptNote = "Kept on the phone – it goes to Autark as soon as the app is connected."
+
+    /// A task (the dictation, a screenshot without a chosen chat): kept in the inbox with `clientId` (made once for it), then the
+    /// inbox goes out if the PC answers in time. True when this post went now; false when it waits in the inbox.
+    @discardableResult
+    static func post(text: String, files: [OutFile], clientId: String = QuickSend.clientId()) async throws -> Bool {
+        let box = inbox
+        let kept = try box.put(chat: nil, text: text, files: files, clientId: clientId)
+        guard let link = try? await caller() else { return false }
+        await Task.detached { _ = box.sendAll(link) }.value
+        return !box.posts().contains { $0.id == kept.id }
+    }
+
+    /// The inbox's posts, sent in order (after the link came up).
     static func sendInbox(_ link: UseLink) {
         let box = inbox
         if box.posts().isEmpty { return }

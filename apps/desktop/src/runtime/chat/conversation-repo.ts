@@ -3,41 +3,15 @@
 // linked PCs (read cursors by message id).
 // Never: emits events, wakes agents or decides policy (that is chat/service.ts).
 
-import { bool, int, json, toJson, type Db } from '../db/database.ts';
-import { compact, nul, opt, optNumber } from '../store/rows.ts';
-import type { Conversation, ConversationSettings, Member } from '../../shared/model/chat.ts';
+import { int, json, toJson, type Db } from '../db/database.ts';
+import { compact, nul } from '../store/rows.ts';
+import type { Conversation, Member } from '../../shared/model/chat.ts';
+import { toConversation, toMember } from '../../shared/model/from-row.ts';
 
 type Row = Record<string, unknown>;
 
-export function toConversation(row: Row): Conversation {
-  return {
-    id: String(row.id),
-    title: String(row.title),
-    titleNamed: bool(row.title_named),
-    spaceId: opt<string>(row.space_id),
-    createdBy: String(row.created_by),
-    pinned: bool(row.pinned),
-    settings: json<ConversationSettings>(row.settings, {}),
-    lastMessageAt: optNumber(row.last_message_at),
-    lastSeq: Number(row.last_seq),
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-    archivedAt: optNumber(row.archived_at),
-  };
-}
-
-export function toMember(row: Row): Member {
-  const member: Member = {
-    conversationId: String(row.conversation_id),
-    memberId: String(row.member_id),
-    kind: String(row.kind) as Member['kind'],
-    role: String(row.role) as Member['role'],
-    readSeq: Number(row.read_seq),
-    joinedAt: Number(row.joined_at),
-  };
-  if (row.left_at !== null && row.left_at !== undefined) member.leftAt = Number(row.left_at);
-  return member;
-}
+/** A row as its model – the one reading every device uses (shared/model/from-row.ts). */
+export { toConversation, toMember };
 
 export class ConversationRepo {
   private readonly db: Db;
@@ -79,12 +53,12 @@ export class ConversationRepo {
     return Number(row.last_seq);
   }
 
-  /** Visible list rows: not archived, never a task's thread (its id is the task's, tasks/thread.ts) unless `threads`, pinned first, most recent activity first. */
+  /** Visible list rows: not archived, never a task's room (a task has its id, tasks/thread.ts) unless `threads`, pinned first, most recent activity first. */
   list(options: { includeArchived?: boolean; forMember?: string; threads?: boolean } = {}): Conversation[] {
     const where: string[] = [];
     const params: string[] = [];
     if (!options.includeArchived) where.push('c.archived_at IS NULL');
-    if (!options.threads) where.push(`c.id NOT LIKE 'task\\_%' ESCAPE '\\'`);
+    if (!options.threads) where.push('NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = c.id)');
     if (options.forMember) {
       where.push('EXISTS (SELECT 1 FROM members m WHERE m.conversation_id = c.id AND m.member_id = ? AND m.left_at IS NULL)');
       params.push(options.forMember);
@@ -215,6 +189,16 @@ export class ConversationRepo {
        ON CONFLICT(conversation_id) DO UPDATE SET text = excluded.text, attachments = excluded.attachments, updated_at = excluded.updated_at, secret_ids = excluded.secret_ids`,
       [conversationId, text, toJson(attachments), at, toJson(secrets)],
     );
+  }
+
+  /** Which of `ids` are tasks' rooms: a task has that id (rebuild tasks P1 – never the id's form). */
+  taskRooms(ids: string[]): Set<string> {
+    const out = new Set<string>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      for (const row of this.db.all<Row>(`SELECT id FROM tasks WHERE id IN (${chunk.map(() => '?').join(',')})`, chunk)) out.add(String(row.id));
+    }
+    return out;
   }
 
   /** Open top-level tasks per conversation (list badge). */

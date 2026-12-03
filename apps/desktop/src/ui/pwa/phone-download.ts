@@ -2,7 +2,9 @@
 // the bytes to the app over the native port (native-port.ts) as `download {name, mime, data, seq, last}` messages of
 // 512 KB each (base64); the app (PhoneDownloads.java) writes them to Downloads and says "Saved to Downloads: <name>".
 // One file at a time: a second save waits for the first, so the app never sees two files' chunks interleaved.
-// Owns: the chunking. Never: decides where the file lands (the app does), downloads anything outside the app.
+// identity-sync P8: a stored file of the company the page reads over the link itself, piece by piece – a lost connection
+// loses nothing (lib/files.ts readOverLink) – and hands it over in these chunks; the app fetches nothing of its own.
+// Owns: the message and the chunking. Never: decides where the file lands (the app does), downloads anything outside the app.
 
 import { toBase64 } from '../lib/files.ts';
 import { hasNativePort, sendNative } from './native-port.ts';

@@ -9,7 +9,7 @@ import type { Schedule, TaskView } from '../model/tasks.ts';
 import type { Account, ModelInfo, UsageSummary } from '../model/providers.ts';
 import type { Device, PwaState } from '../model/devices.ts';
 import type { AgentActivity, Run, RunItem } from '../model/runs.ts';
-import type { FeedbackReport, Settings, UpdateState } from '../model/system.ts';
+import type { Settings, UpdateState } from '../model/system.ts';
 import type { KnowledgeItem } from '../model/knowledge.ts';
 import type { MediaInfo } from '../model/media.ts';
 import type { Bridge } from '../model/bridges.ts';
@@ -37,7 +37,7 @@ export interface EventMap {
   'person.notice': { personId: string; kind: 'todo' | 'blocker' | 'important' | 'done' | 'reply' | 'info'; title: string; body: string; taskId?: string; conversationId?: string };
   'schedule.upserted': Schedule;
   'schedule.removed': { id: string };
-  /** B-041 My day (shared/model/calendar.ts): a calendar row of a member was created or changed (topic 'tasks', 'todo' devices). */
+  /** B-041 (shared/model/calendar.ts): a calendar row of a member was created or changed (topic 'tasks', 'todo' devices). */
   'calendar.upserted': CalendarEvent;
   /** B-041: a calendar row went (ids only; topic 'tasks', 'todo' devices). */
   'calendar.removed': { id: string; ownerId: string; taskId?: string };
@@ -49,8 +49,8 @@ export interface EventMap {
   /** A skill was saved or deleted (skills are plain SKILL.md folders); topic 'system' (owner). */
   'skills.changed': { name?: string };
   // org
-  /** To a device (phone/browser) without `instructions` when only status, step note and time changed since that connection
-   *  got the agent (runtime/rpc/scopes.ts deviceAgent; the UI keeps the known ones). A new step note alone is no agent.upserted. */
+  /** The agent without its instructions (SYSTEM.md: agents.instructions; a change there is 'agentCore.changed'). A new step
+   *  note alone is no agent.upserted. */
   'agent.upserted': Agent;
   'agent.removed': { id: string };
   'agent.activity': { active: AgentActivity[] };
@@ -65,16 +65,13 @@ export interface EventMap {
   'models.updated': ModelInfo[];
   // system
   'settings.updated': Settings;
-  /** B-044: the quiet notice of <data>/settings.json – a section was not used (text), or it went (no text); topic system, owner only. */
-  'settings.notice': { text?: string };
   'device.upserted': Device;
-  'device.removed': { id: string };
   'pwa.updated': PwaState;
   'update.state': UpdateState; // forwarded from main (updater lives in main)
-  /** F03 (16.11.2026): how the desktop broker's setup at this app's start ended (main/broker-setup.ts, forwarded from main);
-   *  the computer tools say it while the secure desktop is out of reach (runtime/computer/broker.ts). */
-  'broker.setup': { state: 'installed' | 'declined' | 'failed'; code?: number; script: string };
-  'feedback.upserted': FeedbackReport;
+  /** F03 (16.11.2026): how the desktop broker's setup stands (main/broker-setup.ts, forwarded from main; 'later': the
+   *  person chose Later in Autark's dialog; 'unanswered': the Windows prompt got no answer in time, 02.12.2026); the computer
+   *  tools say it while the secure desktop is out of reach (runtime/computer/broker.ts). */
+  'broker.setup': { state: 'installed' | 'later' | 'declined' | 'unanswered' | 'failed'; code?: number; script: string };
   'knowledge.upserted': KnowledgeItem;
   /** CTX5: items forgotten permanently – every version of the forgotten item's correction chain (topic: system). */
   'knowledge.removed': { ids: string[] };
@@ -88,8 +85,13 @@ export interface EventMap {
   /** Something that deserves the human's attention (UI decides toast vs OS notification); 'call': an agent rings (the window
    *  shows its own call notice from calls.live; the Android app shows an incoming call notice, and the same kind with
    *  `call.until` already past ends that notice wherever the ring was answered, declined or missed).
-   *  `toast` (C3): the runtime's decision for the in-window toast (the chat's notification level); absent from older runtimes. */
-  'notify': { kind: 'todo' | 'blocker' | 'important' | 'done' | 'reply' | 'info' | 'call'; title: string; body: string; conversationId?: string; taskId?: string; toast?: boolean; call?: { id: string; until: number } };
+   *  `toast` (C3): the runtime's decision for the in-window toast (the chat's notification level; the runtime always sends it).
+   *  `route`: the in-app place a tap opens; `tag` + `closeAfterMs`: the notice's own tag, replaced not stacked, closed after that
+   *  long (the due notice, runtime/notify/due.ts). */
+  'notify': {
+    kind: 'todo' | 'blocker' | 'important' | 'done' | 'reply' | 'info' | 'call'; title: string; body: string; conversationId?: string; taskId?: string; toast?: boolean;
+    call?: { id: string; until: number }; route?: string; tag?: string; closeAfterMs?: number;
+  };
   /** MP7: agents' computer use on this PC (at most one per second) and the person's Stop/Resume (topic: system). */
   'computer.activity': ComputerActivityState;
   /** 21.10. 17:09: the person's emergency stop of all agent work on this PC and its Resume (topic: system). */

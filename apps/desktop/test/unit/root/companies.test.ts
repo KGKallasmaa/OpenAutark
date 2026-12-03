@@ -37,8 +37,8 @@ test('the list: the first company first, the others by id, each named from its p
     { id: null, label: 'Teydra Lab', folder: 'first', current: true },
     { id: 'broken', label: 'broken', folder: 'broken', current: false },
     { id: 'company-2', label: 'Side Shop', folder: 'company-2', current: false },
-    { id: 'company-3', label: 'company-3', folder: 'company-3', current: false },
-    { id: 'company-10', label: 'Ann B.', folder: 'company-10', current: false },
+    { id: 'company-3', label: 'Company 3', folder: 'company-3', current: false },
+    { id: 'company-10', label: 'Company 10', folder: 'company-10', current: false }, // 03.12.2026: the person's name is not the company's
   ]);
   const fromThird = listCompanies({ dataDir: path.join(dir, 'company-3'), companies });
   assert.deepEqual(fromThird.filter((entry) => entry.current).map((entry) => entry.id), ['company-3']);
@@ -46,10 +46,10 @@ test('the list: the first company first, the others by id, each named from its p
   assert.deepEqual(listCompanies({ dataDir: first }), [], 'a test profile or headless: no companies');
 });
 
-test('labels and ids: company, else the name, else the folder; ids are short lower-case folder names', () => {
-  assert.equal(companyLabel({ company: 'X', name: 'Y' }, 'c'), 'X');
-  assert.equal(companyLabel({ company: ' ', name: 'Y' }, 'c'), 'Y');
-  assert.equal(companyLabel(undefined, 'company-2'), 'company-2');
+test('labels and ids: the company name, else a neutral line of the folder; ids are short lower-case folder names', () => {
+  assert.equal(companyLabel({ company: 'X' }, 'c'), 'X');
+  assert.equal(companyLabel({ company: ' ' }, 'c'), 'c');
+  assert.equal(companyLabel(undefined, 'company-2'), 'Company 2');
   assert.equal(companyLabel(null, null), 'First company');
   assert.equal(companyLabel({ company: 'x'.repeat(200) }, null).length, 80);
   for (const id of ['company-2', 'teydra', 'a', '9x']) assert.ok(isCompanyId(id), id);
@@ -81,12 +81,12 @@ test("another company's workspace is its own folder; the first keeps the default
   assert.equal(companyWorkspace({ dataDir: first }), undefined);
 });
 
-test('companies.list / companies.open: owner scope; open checks the id and hands over to the host', async () => {
+test('companies.list / companies.open: secure (the owner and their phone over a secure transport); open checks the id and hands over to the host', async () => {
   const table = createHandlerTable();
   const list = table.get('companies.list')!;
   const open = table.get('companies.open')!;
-  assert.equal(list.scope, 'owner');
-  assert.equal(open.scope, 'owner');
+  assert.deepEqual(list.rule, { secure: true });
+  assert.deepEqual(open.rule, { secure: true });
   const asked: unknown[] = [];
   const host = {
     app: { dataDir: first, companies: { first, dir } },
@@ -107,9 +107,9 @@ test('companies.list / companies.open: owner scope; open checks the id and hands
   assert.equal(asked.length, 3, 'nothing refused reached the host');
 });
 
-test('16.11.2026 companies.remove / export / import: owner scope; remove names the company to main, the params are checked first', async () => {
+test('16.11.2026 companies.remove / export / import: secure; remove names the company to main, the params are checked first', async () => {
   const table = createHandlerTable();
-  for (const name of ['companies.remove', 'companies.export', 'companies.import']) assert.equal(table.get(name)!.scope, 'owner', name);
+  for (const name of ['companies.remove', 'companies.export', 'companies.import']) assert.deepEqual(table.get(name)!.rule, { secure: true }, name);
   const removed: unknown[] = [];
   const host = { app: { dataDir: first, companies: { first, dir } }, removeCompany: async (input: unknown) => { removed.push(input); return { ok: true }; } };
   const ctx = (h: unknown) => ({ scope: { kind: 'owner', person: true }, services: { host: h }, extras: {}, topics: new Set(), signal: new AbortController().signal }) as never;

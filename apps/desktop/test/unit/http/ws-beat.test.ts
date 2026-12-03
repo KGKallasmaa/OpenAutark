@@ -22,14 +22,14 @@ class FakeWs extends EventEmitter {
 }
 
 const LOG = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined } as unknown as Logger;
-const DEVICE: ClientScope = { kind: 'device', deviceId: 'dev_phone', capabilities: ['todo'] };
+const DEVICE: ClientScope = { kind: 'device', deviceId: 'dev_phone' };
 const PERSON: ClientScope = { kind: 'person', personId: 'per_anna', deviceId: 'dev_anna_phone', tokenId: 'tok_1' };
 
 /** Runs one Hello through ClientSockets; answers how the keepalive was told about the socket (undefined: not at all). */
 function pageAfter(client: string, scope: ClientScope | undefined): { device?: string } | undefined {
   const pages: Array<{ ws: unknown; device?: string }> = [];
   const sockets = new ClientSockets({
-    rpc: { attach: () => () => undefined, handleHttp: async () => ({ id: 0 }) } as unknown as ClientSocketDeps['rpc'],
+    rpc: { attach: () => () => undefined } as unknown as ClientSocketDeps['rpc'],
     authenticate: () => scope,
     keepalive: { add: () => undefined, page: (ws: unknown, device?: string) => { pages.push({ ws, device }); } } as unknown as ClientSocketDeps['keepalive'],
     log: () => LOG,

@@ -3,7 +3,7 @@
 // (security/rpc-guard.ts) ask here. Open → on at once; closed for good → my refusal; a closed switch → an approval request
 // the person answers (once, always this setting, always this place, decline) – the call waits for it up to WAIT_MS and
 // otherwise ends with a text that says the request stays and that the answer wakes me. Each request is also the person's
-// to-do with a choice (tasks/approval-todo.ts), so it shows in My day and is pushed to their phone; answering it ends here.
+// to-do with a choice (tasks/approval-todo.ts), so it shows on the Tasks page and is pushed to their phone; answering it ends here.
 // 'setting' and 'place' change settings.json's `security` section through SettingsService.update (the person's path).
 // FX2 (19.11.): "once" goes to one call of the asking agent only (approvals.ts); a request without chat/task takes them
 // from its run (an engine's own tool), so the late answer wakes the agent where it was working; folders handed to the
@@ -12,7 +12,8 @@
 // reads starts with BLOCKED and ends with notDone() – nothing ran, never report it as done –, and a declined or closed
 // step stands as a quiet "Blocked: …" line in the chat it was asked from, whatever the engine tells its model.
 // Owns: SecurityService, the requests' life (approvals.ts), the wake after a late answer, the refusal texts, the
-// "Blocked" line and the apps a "once" opened for the computer helper a moment. Never: decides (policy.ts), maps tool calls (tool-gate.ts), lets an agent answer.
+// "Blocked" line, the apps a "once" opened for the computer helper a moment and the text a model may see (redact: the
+// vault's known values, for the engines' one choke point, engines/redacted.ts). Never: decides (policy.ts), maps tool calls (tool-gate.ts), lets an agent answer.
 
 import { statSync } from 'node:fs';
 import path from 'node:path';
@@ -86,6 +87,8 @@ export interface SecurityService {
   answer(id: string, answer: ApprovalAnswer): void;
   /** Apps a "once" opened for the computer helper's guard a moment (computer/service.ts). */
   openApps?(): string[];
+  /** `text` as a model may see it: every value the vault knows as its handle (engines/redacted.ts, before each model call). */
+  redact?(text: string): string;
 }
 
 /** An app answered "once" stays open to the helper's guard this long (the step it was for runs at once). */
@@ -110,6 +113,10 @@ export class Security implements SecurityService {
 
   check(req: Pick<GateRequest, 'agentId' | 'capability' | 'path' | 'app' | 'site' | 'web' | 'fingerprint'>): 'open' | 'ask' | 'closed' {
     return decide(this.current(), this.places(), req).verdict;
+  }
+
+  redact(text: string): string {
+    try { return this.services().secrets?.redact(text) ?? text; } catch { return text; } // the vault not ready: the text goes as it is
   }
 
   async gate(req: GateRequest): Promise<GateResult> {

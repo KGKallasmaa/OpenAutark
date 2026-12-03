@@ -13,7 +13,7 @@
 //     plain setting skipped) and a dropped file go in (the drop tints, nothing moves); no value is ever on the page; every
 //     entry starts selected, None, a row's box and All change only the boxes and the count, Delete asks once and removes the selected ones;
 //   * Apps: an MCP server added by address lands in mcp.json, its switch writes "disabled", Remove takes it out; the catalog's search keeps its box;
-//   * Feedback: a report in the list and in full; Voice: the model on this PC is removed; Devices: Accept connection requests; Skills: New skill, Delete, the modes;
+//   * Feedback: the page without a report list; Voice: the model on this PC is removed; Devices: Accept connection requests; Skills: New skill, Delete, the modes;
 //   * screenshots light, dark, 640×480 and phone width; no horizontal scroll; no renderer errors.
 // Nothing is downloaded here.
 // Run: npm run test:ui   (needs a fresh build)   SCREENSHOTS=<dir> keeps the screenshots.
@@ -229,7 +229,8 @@ test('settings: the pages, their nav and the use rows', { timeout: 300_000 }, as
   // A .env through Choose file…, then a dropped one: the line counts them (a plain setting is skipped); the drop tints the zone, nothing moves.
   const envFile = path.join(profile, 'shop.env');
   await writeFile(envFile, 'SHOP_WEBHOOK_SECRET=webhook-never-shown\nNODE_ENV=production\n');
-  await band.locator('input[type=file]').setInputFiles(envFile);
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), band.getByRole('button', { name: 'Choose file…' }).click()]); // lib/field/pick-files.ts
+  await chooser.setFiles(envFile);
   await band.locator('.secret-band-line', { hasText: '1 secret added · 1 skipped (.env file).' }).waitFor({ timeout: 15_000 });
   assert.ok(!(await rpc.call('secrets.list')).some((info) => info.label === 'NODE_ENV'), 'a plain setting stays out of the vault');
   const dropped = await page.evaluateHandle(() => { const data = new DataTransfer(); data.items.add(new File(['DROPPED_KEY=dropped-never-shown\n'], 'dropped.env')); return data; });
@@ -310,8 +311,7 @@ test('settings: the pages, their nav and the use rows', { timeout: 300_000 }, as
   await until(async () => !('Local test' in (await mcp())), 'out of the file');
   await appRow.waitFor({ state: 'detached', timeout: 20_000 });
 
-  // Feedback: its own page; a report in the list and in full.
-  await rpc.call('feedback.create', { kind: 'idea', text: `A whole idea ${'with many words '.repeat(12)}at its end` });
+  // Feedback: its own page – no list of reports (every device sends its own; Einfach-Runde 29.11.2026).
   // 17.11.2026 Security: sharing in the public library has its switch (on by default); off lands in settings.json and
   // in the Changes group, with the person named.
   await open('security');
@@ -330,12 +330,9 @@ test('settings: the pages, their nav and the use rows', { timeout: 300_000 }, as
   await until(async () => (await librarySetting()) === true, 'library.publish true again');
 
   await open('feedback');
-  const report = page.locator('#settings-feedback .set-row', { hasText: 'A whole idea' });
-  await report.waitFor({ timeout: 10_000 });
-  await report.getByRole('button', { name: 'Review' }).click();
-  assert.match(await dialog.locator('.feedback-review-text').textContent(), /at its end$/);
-  await shot('settings-feedback-review');
-  await answer('Close');
+  await page.locator('#settings-feedback').waitFor({ timeout: 10_000 });
+  assert.equal(await page.locator('#settings-feedback .set-row', { hasText: 'A whole idea' }).count(), 0, 'no list of reports');
+  await shot('settings-feedback');
 
   // B-078: the Voice page joined Models – the model on this PC is listed once in its last group, with Remove; it goes.
   await open('models');

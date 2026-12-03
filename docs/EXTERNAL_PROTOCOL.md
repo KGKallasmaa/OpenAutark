@@ -2,7 +2,7 @@
 
 How other programs read and write the chats of a running Workforce app: scripts, bots, and bridges to messengers such as WhatsApp or Signal that run outside the app. The app has no built-in WhatsApp adapter (decision of 23 Oct 2026). Such a bridge docks through this protocol instead.
 
-All calls go to the runtime's HTTP server: `http://127.0.0.1:<port>` on the same PC. With phone access on, the PC's https or tailnet address also works. The database is the original. Chat folders are a readable copy (see [Chat folders](#chat-folders)).
+All calls go to the runtime's HTTP server: `http://127.0.0.1:<port>` on the same PC. With phone access on, the PC's https or tailnet address also works. The database is the original. Chat folders are a readable copy that `chats.export` writes on demand (see [Chat folders](#chat-folders)).
 
 ## Tokens
 
@@ -11,7 +11,7 @@ Every transport takes the same tokens and gives them the same rights.
 | Token | Where it comes from | Scope |
 |---|---|---|
 | Owner launch token | `<data>/runtime.json` (`{port, token, pid}`, private to the user; the `wf` client reads it) | Everything, as the owner. Accepted from this PC only. |
-| Device token | Pairing a phone or browser (Settings › Phone access) | The device's capabilities. Chats need `chat`. Other machines are accepted only while phone access is on. |
+| Device token | Pairing a phone or browser (Settings › Phone access) | Everything the owner may, as the owner; a method marked `secure` in `rpc.methods` only over https or the tailnet. Other machines are accepted only while phone access is on. |
 | Person token | A person of the organisation joining (F-52) | Only that person's chats and methods. |
 | Connector token `wfx_…` | Chat details › Members › Connect external agent (`chats.connectExternal {conversationId, name, trusted?}`), shown once | One chat, as member `ext:api:<key>:<label>`. From this PC always. From another machine only while phone access is on and over https or the tailnet. |
 
@@ -40,7 +40,7 @@ Topics:
 |---|---|
 | `chats` | Chat list changes |
 | `chat:<id>` | One chat's messages |
-| `tasks`, `org`, `providers`, `system` | Owner and devices only, filtered by capability |
+| `tasks`, `org`, `providers`, `system` | Owner and devices only; over plain LAN http a device hears only the plain events of `providers` and `system` |
 
 A topic the token may not hear stays silent. A connector token hears only `chat:<its chat>`.
 
@@ -48,14 +48,16 @@ A topic the token may not hear stays silent. A connector token hears only `chat:
 
 | Method | Params | Who |
 |---|---|---|
-| `chats.list` | `{includeHidden?, search?}` | Owner, `chat` devices |
-| `chats.get` | `{id}` | Owner, `chat` devices, connector (its chat) |
-| `chats.direct` | `{memberId}`: the default 1:1 with an agent or person, created on first use | Owner, `chat` devices |
-| `messages.list` | `{conversationId, beforeSeq?, limit?}`: oldest first; a connector gets ≤ 100 | Owner, `chat` devices, connector |
-| `messages.send` | `{conversationId, body, attachments?, mentions?, replyTo?, priority?, silent?, model?, pin?, clientId?}` | Owner, `chat` devices (as the owner), connector (see below) |
-| `files.upload` | `{name, dataBase64, mime?}`: returns `{id, …}` to use as `attachments: [{fileId}]` | Connector: ≤ 2 MB per file, 10 per minute, 20 MB per hour |
+| `chats.list` | `{includeHidden?, search?}` | Owner, devices |
+| `chats.get` | `{id}` | Owner, devices, connector (its chat) |
+| `chats.direct` | `{memberId}`: the default 1:1 with an agent or person, created on first use | Owner, devices |
+| `messages.list` | `{conversationId, beforeSeq?, limit?}`: oldest first; a connector gets ≤ 100 | Owner, devices, connector |
+| `messages.send` | `{conversationId, body, attachments?, mentions?, replyTo?, priority?, silent?, model?, pin?, clientId?}` | Owner, devices (as the owner), connector (see below) |
+| `files.upload` | `{name, dataBase64, mime?}`: returns `{id, …}` to use as `attachments: [{fileId}]` | Owner, devices, connector (≤ 2 MB per file, 10 per minute, 20 MB per hour) |
 | `events.subscribe` / `events.unsubscribe` | `{topics}` | Everyone, filtered as above |
-| `chats.export` / `chats.import` | See [Chat folders](#chat-folders) | Owner only |
+| `chats.export` | See [Chat folders](#chat-folders) | Owner, devices over https or the tailnet |
+
+This table is checked against `rpc.methods` (`test/unit/rpc/external-protocol-doc.test.ts`): "devices" means every paired phone or browser, "over https" a method marked `secure`, "connector" one with a connector variant.
 
 `clientId` makes a send idempotent: the same id returns the same message. `model` is a recommendation stored as the message's model tag (`meta.modelHint`). `pin: true` pins it for the addressed agent.
 
@@ -101,12 +103,12 @@ For a connector, `runId` is left out, and `meta` keeps only a status line's `{ty
 
 ## Chat folders
 
-Format `workforce-chat`, version 1. The app keeps a derived copy of the chats the owner sees in `<data>/chats/`, written from the database. Two kinds of chats are left out: the chats of people of the organisation that the owner has not joined, and the app's own chats. The app rewrites this folder. Edit nothing there, and import instead: an edit is lost when the app next writes that file. A deleted chat folder comes back with the chat's next message or at the next start, a deleted month file with the next message of that month. Agents cannot read it with their file tools.
+Format `workforce-chat`, version 1. The database is the only place the app keeps chats; `chats.export` writes chosen chats from it as readable folders on demand. (A `<data>/chats/` folder on a PC from before 26.11.2026 is an old copy the app no longer writes or reads.)
 
 ```
 <slug>-<id8>/chat.json                 chat
 <slug>-<id8>/messages/YYYY-MM.jsonl    one message per line, by createdAt month (UTC), ordered by seq
-files/<sha256>                         attached files (exports only)
+files/<sha256>                         attached files
 ```
 
 `chat.json` holds these fields:
@@ -114,7 +116,7 @@ files/<sha256>                         attached files (exports only)
 - `format`, `v`, `id`
 - `title` (stored; empty for an unnamed 1:1), `titleNamed`, `displayTitle`
 - `createdBy`, `createdAt`, `archivedAt?`
-- `settings {direct?, hiddenFromList?}`
+- `settings {direct?, hiddenFromList?, parentId?}` (`parentId`: the chat it sits under; message threads are gone since rebuild tasks P6 – a row an older PC sends may still carry a harmless `anchorId`)
 - `members [{id, kind, name, role, joinedAt, leftAt?}]`
 - `origin {deviceId?}`
 
@@ -128,17 +130,10 @@ Each line in a month file holds these fields:
 - `body` (secrets redacted)
 - `attachments`, `mentions?`, `replyTo?`, `taskId?`
 - `state?` (`failed` or `stopped`; absent when final)
-- `meta? {model?, modelHint?, status?, imported?, importNote?}` (`importNote`: the status line an import posted on its PC)
+- `meta? {model?, modelHint?, status?, imported?}` (`imported`: a line an earlier chat import brought to this PC)
 - `createdAt`, `editedAt?`
 
-The folder keeps the last 8 characters of the chat id when the title changes.
+The folder name follows the chat's title and ends with the last 8 characters of the chat id. That ending stays when the title changes, so two folders of one chat are found by it (and by `id` in `chat.json`). Two folders of one chat, say from two PCs, join by message `id`: each line once, the later `editedAt` wins, ordered by `createdAt`, since every PC counts its own `seq`.
 
-**`chats.export {conversationIds, dir?}`** writes the chosen chats fresh from the database, with their files under `files/`, into `dir` or into `<data>/exports/chats-<time>/`. It returns `{dir, chats, messages, files}`. From the terminal: `wf export <chat…> [--dir <folder>]`.
+**`chats.export {conversationIds, dir?}`** writes the chosen chats fresh from the database, with their files under `files/`, into `dir` or into `<data>/exports/chats-<time>/`. An earlier export of a chat under the same title in that folder is replaced whole; each file is written beside its place and renamed over it. It returns `{dir, chats, messages, files}`. From the terminal: `wf export <chat…> [--dir <folder>]`.
 
-**`chats.import {path}`** takes an absolute path: a folder of chat folders, or one chat folder. It returns `{chats, created, messages, skipped, refused, missingFiles}`. From the terminal: `wf import <folder>`. The import only adds:
-
-- An unknown chat is created with its id. Members map by id: the owner, plus agents and people this PC knows; `ext:` members stay as they are. Next, an agent is matched by its name. Anyone else becomes a departed placeholder `ext:import:<old id>:<name>`.
-- For a known chat, only message ids this PC does not have are appended after its last seq, with `meta.imported: true`. Nothing is ever changed or deleted, so a second import of the same folder adds nothing. A month file is read in chunks of 500 lines, so a large one does not hold up the app.
-- Files come from `files/<sha256>` and are stored only when their content has that hash. An attachment without its file stays a reference, and `missingFiles` counts such files. A later import that has the file stores it, also for a message imported earlier. `<data>/chats/` has no files, so import a `chats.export` folder to bring them.
-- No per-message events: bridges do not forward imported lines and no agent is woken. Each changed chat gets one quiet status line ("Imported N messages from …") and one `conversation.upserted`. That line is exported with `meta.importNote`, and an import skips such lines. So two PCs that import each other's chats settle.
-- The chats of people of the organisation are never imported into. A folder that would create such a chat (people of the organisation as members, the owner not) is not created either. `refused` counts both.

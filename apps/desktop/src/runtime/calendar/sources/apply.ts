@@ -1,4 +1,4 @@
-// A connected calendar's rows in My day (B-041 track G): the occurrences a sync read become calendar_events rows of
+// A connected calendar's rows on the Tasks page's calendar (B-041 track G): the occurrences a sync read become calendar_events rows of
 // that source (kind 'event', setBy 'sync', readOnly, owned by the source's member, keyed by the unique
 // (source_id, external_id)) – inserted, changed only when something differs, removed when they vanished – in one
 // transaction, then announced as 'calendar.upserted' / 'calendar.removed' (only for a shown source: a hidden one's
@@ -7,20 +7,23 @@
 // Owns: applying occurrences to rows. Never: touches a local row (source 'local') or a to-do block.
 
 import { SYSTEM_ID, newId } from '../../../shared/ids.ts';
-import type { CalendarEvent } from '../../../shared/model/calendar.ts';
+import type { CalendarEvent, MeetingInfo } from '../../../shared/model/calendar.ts';
 import type { RuntimeServices } from '../../contracts.ts';
 import { CalendarRepo } from '../repo.ts';
 import type { IcsOccurrence } from './ics.ts';
 import type { SourceRecord, SourcesRepo } from './repo.ts';
 
-/** An occurrence as a source reads it (Google adds its etag). */
-export type SourceOccurrence = IcsOccurrence & { etag?: string };
+/** An occurrence as a source reads it (Google, Microsoft and CalDAV add their etag; any may add what it knows of the meeting). */
+export type SourceOccurrence = IcsOccurrence & { etag?: string; meeting?: MeetingInfo };
 export interface ApplyResult { added: number; changed: number; removed: number }
 
 const FIELDS = ['title', 'notes', 'startAt', 'endAt', 'tz', 'etag'] as const;
 
+/** A meeting with nothing in it is none. */
+const meetingKey = (meeting: MeetingInfo | undefined): string => (meeting && Object.keys(meeting).length ? JSON.stringify(meeting) : '');
+
 function differs(row: CalendarEvent, item: SourceOccurrence): boolean {
-  return Boolean(row.allDay) !== Boolean(item.allDay) || FIELDS.some((key) => row[key] !== item[key]);
+  return Boolean(row.allDay) !== Boolean(item.allDay) || FIELDS.some((key) => row[key] !== item[key]) || meetingKey(row.meeting) !== meetingKey(item.meeting);
 }
 
 type Announce = { kind: 'up'; event: CalendarEvent } | { kind: 'gone'; id: string; ownerId: string };
@@ -123,11 +126,12 @@ function strip(item: SourceOccurrence): Partial<CalendarEvent> & Pick<CalendarEv
   if (item.allDay) out.allDay = true;
   if (item.tz !== undefined) out.tz = item.tz;
   if (item.etag !== undefined) out.etag = item.etag;
+  if (meetingKey(item.meeting)) out.meeting = item.meeting;
   return out;
 }
 
-/** A row without the fields an occurrence may leave out (so a dropped title or notes really go). */
+/** A row without the fields an occurrence may leave out (so a dropped title, notes or meeting really go). */
 function without(row: CalendarEvent): CalendarEvent {
-  const { title: _title, notes: _notes, allDay: _allDay, tz: _tz, etag: _etag, ...rest } = row;
+  const { title: _title, notes: _notes, allDay: _allDay, tz: _tz, etag: _etag, meeting: _meeting, ...rest } = row;
   return rest;
 }

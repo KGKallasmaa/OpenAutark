@@ -6,7 +6,7 @@
 // Codex turn). A Codex turn hears audio only on a model the catalog lists as hearing (decision/listener.ts
 // hearsAudio; on 17.11.2026 the plan's frontier model, never its small one); a dictation goes here, one request without
 // a model turn, and nothing of the CLI's own context goes along: the file and the language are the whole request.
-// The take goes up as it is stored: a WAV, or once the plan heard the page's last piece, Ogg Opus (ui/lib/ogg-opus.ts).
+// The take goes up as it is stored: a WAV (pages and the phone upload WAV only); an Ogg take from an older page goes up as it is too.
 // The endpoint is not documented by OpenAI; every failure (no plan login, a rejected login, a limit, the network, an
 // answer without text) throws a user-safe WorkforceError and transcribe.ts goes on with this PC's model as before.
 // The login: the one place the app reads a plan token (owner-visible exception to the old "never read tokens" rule,
@@ -14,7 +14,8 @@
 // request, kept in memory only and sent nowhere but to chatgpt.com, the issuer – and, since STIMME 21.11.2026 (owner:
 // "transcribing via Codex does not have to go over the PC"), to the person's own paired phone over its secure link
 // (phoneLogin, RPC voice.planLogin: the access token, the account id and the token's own expiry, never the refresh
-// token), whose app sends a dictation to the same endpoint itself and keeps the login in memory until it expires. The
+// token), whose app sends a dictation to the same endpoint itself and keeps the login until it expires – in memory and,
+// encrypted with a key of the Android Keystore, between its starts (apps/android phoneuse/KeptLogins.java, 29.11.2026). The
 // app never refreshes a token itself (refresh tokens rotate, a second client would log Codex out): on a rejection – here
 // or on the phone, which then asks for a fresh login – the account's own Codex server is asked to refresh (account/read
 // refreshToken) and the file is read once more.
@@ -32,6 +33,7 @@ import type { FileRef } from '../../shared/model/system.ts';
 import { WorkforceError } from '../../shared/errors.ts';
 import { defaultHome } from '../accounts/cli-homes.ts';
 import { accountCharge } from '../../shared/model/charge.ts';
+import { assertChargeAllowed } from '../accounts/paid-lock.ts';
 import { endpointHeard, uploadOf, uploadWay, type FetchFn, type Heard } from './transcribe-endpoint.ts';
 
 export const PLAN_TRANSCRIBE_URL = 'https://chatgpt.com/backend-api/transcribe';
@@ -124,6 +126,8 @@ export const planTranscribe: PlanTranscription = async (s, ref, language, fetchF
       return await endpointHeard({
         url: PLAN_TRANSCRIBE_URL, key: login.token, ...(login.accountId ? { headers: { 'ChatGPT-Account-Id': login.accountId } } : {}),
         ...(language ? { language } : {}), dictation: true, fetch: fetchUsed, timeoutMs: PLAN_TRANSCRIBE_MS,
+        // 30.11.2026: the cost lock without the Codex readings – this is no Codex turn, a used-up window costs it nothing (above)
+        before: () => assertChargeAllowed(s.settings, s.accounts.get(account.id) ?? account, 'dictation', { now: Date.now() }),
       }, upload);
     } catch (error) {
       const rejected = error instanceof WorkforceError && error.details?.status === 401;

@@ -1,8 +1,8 @@
 // Upgrade of a representative old profile over the real headless runtime (23.10.2026; the built
 // app/runtime-cli.mjs, demo engine, a temp data folder):
-//  1. A profile at the oldest schema this version updates (test/unit/repair/old-profile.ts OLD_SCHEMA: org with a manager and a video specialist,
+//  1. A representative v0.3.18 profile (test/unit/repair/old-profile.ts OLD_SCHEMA: org with a manager and a video specialist,
 //     a chat with an attachment, a finished task with its step, a human to-do, a described and
-//     tagged image, a disabled CLI account and a local API account, old version 0.3.6) starts on this version: the
+//     tagged image, a disabled CLI account and a local API account, old version 0.3.18) starts on this version: the
 //     runtime takes one pre-update copy, migrates, and serves every one of those over RPC as the app reads them;
 //     repair.state says it is not in repair mode and lists the copy; the start notice says it was updated. (Quests round
 //     20.11.2026: the fixture's old knowledge row is no longer moved into the memory tree – knowledge/memory-migrate.ts
@@ -11,13 +11,15 @@
 //  3. Data saved by a newer app is refused: the runtime does not start, says why, and the data
 //     stays untouched (the desktop app shows the repair screen for it – unit-tested in
 //     test/unit/repair/*; the headless runtime has no window).
+//  4. Data from before 0.3.9 (below the supported floor) is refused the same way, with the release that updates it (0.3.20).
+//  5. A profile at the 0.3.9 schema starts directly and keeps chat history and the person's old security rules.
 // Run: npm run build && node --test test/e2e/runtime-upgrade.test.mjs
 
 import { testNetworkEnv } from '../../scripts/test-network-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,7 +48,7 @@ test('an old profile upgrades over the real runtime: agents, chat, tasks, to-do,
     const vid = agents.find((agent) => agent.id === FIXTURE.videoId);
     assert.equal(mira?.name, 'Mira');
     assert.equal(mira?.mode, 'manager');
-    assert.match(mira?.instructions ?? '', /Keep the team small\./, 'her own text survives');
+    assert.match((await client.call('agents.instructions', { id: FIXTURE.managerId })).text, /Keep the team small\./, 'her own text (SYSTEM.md) survives');
     assert.equal(vid?.managerId, FIXTURE.managerId, 'the org survives');
     assert.equal(vid?.mode, 'video');
 
@@ -116,16 +118,43 @@ test('data saved by a newer app: the runtime refuses to start, says why, and lea
   assert.equal(schemaOf(dataDir), 9999, 'nothing migrated');
 });
 
-test('data from before the 13.11. rebuild: the runtime refuses to start, names the release that updates it and where it is, and leaves the data as it is', { timeout: 120_000 }, async (t) => {
+test('data from before 0.3.9 (schema 102): the runtime refuses to start, names the release that updates it and where it is, and leaves the data as it is', { timeout: 120_000 }, async (t) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'workforce-e2e-older-'));
   t.after(() => rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   writeOldProfile(dataDir);
   const db = new DatabaseSync(path.join(dataDir, 'workforce.db'));
-  db.prepare(`UPDATE meta SET value = '101' WHERE key = 'schema'`).run();
+  db.prepare(`UPDATE meta SET value = '102' WHERE key = 'schema'`).run();
   db.close();
-  const run = spawnSync(process.execPath, [path.join(root, 'app', 'runtime-cli.mjs'), '--data', dataDir, '--resources', path.join(root, 'resources'), '--ui', path.join(root, 'app', 'ui'), '--port', '0', '--fake'], { cwd: root, encoding: 'utf8', timeout: 60_000 });
+  const run = spawnSync(process.execPath, [path.join(root, 'app', 'runtime-cli.mjs'), '--data', dataDir, '--resources', path.join(root, 'resources'), '--ui', path.join(root, 'app', 'ui'), '--port', '0', '--fake'], { cwd: root, encoding: 'utf8', timeout: 60_000, env: testNetworkEnv(dataDir) });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /older Autark \(schema 101\)\. Install Autark 0\.3\.14 first \(https:\/\/github\.com\/teydra\/OpenAutark\/releases\/tag\/v0\.3\.14\)/);
-  assert.equal(schemaOf(dataDir), 101, 'nothing migrated');
+  assert.match(run.stderr, /older Autark \(schema 102\)\. Install Autark 0\.3\.20 first \(https:\/\/github\.com\/teydra\/OpenAutark\/releases\/tag\/v0\.3\.20\)/);
+  assert.equal(schemaOf(dataDir), 102, 'nothing migrated');
   assert.equal(readdirSync(dataDir).includes('backups') && readdirSync(path.join(dataDir, 'backups')).includes('pre-upgrade') ? readdirSync(path.join(dataDir, 'backups', 'pre-upgrade')).length : 0, 0, 'no pre-update copy');
+});
+
+test('v0.3.9 starts directly on the real runtime with its chat and legacy settings', { timeout: 120_000 }, async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'autark-e2e-direct039-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const db = new DatabaseSync(path.join(dataDir, 'workforce.db'));
+  try {
+    db.exec(readFileSync(new URL('../fixtures/schema-0.3.9.sql', import.meta.url), 'utf8'));
+    db.exec(`INSERT INTO conversations (id, title, created_by, created_at, updated_at)
+        VALUES ('ch_garden', 'Garden chat', 'human', 1795000000000, 1795000000000);
+      INSERT INTO messages (id, conversation_id, seq, author_id, author_kind, body, created_at)
+        VALUES ('msg_garden', 'ch_garden', 1, 'human', 'human', 'Plant the sage.', 1795000000000);`);
+  } finally { db.close(); }
+  writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
+    profile: { name: 'Mira', pcAccess: 'whole', forEveryAgent: 'Ask Mira before moving any plant.' },
+  }));
+  const run = await startRuntime({ dataDir, keepData: true, firstRun: true });
+  try {
+    const { client } = run;
+    const history = await client.call('messages.list', { conversationId: 'ch_garden' });
+    assert.equal(history.find((message) => message.id === 'msg_garden')?.body, 'Plant the sage.');
+    assert.equal((await client.call('settings.get')).profile.name, 'Mira');
+    assert.match(readFileSync(path.join(dataDir, 'security', 'trust', 'general.md'), 'utf8'), /Ask Mira before moving any plant\./);
+    const repair = await client.call('repair.state');
+    assert.equal(repair.active, false);
+    assert.deepEqual(repair.backups.map((copy) => copy.schema), [103]);
+  } finally { await run.stop(); }
 });

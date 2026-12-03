@@ -8,7 +8,7 @@
 import type { RuntimeServices } from '../contracts.ts';
 import type { Settings } from '../../shared/model/system.ts';
 import { relayAddress } from '../../shared/model/relay.ts';
-import { meetingAddress } from './connect.ts';
+import { meetingAddress } from './meeting-address.ts';
 import { DevicesRepo } from './repo.ts';
 import { wakeFileFor, wakeKey, writeWakeFile } from './wake.ts';
 import type { WakeFile } from './wake-sign.ts';
@@ -52,7 +52,7 @@ export function keepWakeFile(deps: WakeKeeperDeps): () => void {
     }
   };
   const later = () => { if (pending === undefined) pending = timers.set(flush, WAKE_KEEP_DELAY_MS); };
-  const offs = [s.bus.on('device.upserted', later), s.bus.on('device.removed', later), s.bus.on('settings.updated', later)];
+  const offs = [s.bus.on('device.upserted', later), s.bus.on('settings.updated', later)];
   flush();
   return () => {
     for (const off of offs) off();

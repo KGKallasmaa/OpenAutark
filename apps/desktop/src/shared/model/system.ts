@@ -13,7 +13,6 @@ export interface Profile {
   timezone: string; // IANA, default OS zone
   /** B-078 (D17): the AI's own note on how the person wants to be spoken to (≤ 600 characters; the stable prompt's "My environment"). */
   notes?: string;
-  // 19.11.2026: pcAccess and forEveryAgent became the section `security` and its topic files (bridge/sicher-1119.ts).
 }
 
 /** B-078 (D13): the public skill library (runtime/knowledge, track T3). */
@@ -37,7 +36,7 @@ export interface Preferences {
   enterSends: boolean;
   openAtLogin: boolean;
   autoDownloadUpdates: boolean;
-  /** 0.3.20: this PC does not go to standby while the app runs and the PC is on mains power (main/keep-awake.ts); the screen may still turn off. */
+  /** 0.3.20: this device does not go to standby while the app runs on mains power, or at night while work is queued (runtime/day/keep-awake.ts, the one rule); the screen may still turn off. */
   keepPcAwake: boolean;
   /** The person's order of the rail's destinations (ui/shell/nav-order.ts); [] or absent = the default order. */
   navOrder?: string[];
@@ -79,7 +78,7 @@ export interface VoiceSettings {
 /**
  * settings.json "Models": which model each use takes (shared/model/models-uses.ts – 'auto', a model id
  * '<provider>:<model>', for work also a plan's provider id, for the media uses also 'off'), how 'auto' picks and
- * whether pay-per-use keys may take over.
+ * whether anything billed beyond a plan may run.
  */
 export interface RoutingSettings {
   work: string;
@@ -95,7 +94,7 @@ export interface RoutingSettings {
   sound: string;
   embeddings: string;
   costMode: 'economy' | 'balanced' | 'best';
-  allowPaidFallback: boolean; // may spill over to pay-per-use API keys
+  allowPaidFallback: boolean; // false: a hard lock on paid use (runtime/accounts/paid-lock.ts); true: paid accounts compete with plans
 }
 
 /**
@@ -126,6 +125,8 @@ export interface Settings {
   devices: DeviceSettings;
   /** B-078: the public skill library; absent in settings read before it existed (then publish counts as on). */
   library?: LibrarySettings;
+  /** How fast the agent's pointer moves in the person's own style (shared/model/pointer-pace.ts); absent = each way's default. */
+  pointer?: { pace?: number };
   /** 25.11.2026: the anonymous usage count; absent in settings read before it existed (then it counts as on). */
   usage?: UsageSettings;
   /** The API connections, by id (shared/model/provider-entries.ts); absent while there are none. */
@@ -148,7 +149,7 @@ export interface DeviceSettings {
   /** Port of the peer listener (another free port when it is taken). */
   peerPort: number;
   /**
-   * Remote: other PCs find this PC by its Remote ID or name and may ask to connect (the person
+   * Remote: other devices find this one by the company's codes (Company ID, My ID) and may ask to join (the person
    * accepts each request); keeps the peer listener open. Absent = on (older settings files).
    */
   findable?: boolean;
@@ -157,7 +158,7 @@ export interface DeviceSettings {
    * each other at. Absent = Autark's own (DEFAULT_RELAY); empty = off.
    */
   relay?: string;
-  /** F25: a phone app may reach this PC over a WebRTC data channel it sets up through its tunnel. Absent = on. */
+  /** F25: a linked PC may reach this PC over a WebRTC data channel set up through the meeting server (PC ↔ PC only since 02.12.2026). Absent = on. */
   rtc?: boolean;
   /** F25: the STUN servers ("stun:host:port", ≤ 4) offered for it; empty = none (then only on the same network or
    * tailnet). Absent = DEFAULT_STUN (shared/model/relay.ts). */
@@ -187,49 +188,6 @@ export interface FileRef {
 }
 
 export type FeedbackKind = 'bug' | 'idea' | 'change' | 'praise';
-export type FeedbackVisibility = 'public' | 'private';
-
-export interface FeedbackReport {
-  id: string;
-  /** Agent reports always; a person's report only when one was chosen (16.11.2026: the menu no longer claims "bug"). */
-  kind?: FeedbackKind;
-  text: string;
-  author: string; // 'human' or agent id (agent reports are untrusted)
-  /**
-   * Owner 21.11.2026: the report's images in order (each as it goes – a person's marks are painted in). A row stored by an
-   * older build has its one image (the annotated screenshot, else the screenshot) here too (store/feedback.ts).
-   */
-  imageFileIds?: string[];
-  /** A person's report whose text was dictated: the text is the transcript (owner 20.11.2026: never a recording). */
-  dictated?: true;
-  /**
-   * `runId`: agent reports only – the run that filed the report. `version`/`os`: this PC's runtime. 16.11.2026:
-   * `client` – where the person wrote it (the writing page's own facts, redacted); `company` – this company's data
-   * folder ('first', 'company-2'); `clientId` – the writing device's id for the report (feedback.create dedupe);
-   * `clientDiagnostics` – that device's own diagnostics (an Android crash report), redacted.
-   */
-  context: {
-    view?: string; conversationId?: string; version: string; os: string; runId?: string;
-    client?: string; company?: string; clientId?: string; clientDiagnostics?: string;
-  };
-  /**
-   * B-055: 'sent' = the sealed report is in the team's mailbox (only the team can open it). Older states stay
-   * readable: queued = an older browser draft, received = an older receiver's receipt with GitHub pending.
-   */
-  status: 'draft' | 'queued' | 'sent' | 'received' | 'local' | 'dismissed';
-  url?: string; // older reports only: a created GitHub issue / prefilled url
-  createdAt: number;
-  sentAt?: number;
-  /** The mailbox document id of the sealed report (older reports: the receiver's receipt). */
-  receiptId?: string;
-  /** B-055: every report is sent 'private' (sealed for the team); 'public' only on older GitHub reports. */
-  visibility?: FeedbackVisibility;
-  /** The report arrived, but without something it had (SCREENSHOT_DROPPED in feedback-delivery.ts; older builds: a recording left behind). */
-  deliveryWarning?: string;
-  /** Agent reports: how often the same text was reported within 24 h (absent = once). */
-  count?: number;
-}
-
 export interface UpdateState {
   status: 'development' | 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'current' | 'error';
   version: string;

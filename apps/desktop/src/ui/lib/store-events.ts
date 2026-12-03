@@ -1,28 +1,37 @@
-// Event wiring: applies runtime deltas to the store signals and keeps the subscription set
-// in sync with the open chat. Called once from main.tsx.
-// Owns: event → signal mapping, the `chat:<id>` topic lifecycle, the one start notice (RC1), when a toast is
+// Event wiring: applies runtime deltas to the store signals and holds the `chat:<id>` topics of the listed chats
+// and the open one. Called once from main.tsx.
+// A chat's summary event puts its `last` into the chat's line list (store.ts upsertChat) – the conversations signal keeps
+// no copy of the line.
+// Owns: event → signal mapping, the chat list's `chat:<id>` topics, the one start notice (RC1), when a toast is
 // seen already (its chat or the Tasks page open), the For-you clock's timing (F04); the calendar's events are applied
-// by lib/day-store.ts (wireDay, called here). Who works for a chat arrives
-// with its summary (conversation.upserted, its `live` – the live bar); agent.activity still feeds `activity` for Team, tasks and the work stop
-// (F10: with the runs of the person's other PCs, each with its deviceId). F25: a start notice saying an update did not install stays until Dismiss.
+// by lib/day-store.ts (wireDay, called here). Who works arrives only via agent.activity – each running run with its
+// chats and step – into `activity`, the one source for the live bar, the chat list, Team, tasks and the work stop
+// (F10: with the runs of the person's other PCs, each with its deviceId); never with a chat's summary. F25: a start notice
+// saying an update did not install stays until Dismiss.
+// phone-local 02.12.2026: inside a phone app (lib/local-store.ts) a chat, a line, a task and an agent are its local store's – their
+// stored-data events change nothing there (the same change arrives as a unit, pwa/local-page.ts), and only the open chat's topic is
+// held (its notes, files and mentions); what is live only (who works, notices, calls, settings, accounts) still comes as events.
 // Never: fetches big snapshots on every event (only on reconnect, see store.loadAll).
 
 import { effect } from '@preact/signals';
 import type { TaskView } from '../../shared/model/tasks.ts';
-import type { Agent } from '../../shared/model/org.ts';
 import { rpc } from './rpc.ts';
 import {
-  accounts, activeConversationId, activity, agents, archivedAgents, catchUp, conversations, loadAll, messages, models, putMessage,
-  removeById, route, settings, systemInfo, tasks, todoClock, todos, updateState, upsertById, usage,
+  accounts, activeConversationId, activity, allAgents, conversationMap, conversations, dropMessage, forgetChat, loadAll, models,
+  putMessage, removeById, route, settings, systemInfo, todoClock, todos, updateState, upsertById, upsertChat, usage,
 } from './store.ts';
-import { onForYouList } from '../../shared/model/todo-later.ts';
+import { dropTask, putTask } from './task-map.ts';
 import { nextListChange } from '../tasks/todo-time.ts';
 import type { Topic } from '../../shared/api/protocol.ts';
-import type { Route } from './router.ts';
+import { navigate, roomOpensTask, type Route } from './router.ts';
 import { dismissToastsWhere, toastNotification, toastStartNotice } from './toasts.ts';
 import { wirePeople } from './people.ts';
 import { wireDay } from './day-store.ts';
 import { wireSplits } from '../splits/split-model.ts';
+import { readsLocal } from './local-store.ts';
+
+/** The most chat topics this page holds for the chat list (the PC refuses more than 256 topics per connection). */
+const CHAT_TOPICS = 200;
 
 /** A start notice older than this is not news any more (a window opened much later). */
 const NOTICE_FRESH_MS = 6 * 60 * 60_000;
@@ -38,31 +47,14 @@ function rememberNotice(id: string): void {
 }
 
 /** The person is where a toast's Open leads (shell/StatusLine.tsx) or sees what it is about: its chat, or the Tasks page
- *  (#/tasks or Home – an older #/day link parses to #/tasks) for a to-do outside a chat and – 17.11.2026, a second line
+ *  (#/tasks) for a to-do outside a chat and – 17.11.2026, a second line
  *  over the page said the list's rows again – for any to-do its For-you list shows. The route and the list default to
  *  the store's. */
 export function atToastTarget(
   item: { conversationId?: string; taskId?: string }, at: Route = route.peek(), list: ReadonlyArray<Pick<TaskView, 'id'>> = todos.peek(),
 ): boolean {
   if (at.view === 'chat') return item.conversationId === at.id;
-  const onTasks = at.view === 'home' || at.view === 'tasks';
-  return onTasks && item.taskId !== undefined && (!item.conversationId || list.some((task) => task.id === item.taskId));
-}
-
-/**
- * On the For-you list – the same rule as the runtime's todos.list (tasks/repo.ts todos): the person's own
- * unfinished to-dos, in a quest or not (shared/model/todo-later.ts onForYouList); "Later" is a time, never a wait.
- */
-function isOpenTodo(task: TaskView): boolean {
-  return onForYouList(task);
-}
-
-/** A phone hears an agent whose only news is its status without the instructions it already holds (runtime/rpc/scopes.ts
- *  deviceAgent, 18.11.2026): they stay as known. */
-export function withInstructions(event: Agent | Omit<Agent, 'instructions'>): Agent {
-  if ('instructions' in event && typeof event.instructions === 'string') return event as Agent;
-  const known = agents.peek().find((agent) => agent.id === event.id) ?? archivedAgents.peek().find((agent) => agent.id === event.id);
-  return { ...event, instructions: known?.instructions ?? '' };
+  return at.view === 'tasks' && item.taskId !== undefined && (!item.conversationId || list.some((task) => task.id === item.taskId));
 }
 
 /** setTimeout's longest reliable delay is ~24.8 days; the clock re-arms after a day at most. */
@@ -94,35 +86,28 @@ export function wireEvents(): void {
   rpc.subscribe(['chats', 'tasks', 'org', 'providers', 'system']);
   rpc.onOpen(() => { void loadAll(); });
 
-  // chats / messages
-  rpc.on('conversation.upserted', (chat) => { upsertById(conversations, chat); catchUp(chat); }); // its new line, before it is opened
-  rpc.on('conversation.removed', ({ id }) => { removeById(conversations, id); messages.delete(id); });
-  rpc.on('message.created', putMessage);
-  rpc.on('message.updated', putMessage);
-  rpc.on('message.removed', ({ id, conversationId }) => {
-    const list = messages.get(conversationId);
-    if (list) list.value = list.value.filter((message) => message.id !== id);
-  });
+  // chats / messages – a phone app's are its local store's (pwa/local-page.ts)
+  const stored = (): boolean => !readsLocal();
+  rpc.on('conversation.upserted', (chat) => { if (stored()) upsertChat(chat); }); // its `last` goes into the chat's list (store.ts)
+  rpc.on('conversation.removed', ({ id }) => { if (stored()) { removeById(conversations, id); forgetChat(id); } });
+  rpc.on('message.created', (message) => { if (stored()) putMessage(message, true); });
+  rpc.on('message.updated', (message) => { if (stored()) putMessage(message); });
+  rpc.on('message.removed', ({ id, conversationId }) => { if (stored()) dropMessage(conversationId, id); });
 
   // tasks
   rpc.on('task.upserted', (task) => {
-    if (task.status === 'done' || task.status === 'dropped') {
-      removeById(tasks, task.id);
-      dismissToastsWhere((toast) => toast.taskId === task.id); // answered elsewhere (phone, an agent): its toast goes
-    } else upsertById(tasks, task);
-    if (isOpenTodo(task)) upsertById(todos, task);
-    else removeById(todos, task.id);
+    if (task.status === 'done' || task.status === 'dropped') dismissToastsWhere((toast) => toast.taskId === task.id); // answered elsewhere (phone, an agent): its toast goes
+    if (!stored()) return;
+    putTask(task); // the window's one task map (task-map.ts): the list, the detail and the chat read it
+    const room = conversationMap.peek().get(task.id); // its room arrived before it (a sync batch): it is a task's room now (rebuild tasks P1)
+    if (room && !room.task) upsertById(conversations, { ...room, task: true });
   });
-  rpc.on('task.removed', ({ id }) => { removeById(tasks, id); removeById(todos, id); dismissToastsWhere((toast) => toast.taskId === id); });
+  rpc.on('task.removed', ({ id }) => { if (stored()) dropTask(id); dismissToastsWhere((toast) => toast.taskId === id); });
   wireDay(); // B-041: calendar.upserted/removed and the day clock
 
   // org
-  rpc.on('agent.upserted', (event) => {
-    const agent = withInstructions(event);
-    upsertById(agents, agent);
-    if (agent.archivedAt !== undefined) upsertById(archivedAgents, agent); else removeById(archivedAgents, agent.id);
-  });
-  rpc.on('agent.removed', ({ id }) => { removeById(agents, id); removeById(archivedAgents, id); });
+  rpc.on('agent.upserted', (agent) => { if (stored()) upsertById(allAgents, agent); }); // one list: archived or restored is its `archivedAt`
+  rpc.on('agent.removed', ({ id }) => { if (stored()) removeById(allAgents, id); });
   rpc.on('agent.activity', ({ active }) => { activity.value = active; });
   wirePeople(); // F-52: person.upserted
   wireSplits(); // B-057: split.upserted, and an agent's groups read again when its split runs start or end
@@ -139,8 +124,8 @@ export function wireEvents(): void {
   rpc.on('notify', (note) => {
     // OS notifications and their sound are main's job; in-window we show a toast for what matters (a to-do, a
     // blocker or an important message stays until Open or Dismiss, see below). The
-    // runtime's `toast` flag follows the chat's notification level (C3); older runtimes send none.
-    if (!(note.toast ?? (note.kind !== 'info' && note.kind !== 'reply'))) return;
+    // runtime's `toast` flag follows the chat's notification level (C3).
+    if (!note.toast) return;
     if (atToastTarget(note) && document.hasFocus()) return; // the person sees it already
     toastNotification(note);
   });
@@ -154,16 +139,29 @@ export function wireEvents(): void {
     toastStartNotice(notice);
   });
 
-  // Keep exactly the open chat's topic subscribed.
-  let current: Topic | null = null;
+  // Einfach-Runde 29.11.2026: the lines of every chat this device lists arrive, not only the open chat's – so a chat's
+  // list row and its lines come from the same events and a chat opens with its newest line already here. The open chat
+  // counts too (a chat the list leaves out). Newest activity first, at most CHAT_TOPICS (the PC takes 256 per connection).
+  const held = new Set<Topic>();
   effect(() => {
-    const id = activeConversationId.value;
-    const next: Topic | null = id ? `chat:${id}` : null;
-    if (next === current) return;
-    if (current) rpc.unsubscribe([current]);
-    if (next) rpc.subscribe([next]);
-    current = next;
+    const open = activeConversationId.value;
+    const wanted = new Set<Topic>();
+    if (open) wanted.add(`chat:${open}`);
+    const newest = readsLocal() ? [] : conversations.value.slice().sort((a, b) => (b.lastMessageAt ?? b.updatedAt) - (a.lastMessageAt ?? a.updatedAt)); // a phone app's lines come as units
+    for (const chat of newest) {
+      if (wanted.size >= CHAT_TOPICS) break;
+      wanted.add(`chat:${chat.id}`);
+    }
+    const gone = [...held].filter((topic) => !wanted.has(topic));
+    const fresh = [...wanted].filter((topic) => !held.has(topic));
+    for (const topic of gone) held.delete(topic);
+    for (const topic of fresh) held.add(topic);
+    if (gone.length) rpc.unsubscribe(gone);
+    if (fresh.length) rpc.subscribe(fresh);
   });
+
+  // A chat route to a task's room opens its task – as soon as the store knows the chat is one (router.ts roomOpensTask).
+  effect(() => { const next = roomOpensTask(route.value, route.value.view === 'chat' ? conversationMap.value.get(route.value.id) : undefined); if (next) navigate(next, { replace: true }); });
 
   // A toast goes once the person is where its Open leads, also when the window comes back to that view.
   effect(() => { void route.value; void todos.value; dismissToastsWhere(atToastTarget); }); // a to-do reaching the list after its toast too

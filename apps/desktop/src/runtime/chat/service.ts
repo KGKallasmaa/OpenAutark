@@ -21,15 +21,16 @@
 // composer clears its draft right before messages.send, so a file leaving the draft may be on
 // its way into a message (an upload taken out of the composer stays in the media library).
 // B-078 D7: a 1:1 stays two – the owner's line in two agents' 1:1 is posted without joining it (members-change.ts
-// refuses every add). B-078 sub-chats (chat/children.ts): a deleted chat takes its threads along and puts its sub-chats
-// back on top; a deleted message's thread stays as a plain sub-chat of that chat (keepThreadOf).
-// 13.11.2026: no run is a row in the history – who works for a chat is its live bar (chat/live.ts, the summary's `live`),
-// and what a run says reaches a chat as a plain message carrying its runId. F07: send()'s runtime-only `deliver: false`
+// refuses every add). B-078 sub-chats (chat/children.ts): a deleted chat puts its sub-chats back on top.
+// 13.11.2026: no run is a row in the history – who works for a chat is told by the running runs (chat/live.ts: each run's
+// `chats`, heard as agent.activity), and what a run says reaches a chat as a plain message carrying its runId. F07: send()'s runtime-only `deliver: false`
 // (the first run's start line, onboarding/service.ts) stores and announces a message without delivering it – no wake,
 // no notification, no chat title from it; messages.send never sets it (its params are a fixed list). KI-Runde 17.11.2026:
 // a silent line (a status line, an agent's quiet line) leaves the chat's last_message_at and updated_at alone, so it
 // moves no row in anyone's list – the list, the day's chat rank and the preview all go by the lines that draw someone.
 // An agent's quiet text that @mentions a person is a normal line (quietUnlessPerson, as a quiet run answer).
+// Schlank 26.11.2026: a send's clientId names the message (message-repo.ts messageIdFor); that id given again returns the
+// stored line when chat and author match (a page's outbox gives a line until a PC has it), any other match is a conflict.
 // Owns: every write to conversations/members/messages/drafts and the chat events.
 // Never: decides who gets woken (DeliveryService does, after commit), never copies message
 // text into other tables (tasks reference messages by id) and never removes a file itself.
@@ -45,16 +46,16 @@ import type {
 import { reclaimerOf } from '../files/cleanup.ts';
 import { ConversationRepo } from './conversation-repo.ts';
 import { createConversation } from './create.ts';
-import { childrenOf, keepThreadOf } from './children.ts';
+import { childrenOf } from './children.ts';
 import {
   archiveConversation, publish, reconcileStreaming, removeConversation, unarchiveConversation, watchHumanTodos, type ChatCore, type ChatDeps as CoreDeps,
 } from './lifecycle.ts';
-import { MessageRepo } from './message-repo.ts';
+import { MessageRepo, messageIdFor } from './message-repo.ts';
 import { deleteMessage, demoteMessage, editMessage } from './message-edits.ts';
 import { pickLead } from './lead.ts';
 import { changeMembers } from './members-change.ts';
 import { mentionCandidates } from './mentions.ts';
-import { postAgentMessage, quietUnlessPerson, type AnswerFinal } from './publish-message.ts';
+import { agentBody, postAgentMessage, quietUnlessPerson, type AnswerFinal } from './publish-message.ts';
 import { canReclaim, chatFileIds, messageFileIds, queueReclaim } from './reclaim.ts';
 import { unmarked, withSpeech } from './speech-meta.ts';
 import { addressedAgents, applyStickyModel, cleanSettings, modelTag, withoutChoice } from './sticky-model.ts';
@@ -75,12 +76,12 @@ export class ChatServiceImpl implements ChatService {
   private readonly live: ChatLive;
   private readonly unwatch: () => void;
 
-  /** `liveGapMs`: at most one announcement of a chat's live bar per that many ms (chat/live.ts; tests pass 0). */
+  /** `liveGapMs`: at most one announcement of a step or chat of the running runs per that many ms (chat/live.ts; tests pass 0). */
   constructor(deps: ChatDeps, options: { liveGapMs?: number } = {}) {
     this.s = deps;
     this.convs = new ConversationRepo(deps.db);
     this.msgs = new MessageRepo(deps.db);
-    this.live = new ChatLive(deps.bus, (id) => this.emitConversation(id), options.liveGapMs, (activity) => handedChat(deps.db, activity));
+    this.live = new ChatLive(deps.bus, options.liveGapMs, (activity) => handedChat(deps.db, activity));
     this.unwatch = watchHumanTodos(this.core());
   }
 
@@ -155,10 +156,8 @@ export class ChatServiceImpl implements ChatService {
   /** MM6: the chat's files are queued while its rows exist; the clean-up batch runs after this call. */
   remove(id: string): void {
     const conversation = this.require(id);
-    for (const childId of childrenOf(this.s, id)) { // B-078: no thread or sub-chat is left under a chat that is gone
-      const child = this.convs.get(childId);
-      if (child?.settings.anchorId) this.remove(childId);
-      else if (child) this.update(childId, { settings: { parentId: undefined } }, SYSTEM_ID);
+    for (const childId of childrenOf(this.s, id)) { // B-078: no sub-chat is left under a chat that is gone
+      if (this.convs.get(childId)) this.update(childId, { settings: { parentId: undefined } }, SYSTEM_ID);
     }
     if (canReclaim(this.s.files)) queueReclaim(this.s.files, chatFileIds(this.s.db, conversation, this.convs.draft(id)?.attachments));
     removeConversation(this.core(), conversation.id);
@@ -168,11 +167,13 @@ export class ChatServiceImpl implements ChatService {
 
   send(input: SendInput): Message {
     const conversation = this.require(input.conversationId);
-    if (input.clientId) {
-      const existing = this.msgs.byClientId(conversation.id, input.clientId);
-      if (existing) return existing; // double-send guard: same result, no new events
-    }
     const now = this.s.clock.now();
+    const id = messageIdFor(conversation.id, input.clientId, now);
+    const existing = input.clientId ? this.msgs.sent(conversation.id, input.clientId) : undefined;
+    if (existing) { // the same line given again – here or, after the sync, on another PC: the same result, no new events
+      if (existing.conversationId === conversation.id && existing.authorId === input.authorId) return existing;
+      throw new WorkforceError('conflict', 'This message id names another message.', { details: { conversationId: conversation.id } });
+    }
     const authorKind = input.authorKind ?? (input.authorId === HUMAN_ID ? 'human' : input.authorId === SYSTEM_ID ? 'system' : 'agent');
     const members = this.convs.members(conversation.id);
     if (authorKind === 'agent' && !members.some(m => m.memberId === input.authorId)) {
@@ -187,14 +188,13 @@ export class ChatServiceImpl implements ChatService {
     const repliedAgent = authorKind === 'human' && !input.silent && (input.kind ?? 'text') === 'text' && replyTo?.authorKind === 'agent' && members.some(m => m.memberId === replyTo.authorId && m.kind === 'agent');
     const mentions = !named.length && repliedAgent ? [replyTo!.authorId] : named; // a receipt (kind 'answer') quotes its ask, mentions no one
     const message: Message = {
-      id: newId('msg', now),
+      id,
       conversationId: conversation.id,
       seq: 0,
       authorId: input.authorId,
       authorKind,
-      ...(input.authorId === HUMAN_ID && input.clientId ? { clientId: input.clientId } : {}),
       kind: input.kind ?? 'text',
-      body: input.body,
+      body: authorKind === 'agent' && (input.kind ?? 'text') !== 'status' ? agentBody(input.body) : input.body, // 03.12.2026: an agent's line hides a sign-in link's credential (publish-message.ts agentBody); a person's, a contact's and a system line stay as written
       attachments: input.attachments ?? [],
       mentions,
       priority: input.priority ?? 'normal',
@@ -211,7 +211,7 @@ export class ChatServiceImpl implements ChatService {
     let resetChip = false;
     this.s.db.tx(() => {
       // Human posting into a room without them joins it (owner override, never hidden from the owner);
-      // F-52: a person of the organisation never joins a chat by posting (people/rpc-chats.ts checks membership).
+      // F-52: a person of the organisation never joins a chat by posting (people/rpc-chats.ts messages.send checks membership).
       if (authorKind === 'human' && !memberIds.has(input.authorId) && isPersonId(input.authorId)) {
         throw new WorkforceError('forbidden', 'Only members can post in this chat.', { details: { conversationId: conversation.id } });
       }
@@ -230,7 +230,7 @@ export class ChatServiceImpl implements ChatService {
         if (taken.changed) { conversation.settings = taken.settings; conversation.updatedAt = message.createdAt; chose = true; resetChip = true; }
       }
       message.seq = this.convs.nextSeq(conversation.id, now, { quiet: message.silent }); // a silent line moves no row in the list
-      this.msgs.insert(message, input.clientId);
+      this.msgs.insert(message);
       // A human who writes has read the chat; an agent has only "seen" its own line when it
       // was caught up before (its cursor is otherwise advanced by the turn integration).
       if (authorKind === 'human') this.convs.advanceRead(conversation.id, input.authorId, message.seq);
@@ -273,7 +273,9 @@ export class ChatServiceImpl implements ChatService {
 
   /** C6: the person edits only their own text messages, an agent only its own (chat/message-edits.ts). */
   edit(messageId: string, body: string, by: string): Message {
-    return editMessage(this.core(), unmarked(this.requireMessage(messageId), body), body, by); // B-082: new words, no old marks
+    const message = this.requireMessage(messageId);
+    const words = message.authorKind === 'agent' && message.kind !== 'status' ? agentBody(body) : body; // an agent's edited line is masked like a new one (publish-message.ts agentBody)
+    return editMessage(this.core(), unmarked(message, words), words, by); // B-082: new words, no old marks
   }
 
   demote(messageId: string): void {
@@ -285,7 +287,6 @@ export class ChatServiceImpl implements ChatService {
     const message = this.requireMessage(messageId);
     deleteMessage(this.core(), message, by);
     queueReclaim(this.s.files, messageFileIds(message)); // MM6
-    keepThreadOf({ db: this.s.db, chats: this }, message);
   }
 
   message(id: string): Message | undefined {
@@ -298,7 +299,8 @@ export class ChatServiceImpl implements ChatService {
 
   markRead(conversationId: string, memberId: string, seq: number): void {
     const moved = this.convs.advanceRead(conversationId, memberId, seq);
-    if (moved && (memberId === HUMAN_ID || isPersonId(memberId))) this.emitConversation(conversationId); // F-52: a person's unread too
+    // F-52: a person's unread too; an agent's cursor is the third tick of the person's lines (ui/chat/receipts.ts) – the window learns it moved
+    if (moved) this.emitConversation(conversationId);
   }
 
   search(text: string, options: { conversationId?: string; memberId?: string; limit?: number; excludeConversations?: readonly string[] } = {}): Array<{ message: Message; snippet: string }> {
@@ -330,7 +332,7 @@ export class ChatServiceImpl implements ChatService {
   // ------------------------------------------------------------- internals
 
   private repos() {
-    return { conversations: this.convs, messages: this.msgs, live: (id: string) => this.live.of(id) };
+    return { conversations: this.convs, messages: this.msgs };
   }
 
   private core(): ChatCore {

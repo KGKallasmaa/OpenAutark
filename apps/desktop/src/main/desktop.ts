@@ -11,8 +11,8 @@
 // again; a linked own PC on a newer version asks for a check, a start whose install did not land keeps that version from
 // installing by itself again: siblingUpdates); the emergency stop reaches them all; a company taken off this PC goes to
 // the recycle bin once it has ended (company-remove.ts, 16.11.2026).
-// B-080: the host op app.install reaches the updater wiring (installFile), and a start with a window sets up the desktop
-// broker where it is missing (broker-setup.ts). B-081: the side tabs' Pin picker and the AI cursor over the screen (screen-cursor.ts).
+// B-080: the host op app.install reaches the updater wiring (installFile). A start with a window offers the desktop broker
+// where it is missing or older – Autark asks before Windows does, one company at a time; a --background start asks nothing (broker-setup.ts, 0.3.28). B-081: the side tabs' Pin picker and the AI cursor over the screen (screen-cursor.ts).
 // 18.11.2026: the floating to-do button (float-bar*.ts; 19.11.: tray Show/Hide, its call in the hidden page; 26.11.: the company holding bubble-owner.ts's lock).
 // Owns: constructing and connecting the main-side modules. Never: business logic (runtime),
 // UI decisions (renderer), long work on the main thread.
@@ -36,8 +36,8 @@ import { hiddenWindows } from './hidden-windows.ts';
 import { HostServices } from './host-services.ts';
 import { registerIpc } from './ipc.ts';
 import { applyLauncher, launcherDeps } from './launcher-tasks.ts';
-import { pcKeepAwakeFor } from './keep-awake.ts';
-import { setupBroker } from './broker-setup.ts'; // B-080
+import { reportPowerSource } from './power-source.ts';
+import { desktopBroker } from './broker-consent.ts'; // B-080; 02.12.2026: Autark's own consent dialog (main 8ae34b27)
 import { armDueStart } from './launcher-windows.ts';
 import { RunStateMarks } from './launcher.ts';
 import { guardMainErrors } from './crash-guard.ts'; // 17.11.2026: an uncaught error is a main.log line, never Electron's dialog
@@ -310,13 +310,12 @@ export async function startDesktop(options: DesktopOptions): Promise<Desktop> {
 
   // ---------------------------------------------------------------- settings reactions
   const launcher = launcherDeps(app, { platform, testMode, name: productName, company, dataDir: paths.data, log: line => log.line(line) });
-  // B-080: where the desktop broker is still missing, a start with a window asks Windows once for it (broker-setup.ts)
-  setupBroker({ platform, packaged: app.isPackaged, testMode, background: options.background, root: paths.root, exe: process.execPath, log: line => log.line(line), report: setup => link.event('broker.setup', setup) }); // F03: how it ended, for the computer tools
+  // B-080: the desktop broker – checked at a start with a window, set up only after "Set up now" (broker-setup.ts); F03: report
+  const broker = desktopBroker({ platform, packaged: app.isPackaged, testMode, background: options.background, root: paths.root, exe: process.execPath, localAppData: process.env.LOCALAPPDATA, window: () => appWindow, dialog, log: line => log.line(line), report: setup => link.event('broker.setup', setup), changed: status => renderer.send(IPC.brokerState, status) });
   const waker = { platform, packaged: app.isPackaged, testMode, localAppData: process.env.LOCALAPPDATA, exe: process.execPath, script: sleeperScript(path.dirname(paths.runtime)), helper: wakeHelperExe(paths.root, platform), dataDir: paths.data, args: companyArgs(company), log: (line: string) => log.line(line) };
-  const pcAwake = pcKeepAwakeFor({ powerSaveBlocker, powerMonitor }, settings.preferences().keepPcAwake, line => log.line(line)); // 0.3.20: no standby on mains power (keep-awake.ts)
+  const stopPowerSource = reportPowerSource(powerMonitor, source => link.power(source)); // mains or battery for the runtime's one keep-awake rule (runtime/day/keep-awake.ts)
   settings.onChange((next, previous) => {
     const changed = changedPreferences(next, previous), prefs = settings.preferences();
-    pcAwake.setSwitch(prefs.keepPcAwake);
     if (next.profile?.company !== previous?.profile?.company || next.profile?.name !== previous?.profile?.name) retitle();
     if (changed.includes('theme')) appWindow?.applyTheme(prefs.theme);
     if (changed.includes('openAtLogin')) void applyLauncher(prefs.openAtLogin, launcher); // B-044: "Keep agents running"
@@ -338,8 +337,7 @@ export async function startDesktop(options: DesktopOptions): Promise<Desktop> {
       media.disarm();
       // Close ≠ quit: the tray and the runtime (agents) keep running; the tray's Quit ends them (20.11.2026: no toggle for it).
     },
-    onVisibilityChange: visible => desktopUpdates.setVisible(visible),
-    onFocus: () => desktopUpdates.checkIfDue(),
+    onFocus: () => desktopUpdates.focused(), // at most one update check per 15 min (update-service.ts)
     log: line => log.line(line),
   });
   appWindow = mainWindow;
@@ -394,11 +392,11 @@ export async function startDesktop(options: DesktopOptions): Promise<Desktop> {
     openExternal: url => shell.openExternal(url),
     titleBarLayout: layout => mainWindow.setTitleBarLayout(layout),
     titleBarDim: dim => mainWindow.setTitleBarDim(dim), voiceLive: on => mainWindow.setVoiceLive(on), bubbleCall: call => floatBar?.bar.setCall(call), bubbleHandle: step => floatBar?.bar.handle(step), bubbleState: () => ({ available: !!floatBar, out: !!floatBar?.bar.shown }), // 19.11.2026; 0.3.20: the rail icon
-    log: line => log.line(line),
+    broker, log: line => log.line(line),
   }));
 
   // ---------------------------------------------------------------- power events
-  powerMonitor.on('suspend', () => link.power('suspend')); powerMonitor.on('resume', () => { link.power('resume'); desktopUpdates.checkIfDue(); });
+  powerMonitor.on('suspend', () => link.power('suspend')); powerMonitor.on('resume', () => { link.power('resume'); desktopUpdates.resumed(); });
   powerMonitor.on('lock-screen', () => link.power('lock')); powerMonitor.on('unlock-screen', () => link.power('unlock'));
   // B-044: the system ends the session (also with the window closed to the tray) – not an unexpected close.
   watchSessionEnd({ platform, app, powerMonitor, BaseWindow }, sessionEnded(runMarks, log), line => log.line(line)); // B-080 wave 3: and one main.log line at once
@@ -414,7 +412,7 @@ export async function startDesktop(options: DesktopOptions): Promise<Desktop> {
       flushDrafts: () => renderer.prepareRestart(3000),
       disposeUpdates: () => desktopUpdates.dispose(),
       stopRuntime: () => link.stop('quit'),
-      releasePower: () => { pcAwake.dispose(); return host.releaseAll(); }, destroyTray: () => tray.destroy(),
+      releasePower: () => { stopPowerSource(); return host.releaseAll(); }, destroyTray: () => tray.destroy(),
       ...quitWake({ by: runMarks.by, call: (method, params) => link.rpc.call(method, params), start: { exe: process.execPath, script: sleeperScript(path.dirname(paths.runtime)), helper: wakeHelperExe(paths.root, platform), dataDir: paths.data, args: companyArgs(company), log: line => log.line(line) } }),
     }),
     armDueStart: () => armDueStart(settings.preferences().openAtLogin, runMarks.by, launcher), // B-044: next-due.json is settled once the runtime stops
@@ -424,20 +422,20 @@ export async function startDesktop(options: DesktopOptions): Promise<Desktop> {
   nativeUpdater.on('before-quit-for-update', () => { desktopUpdates.markUpdateQuit(); mainWindow.letGo(); }); // an update closes windows first
 
   let floatBar: ReturnType<typeof startFloatBar> | null = null; let bubbleLock: BubbleLock | null = null; // one per person on this PC: the first ready company that gets the lock (bubble-owner.ts; never a test profile: its global shortcut, one window); after the main page (background: at once); a later owner's page hears it through IPC.bubbleState
-  function startFloat(): void { // macOS and others: no lock address, the first company alone as before (bubble-owner.ts)
+  function startFloat(): void { // no lock address (not Windows, Linux or macOS) or a macOS file system without locks: the first company alone as before (bubble-owner.ts)
     if (testMode || bubbleLock) return;
     const address = bubbleLockAddress({ platform, home: os.homedir(), product: productName, packaged: app.isPackaged });
     if (!address) { if (!company) openFloat(); return; }
-    bubbleLock = holdBubbleLock({ address, onOwn: openFloat, log: line => log.line(line) });
+    bubbleLock = holdBubbleLock({ address, onOwn: openFloat, onUnsupported: () => { if (!company) openFloat(); }, log: line => log.line(line) });
   }
   function openFloat(): void { if (!floatBar) floatBar = startFloatBar({ BrowserWindow, session, screen, globalShortcut, nativeImage, Menu }, { rpc: link.rpc, capture, file: path.join(paths.data, 'float-bar.json'), window: mainWindow, renderer, tray, log: line => log.line(line) }); } if (options.background) startFloat();
   // ---------------------------------------------------------------- go
   runtimeHost.start();
   tray.create();
   void sweepCompanies(); // a company removed before this start
-  desktopUpdates.setVisible(!options.background); // tray only: the rarer check interval
   desktopUpdates.start();
   if (!company) settleAfterStart({ dataDir: paths.data, version: app.getVersion(), launcher, log: line => log.line(line) }); // a Mac self-update's leftovers
   if (!options.background) mainWindow.show();
+  void broker.start(); // after the window: its dialog stands on it (a background start asks nothing)
   return { show: () => mainWindow.show() };
 }

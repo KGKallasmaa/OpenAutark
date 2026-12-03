@@ -1,4 +1,4 @@
-// Test fixture for My day's runtime (src/runtime/day/*): the task-center harness (chats, tasks, wakes, a running
+// Test fixture for the day runtime (src/runtime/day/*): the task-center harness (chats, tasks, wakes, a running
 // task center) plus settings in the Berlin zone with the day defaults, an in-memory calendar that keeps the
 // CalendarService contract (one block per task, a person-set block is never moved by anyone else), the learned
 // estimates, an optional scripted split/briefing helper, a host that counts keep-awake holds, and the one intake of a
@@ -78,6 +78,15 @@ export function fakeSources(sources: CalendarSource[]): CalendarSources & { sync
     sync: async (_id?: string, reason?: string) => { syncs.push(reason ?? ''); return sources; },
     google: () => ({ configured: false, connected: false }),
     connectGoogle: () => Promise.reject(new Error('no')),
+    microsoft: () => ({ configured: false, connected: false }),
+    connectMicrosoft: () => Promise.reject(new Error('no')),
+    addCaldav: () => Promise.reject(new Error('no')),
+    row: () => undefined,
+    writer: () => ({ reason: 'No calendar here can write.' }),
+    putMeeting: () => Promise.reject(new Error('no')),
+    removeMeeting: () => Promise.reject(new Error('no')),
+    replyMeeting: () => Promise.reject(new Error('no')),
+    freeBusy: async (_owner: string, addresses: readonly string[]) => addresses.map((address) => ({ address, unknown: 'no' })),
   };
 }
 

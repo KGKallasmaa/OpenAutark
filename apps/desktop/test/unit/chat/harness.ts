@@ -12,7 +12,8 @@ import { DeliveryServiceImpl } from '../../../src/runtime/chat/delivery.ts';
 import { TaskServiceImpl } from '../../../src/runtime/tasks/service.ts';
 import { TaskWatcher } from '../../../src/runtime/tasks/watch.ts';
 import { WakeQueueImpl } from '../../../src/runtime/wakes/queue.ts';
-import { SchedulerImpl, type Timers } from '../../../src/runtime/schedules/scheduler.ts';
+import { SchedulerImpl } from '../../../src/runtime/schedules/scheduler.ts';
+import type { Timers } from '../../../src/shared/flow/timers.ts';
 import type { DecisionService, Dispatcher, NotificationService, OrgService, RunJournal, RuntimeServices, Subconscious } from '../../../src/runtime/contracts.ts';
 import type { Agent } from '../../../src/shared/model/org.ts';
 import type { EventMap, EventName } from '../../../src/shared/api/events.ts';
@@ -20,9 +21,10 @@ import type { AgentActivity, Run, RunItem, WakeReason } from '../../../src/share
 import type { ActionCategory } from '../../../src/runtime/tools/types.ts';
 import type { PowerEvent } from '../../../src/shared/api/host-bridge.ts';
 
-export function agent(id: string, name: string, extra: Partial<Agent> = {}): Agent {
+/** An agent; `instructions` (its SYSTEM.md) rides along for FakeOrg.add, which keeps it apart as the real org does. */
+export function agent(id: string, name: string, extra: Partial<Agent> & { instructions?: string } = {}): Agent & { instructions?: string } {
   return {
-    id, name, role: '', avatar: { kind: 'initials', value: name.slice(0, 2) }, instructions: '', mode: 'general', skills: [],
+    id, name, role: '', avatar: { kind: 'initials', value: name.slice(0, 2) }, mode: 'general', skills: [],
     modelPolicy: {} as Agent['modelPolicy'], status: 'idle',
     createdBy: 'human', createdAt: 0, updatedAt: 0, ...extra,
   };
@@ -30,8 +32,17 @@ export function agent(id: string, name: string, extra: Partial<Agent> = {}): Age
 
 export class FakeOrg {
   agents = new Map<string, Agent>();
-  add(a: Agent): Agent { this.agents.set(a.id, a); return a; }
+  /** Each agent's SYSTEM.md (OrgService.instructions). */
+  texts = new Map<string, string>();
+  add(a: Agent & { instructions?: string }): Agent {
+    if (!('instructions' in a)) { this.agents.set(a.id, a); return a; }
+    const { instructions, ...row } = a;
+    this.agents.set(row.id, row);
+    this.texts.set(row.id, instructions ?? '');
+    return row;
+  }
   get(id: string) { return this.agents.get(id); }
+  instructions(id: string) { return this.texts.get(id) ?? ''; }
   require(id: string) { const a = this.agents.get(id); if (!a) throw new Error('missing ' + id); return a; }
   list() { return [...this.agents.values()]; }
   managers(id: string): Agent[] {
@@ -84,8 +95,9 @@ export function fakeJournal() {
   return { runs: journal, add };
 }
 
-export function harness(options: { decisions?: DecisionService; subconscious?: Partial<Subconscious>; maxPerMinute?: number; runs?: RunJournal } = {}) {
-  const db = new Db(':memory:');
+/** `db`: a database to run on (migrated here) instead of a new one in memory – a copy of a real company in a test that has one. */
+export function harness(options: { decisions?: DecisionService; subconscious?: Partial<Subconscious>; maxPerMinute?: number; runs?: RunJournal; db?: Db } = {}) {
+  const db = options.db ?? new Db(':memory:');
   migrate(db);
   const bus = new Bus(error => { throw error; });
   const clock = new ManualClock(Date.UTC(2026, 9, 17, 9, 0, 0));

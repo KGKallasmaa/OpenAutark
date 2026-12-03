@@ -10,6 +10,18 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 
 export const PROTOCOL = 1;
+/**
+ * identity-sync P5 (30.11.2026): protocol 2 – a device registers with its company certificate (company.ts) besides its
+ * pins; presence is grouped by company, it is found under the Company ID and the Personal IDs it answers for. Additive: a
+ * client of protocol 1 is served as before until the version floor removes the old apps.
+ */
+export const PROTOCOL_V2 = 2;
+/**
+ * The text beat (30.11.2026): with every keepalive ping a registered device gets `{"t":"beat"}` and echoes it as is – inbound
+ * data every interval, for a free host that sleeps after minutes without inbound traffic (WebSocket pongs may not count
+ * there). Additive: a client from before ignores the frame and is never dropped for not echoing; a client never sends it unasked.
+ */
+export const BEAT = 'beat';
 /** Text (control) frames are JSON of at most this size. */
 export const MAX_CONTROL_BYTES = 16 * 1024;
 /** Binary (tunnel) frames: 4-byte tunnel id, 1 flag byte, at most 64 KiB payload. */

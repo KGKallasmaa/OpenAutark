@@ -2,7 +2,7 @@
 // Owns: construction order and the few adapters between modules (secret port for accounts,
 // MCP base URL, the media hook on the file store and its fetch of another PC's bytes – B-080: their arrival reaches the
 // media library's probe –, the theme and connector file watchers). Never: business logic – each module owns its behaviour.
-// A notification that pushes here also reaches the phones of the owner's other PCs (devices/sync/notify.ts, 'notify.relay').
+// A notification that pushes here also reaches the phones of the owner's other PCs (devices/sync/notify.ts).
 //
 // Late binding: modules receive `services: () => RuntimeServices` (or the shared record `s`
 // itself, which is filled progressively), so construction order only matters for start-up
@@ -14,7 +14,8 @@ import { SYSTEM_ID } from '../../shared/ids.ts';
 import type { Logger, Paths, RuntimeServices } from '../contracts.ts';
 import type { Host } from '../host.ts';
 import { Bus } from '../bus.ts';
-import { openDatabase, upgradePending } from '../db/upgrade.ts';
+import { migrateLegacySecurity } from '../settings/legacy-security.ts';
+import { openDatabase, UpgradeError, upgradePending } from '../db/upgrade.ts';
 import { systemClock } from '../system/clock.ts';
 import { databasePath, enginePromptDir } from '../system/paths.ts';
 import { Supervisor } from '../system/supervisor.ts';
@@ -22,20 +23,19 @@ import { SettingsStore } from '../settings/service.ts';
 import { watchRemovedChats } from '../root/side-tabs.ts';
 import { watchTheme } from '../root/theme.ts';
 import { watchPages } from '../root/pages.ts';
-import { SecretVault } from '../secrets/service.ts';
+import { fixedKeyCipher, SecretVault } from '../secrets/service.ts';
 import { createSecurity } from '../security/service.ts';
 import { securityTopics } from '../security/topics.ts';
 import { vaultRefusal } from '../security/policy.ts';
 import { Blobs } from '../files/store.ts';
 import { needBlob, onArrival } from '../devices/sync/blobs.ts';
-import { RELAY_METHOD, receiveNotification, relayNotification } from '../devices/sync/notify.ts';
+import { relayNotification } from '../devices/sync/notify.ts';
 import { extractPdfText } from '../files/pdf.ts';
 import { Org } from '../org/service.ts';
 import { ChatServiceImpl } from '../chat/service.ts';
 import { DeliveryServiceImpl } from '../chat/delivery.ts';
 import { TaskServiceImpl } from '../tasks/service.ts';
 import { TaskWatcher } from '../tasks/watch.ts';
-import { ChatRedelivery } from '../agents/redelivery.ts';
 import { WakeQueueImpl } from '../wakes/queue.ts';
 import { SchedulerImpl } from '../schedules/scheduler.ts';
 import { NextDueFile } from '../schedules/next-due.ts'; // B-044: the launcher's next-due.json
@@ -52,7 +52,7 @@ import { SecretFiles } from '../secrets/files.ts'; // B-044: <data>/secrets/<id>
 import '../contracts/open-fs.ts'; // B-044: s.prompts, s.rootMaps
 import { PromptTemplates } from '../context/templates.ts';
 import { RootMaps } from '../root/readme.ts';
-import { createChatMirror } from './chat-files.ts'; // B-050 K8: <data>/chats
+import { StatusMap } from '../root/status.ts';
 import { systemMdValues } from '../org/hire.ts';
 import { standardName, type StandardKind } from '../org/standard.ts';
 import { ModeLibrary } from '../modes/service.ts';
@@ -82,10 +82,10 @@ import { Registry } from '../tools/registry.ts';
 import { registerBuiltinTools } from '../tools/builtin/index.ts';
 import { TurnExecutor } from '../agents/turn.ts';
 import { DispatcherImpl } from '../agents/dispatcher.ts';
-import { TurnMemoryGate } from '../agents/dispatch-memory.ts';
+import { TurnMemoryGate, supervisorMemory } from '../agents/dispatch-memory.ts';
 import { WorkStop, bindWorkStop } from '../agents/work-stop.ts';
 import { createCalls } from '../calls/wiring.ts';
-import { createCalendar } from './calendar.ts'; // B-041 My day: calendar, sources, estimates, day service, morning run
+import { createCalendar } from './calendar.ts'; // B-041: the Tasks page's calendar, its sources, keep-awake
 import { createSplits } from './splits.ts'; // B-057: an agent split into parallel workers (services.splits)
 import { Mcp } from '../mcp/hub.ts';
 import '../contracts/apps.ts'; // RuntimeServices.apps
@@ -93,6 +93,7 @@ import { createApps } from '../apps/index.ts'; // connectors: MCP servers and ma
 import { DeviceIdentity } from '../devices/identity.ts';
 import { DeviceMesh } from '../devices/mesh.ts';
 import { deviceLoad } from '../devices/load.ts';
+import { readWakePrivateKey } from '../devices/wake.ts';
 import { MediaService } from '../media/service.ts';
 import { withMediaHook } from '../media/hook.ts';
 import { createDecisionHub } from './decisions.ts';
@@ -105,6 +106,8 @@ import '../contracts/relogin.ts';
 import { Relogin } from '../accounts/relogin.ts'; // B-047 D10: a sign-out becomes work
 import '../contracts/evidence.ts';
 import { createEvidenceChecker } from '../subconscious/verify-evidence.ts'; // B-047 D11: files exist, links answer – before the verifier
+import '../contracts/numbers.ts';
+import { createNumbers } from '../numbers/index.ts'; // identity-sync P4: s.numbers
 
 export interface CoreOptions {
   host: Host;
@@ -152,6 +155,11 @@ export async function createCore(options: CoreOptions): Promise<Core> {
     db.close();
     throw error;
   });
+  // The old profile keys have to be consumed before SettingsStore loads (and can rewrite) its file.
+  try { migrateLegacySecurity(paths.data, paths.resources, log); } catch (error) {
+    db.close();
+    throw new UpgradeError('migration_failed', 'The old security settings could not be moved. Check that the data folder is writable and try again.', { cause: error });
+  }
   const bus = new Bus((error, event) => log.warn('bus listener failed', { event, error: String(error) }));
 
   // The shared record every module sees. Filled below; getters read it lazily.
@@ -161,18 +169,27 @@ export async function createCore(options: CoreOptions): Promise<Core> {
   s.rootWatcher = new RootWatcher({ root: paths.data, clock, log });
   s.rootWatcher.start();
 
-  // <data>/settings.json is the only settings store (settings/service.ts; the AI edits it – skill app-settings). `db`: the one-time move of old rows.
+  // <data>/settings.json is the only settings store (settings/service.ts; the AI edits it – skill app-settings). `db`: the security section last applied (kv).
   const settings = new SettingsStore({ db, bus, clock, log, dataDir: paths.data, root: s.rootWatcher });
   s.settings = settings;
+  // identity-sync P4: users and devices by number, this device's stamps, the legend (runtime/numbers) – before any hire or pairing.
+  // stampIds (P6, on everywhere since 02.12.2026): the sync takes the lists first at every link (devices/sync/lists.ts), so
+  // devices of the company never meet two things under one stamp – a member's link too: an employee's PC from before joins
+  // the company's lists and re-stamps what it made before any other unit travels (devices/sync/switch.ts).
+  s.numbers = createNumbers({ db, clock, log, bus, ownerName: () => settings.get().profile.name, paths: { data: paths.data, workspace: paths.workspace }, stampIds: true });
   s.security = createSecurity(services); // Sicher-Runde: the security gate (Trust AI / Secure mode, approval requests); late-bound to the rest
   // <data>/theme.css is the app's look (root/theme.ts): an edit is pushed as theme.updated; stopping s.rootWatcher ends it.
   watchTheme({ dataDir: paths.data, root: s.rootWatcher, bus, log });
   watchPages({ dataDir: paths.data, root: s.rootWatcher, bus }); // <data>/pages: custom tabs of the side pane (root/pages.ts)
   watchRemovedChats({ dataDir: paths.data, bus, log }); // a deleted chat's space leaves <data>/side-tabs.json (root/side-tabs.ts)
-  const secrets = new SecretVault({ db, host, clock, log, refuse: (entry, agentId) => vaultRefusal(s.security.current(), entry, agentId, settings.get().profile.name?.trim() || undefined) }); // Secure mode: no card data for agents
+  const secrets = new SecretVault({
+    db, host, clock, log, refuse: (entry, agentId) => vaultRefusal(s.security.current(), entry, agentId, settings.get().profile.name?.trim() || undefined), // Secure mode: no card data for agents
+    // task_e0x770nd: Linux secrets stored with Chromium's fixed key (no keyring) are encrypted anew once the keyring gives a key
+    ...(host.kind === 'electron' && process.platform === 'linux' ? { staleCipher: fixedKeyCipher } : {}),
+  });
   await secrets.init();
   // 28.11.2026: this runtime's owner token, every company's runtime.json token and wake key on this PC are masked like stored values (secrets/runtime-values.ts)
-  secrets.maskRuntimeValues({ dataDir: paths.data, companies: host.app.companies, launchToken: options.launchToken });
+  secrets.maskRuntimeValues({ dataDir: paths.data, companies: host.app.companies, launchToken: options.launchToken, readWakePrivateKey: () => readWakePrivateKey(db) });
   s.secrets = secrets;
   // B-044: the vault's metadata files (secrets/files.ts): missing ones written, disk edits of name/purpose taken over. Stop step 'secret files'.
   s.secretFiles = new SecretFiles({ dataDir: paths.data, vault: secrets, clock, log, bus, root: s.rootWatcher });
@@ -228,6 +245,9 @@ export async function createCore(options: CoreOptions): Promise<Core> {
     agents: () => org.list({ includeArchived: true }), personName: () => settings.get().profile.name,
   });
   s.rootMaps.start();
+  // Einfach-Runde 29.11.2026: <data>/STATUS.md – what runs, waits or needs the person; its facts give the prompt's "System:" line too.
+  s.status = new StatusMap({ services: () => s, bus, log, writes: s.rootWatcher });
+  s.status.start();
   // CTX8: <data>/modes holds the person's and agents' modes (never the agent-writable workspace); save reports unknown skills;
   // every save or delete is pushed as modes.changed, so the windows' and phones' cached mode lists load again.
   s.modes = new ModeLibrary({
@@ -248,6 +268,7 @@ export async function createCore(options: CoreOptions): Promise<Core> {
       save: async (input) => ({ id: (await secrets.save(input)).id }),
       read: async (id) => { try { return await secrets.use(id, SYSTEM_ID); } catch { return undefined; } },
       remove: (id) => secrets.remove(id),
+      has: (id) => db.get('SELECT 1 AS present FROM secrets WHERE id = ?', [id]) !== undefined, // Konrad #1453: a key account whose entry is gone
     },
   });
   s.accounts = accounts;
@@ -315,25 +336,23 @@ export async function createCore(options: CoreOptions): Promise<Core> {
 
   // Every PC is home of its own data; linked PCs are peers (the mesh keeps them connected).
   // A ping answers this PC's load: free memory and the turns at work (devices/load.ts; the dispatcher exists by then), and its security mode (Umzug 21.11.2026).
-  const mesh = new DeviceMesh({ db, identity, clock, log, bus, dial: dialPeer, load: () => deviceLoad(dispatcher.activity().length, s.security.current()) });
+  // identity-sync P4: each device row names its user as the legend does (Settings › Devices)
+  const userName = (n: number): string | undefined => { try { return s.numbers?.user(n)?.name; } catch { return undefined; } };
+  const mesh = new DeviceMesh({ db, identity, clock, log, bus, dial: (address, to) => dialPeer(address, undefined, to), load: () => deviceLoad(dispatcher.activity().length, s.security.current()), userName });
   s.devices = mesh;
-  mesh.register(RELAY_METHOD, (params, from) => receiveNotification(s, notifications, params, from));
-  createChatMirror(s); // B-050 K8 (a): the derived chat folders <data>/chats (chat-files/mirror.ts; after the mesh: chat.json names this PC); stop step 'chat mirror'
 
-  const dispatcher = new DispatcherImpl({ services, executor: new TurnExecutor(services), memoryGate: new TurnMemoryGate() });
+  const dispatcher = new DispatcherImpl({ services, executor: new TurnExecutor(services), memoryGate: new TurnMemoryGate(supervisorMemory(supervisor)) });
   s.dispatcher = dispatcher;
-  org.setActivitySource(() => dispatcher.activity());
   createSplits(s); // B-057: services.splits on the dispatcher's lanes (compose/splits.ts)
   // 21.10. 17:09: the person's emergency stop; a stored stop holds the dispatcher before it starts.
   const workStop = new WorkStop({ services });
   bindWorkStop(s, workStop);
   workStop.restore();
   createCalls(s); // realtime voice and the call talker in chats (stop: compose/lifecycle.ts 'calls')
-  createCalendar(s); // B-041 My day (compose/calendar.ts; stopCalendar at shutdown)
+  createCalendar(s); // B-041 the calendar (compose/calendar.ts; stopCalendar at shutdown)
   // The task watcher: hourly, at each planned look, on rows that change or arrive, and when an account or model comes
   // back (accounts and catalog exist now).
   if (s.ownership instanceof TaskWatcher) s.ownership.start();
-  new ChatRedelivery({ services }).watch(); // B-044: a chat turn that met an outage is delivered again once (agents/redelivery.ts)
   // B-047 D10: a plan found signed out becomes a sign-in task (or the person's to-do), closed when the account works again.
   const relogin = new Relogin({ services });
   s.relogin = relogin;

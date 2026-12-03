@@ -16,11 +16,11 @@ import { Marked } from '../lib/mark.tsx';
 import { chatSection } from '../../shared/text/chat-sections.ts';
 import { agents, conversations, isMobile } from '../lib/store.ts';
 import { chatTitle } from '../lib/chat-face.tsx';
-import { isThread } from '../chat/threads.ts';
+import { isTaskRoom } from '../chat/threads.ts';
 import { go, navigate } from '../lib/router.ts';
 import { can } from '../lib/session.ts';
 import { searchSections, visibleSections } from '../settings/sections.ts';
-import { settingsWords, wantSettingsWords } from '../settings/settings-words.ts';
+import { settingsWords, useSettingsWords } from '../settings/settings-words.ts';
 import { settingsSearch } from '../settings/SettingsNav.tsx';
 import { composerFill, newChatOpen, paletteOpen } from '../lib/shell-state.ts';
 import { activeConversationId } from '../lib/store.ts';
@@ -68,7 +68,7 @@ function buildEntries(): Entry[] {
     tour,
   ];
   const chats: Entry[] = conversations.value
-    .filter((chat) => !chat.archivedAt && chatSection(chat) !== 'system' && !isThread(chat)) // threads open in their chat's side panel or their task
+    .filter((chat) => !chat.archivedAt && chatSection(chat) !== 'system' && !isTaskRoom(chat)) // a task's room opens in its task
     .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
     .map((chat) => ({
       id: `c:${chat.id}`, group: 'Chats', label: chatTitle(chat) || 'Untitled chat', hint: chatSection(chat) === 'team' ? 'Team activity' : undefined,
@@ -122,7 +122,7 @@ export function CommandPalette() {
   useEffect(() => { if (open) watchWorkStop(); }, [open]); // the brake entry knows whether work is stopped
   const entries = useMemo(() => (open ? buildEntries() : []), [open, workStop.value?.stopped]);
   const q = query.trim().toLowerCase();
-  useEffect(() => { if (open && q) wantSettingsWords(); }, [open, q]); // F20: what the settings pages hold
+  useSettingsWords(open && q !== ''); // F20: what the settings pages hold, read while the query holds text
   const scored = entries.map((entry) => ({ entry, s: score(entry, q) }));
   const results = [...scored, ...(q ? settingsHits(query.trim(), scored) : [])]
     .filter((item) => item.s >= 0)

@@ -1,14 +1,19 @@
 // Owns: the phone's channels to the PCs of its company (B-084 M1) – one per pinned PC that is online, at most CAP – with
-// the pause before a failed PC is tried again (PhoneConnection.backoff per PC,
-// short while the app is in front; a minute once the backoff ran out while another channel is up) and which one the
+// the pause before a failed PC is tried again (PhoneConnection.backoff per PC, the one waiting rule phoneuse/Again: the
+// FRONT pace only while the app is in front and no channel serves the page, else the LINK pace – Einfach-Runde 2 point 27,
+// was a minute after five steps; 29.11.2026: also after a channel that ended within 5 s of opening – the LINK pace, one
+// more step for each in a row – so a tunnel that keeps dying is not redialled every second, each time with the page's
+// whole state asked again; 1.12.2026: a PC coming online again – as after each new server link of this phone – keeps
+// that pause, only check() ends it) and which one the
 // page uses (owner 27.11.2026: no PC picker, every PC is the same): the first channel that is up, in the phone's order;
 // the page stays on it for as long as it is open, and when it drops the page goes to the next open one at once. A PC
-// that refused the page's token (refuse) is passed over for as long as another linked PC has not refused – each PC
+// that refused the page (refuse) is passed over for as long as another linked PC has not refused – each PC
 // refuses at most once per connection, so the page never circles; with every linked PC refused, the page stays where
 // it is (it says 'Not paired').
 // Never: opens or closes a channel itself (PhoneConnection does), or knows what a channel is beyond "closed".
 package com.teydralab.autark.android.relay;
 
+import com.teydralab.autark.android.phoneuse.Again;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -21,34 +26,63 @@ import java.util.function.Predicate;
 final class PcLinks<C> {
     /** Channels kept at once: idle tunnels over the one meeting-server socket, a handful of bytes each per ping. */
     static final int CAP = 8;
-    /** The backoff's steps (0.5 … 10 s); after them a PC that still fails while another channel is up waits SPARE_MS. */
-    private static final int BACKOFF_STEPS = 5;
-    static final long SPARE_MS = 60_000;
+    /** A channel that ends sooner than this after it opened counts as a failure (the same 5 s as the hosted page's connection.ts). */
+    static final long SHORT_LIVED_MS = 5_000;
 
     private final Predicate<C> closed;
     private final Map<String, C> channels = new LinkedHashMap<>();
     private final Map<String, Integer> fails = new HashMap<>();
     private final Map<String, Long> retryAt = new HashMap<>();
+    /** Channels that ended within SHORT_LIVED_MS of opening, in a row, per PC. */
+    private final Map<String, Integer> flaps = new HashMap<>();
+    /** The channel last opened to each PC and when. */
+    private final Map<String, Life> lives = new HashMap<>();
+
+    private final class Life {
+        final C channel;
+        final long at;
+        Life(C channel, long at) { this.channel = channel; this.at = at; }
+    }
     private final Set<String> refused = new HashSet<>();
     private String used;
 
     PcLinks(Predicate<C> closed) { this.closed = closed; }
 
-    /** `fp` refused the page's token; true when that is news (null: no PC, nothing changes). */
+    /** `fp` refused the page; true when that is news (null: no PC, nothing changes). */
     synchronized boolean refuse(String fp) { return fp != null && refused.add(fp); }
 
     /** A new channel to `fp`. */
-    synchronized void put(String fp, C channel) {
+    synchronized void put(String fp, C channel) { put(fp, channel, System.currentTimeMillis()); }
+
+    /** A new channel to `fp`, opened at `now`. */
+    synchronized void put(String fp, C channel, long now) {
         channels.put(fp, channel);
         fails.remove(fp);
         retryAt.remove(fp);
+        lives.put(fp, new Life(channel, now));
     }
 
-    /** Opening a channel to `fp` failed: it waits its backoff (short while the app is in front) before the next try. */
+    /**
+     * The channel `channel` to `fp` ended at `now` (its listener calls this before the loop prunes it). One that ended within
+     * SHORT_LIVED_MS of opening is a failure like a refused open: the next one waits the LINK pace of the one waiting rule
+     * (phoneuse/Again: 1, 2, 4, 8, 16, 30 s, one more step for each in a row; main had its own 1, 2, 5, 15, 30 s table), so a
+     * PC whose channels keep dying is not redialled – with the page asking for its whole state each time – once a second.
+     * A channel that held longer, or that a better one replaced, starts the steps over.
+     */
+    synchronized void ended(String fp, C channel, long now) {
+        Life life = lives.get(fp);
+        if (life == null || life.channel != channel) return; // replaced (a direct channel took the tunnel's place) or counted
+        lives.remove(fp);
+        if (now - life.at >= SHORT_LIVED_MS) { flaps.remove(fp); return; }
+        int count = flaps.merge(fp, 1, Integer::sum);
+        retryAt.put(fp, now + Again.againIn(count, Again.LINK));
+    }
+
+    /** Opening a channel to `fp` failed: it waits its backoff before the next try – short only while the app is in front and
+     *  no channel serves the page (the person waits for it); while one does, a PC that keeps failing waits the LINK pace. */
     synchronized void failed(String fp, long now, boolean front) {
         int count = fails.merge(fp, 1, Integer::sum);
-        boolean spare = count > BACKOFF_STEPS && live() > 0; // the page has a PC: a PC that keeps failing never keeps the radio awake
-        retryAt.put(fp, now + (spare ? SPARE_MS : PhoneConnection.backoff(count - 1, front)));
+        retryAt.put(fp, now + PhoneConnection.backoff(count - 1, front && live() == 0));
     }
 
     /** Forgets closed channels; returns the open ones of PCs that are no longer pinned (the caller closes them). */
@@ -82,12 +116,24 @@ final class PcLinks<C> {
         return next;
     }
 
-    /** The app came back, the network changed or a PC came online: every failed PC is due again, its backoff starts over. */
-    synchronized void retryNow() { fails.clear(); retryAt.clear(); }
+    /** The app came back or the network changed: every failed PC is due again, its backoff and flap pause start over. */
+    synchronized void retryNow() { fails.clear(); retryAt.clear(); flaps.clear(); }
+
+    /**
+     * A PC came online at the meeting server – which every PC does again each time this phone's own server link registers
+     * anew. A PC whose open failed is due at once; one whose channels keep dying within SHORT_LIVED_MS keeps its flap pause
+     * and step. F25 p14 (1.12.2026, relay-only): 39 tunnels in 116 s, each reopened 52–497 ms after the last one ended –
+     * the flap pause never held, because presence(true) after each re-registration cleared it (retryNow) and the page then
+     * asked for its whole state again (MBs through the relay) on every new tunnel.
+     */
+    synchronized void cameOnline() {
+        fails.clear();
+        retryAt.keySet().removeIf(fp -> !flaps.containsKey(fp));
+    }
 
     /** Settles the page's PC (see the header) and returns its channel, or null when none is up. */
     synchronized C pick(List<String> order) {
-        boolean willing = false; // a linked PC that has not refused the page's token
+        boolean willing = false; // a linked PC that has not refused the page
         for (String fp : order) willing |= live(fp) && !refused.contains(fp);
         if (used != null && usable(used, willing)) return channels.get(used); // the page stays on an open channel
         used = null;

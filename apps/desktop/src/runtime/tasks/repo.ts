@@ -1,70 +1,24 @@
 // Repository for tasks (quests, to-dos – the person's included) and `tasks_fts`.
-// Owns: row ↔ model mapping (a row an older PC sends is read with its due_at / estimate_min, bridge/quests-2011.ts),
-// list queries, the reads of the watcher (the person's rings at
-// `at`) and of the morning pass, the FTS index. A task's chat changes only at insert or through chat deletion. A save
-// without files (an older PC's row) keeps the stored ones; a save of an older PC's row keeps the stored kind.
+// Owns: row ↔ model mapping, list queries, the reads of the watcher (the person's rings at
+// `at`) and of the morning pass, the FTS index. A task's chat (only a block to-do's: the chat of its message) changes only at
+// insert or through chat deletion. A save without files (an older PC's row) keeps the stored ones; its space and origin
+// too when it brings none. A row an older PC sends with only a chat reads that chat as its origin (rebuild tasks P2).
 // Never: emits events, posts chat lines or wakes agents (tasks/service.ts does).
 
-import { json, toJson, type Db } from '../db/database.ts';
-import { nul, opt } from '../store/rows.ts';
+import { toJson, type Db } from '../db/database.ts';
+import { nul } from '../store/rows.ts';
 import { foldText, ftsQuery } from '../../shared/text/normalize.ts';
-import type { UiBlock } from '../../shared/blocks/catalog.ts';
-import type { Attachment } from '../../shared/model/chat.ts';
-import { isPaused, type Task, type TaskFilter, type TaskLedger, type TaskResult } from '../../shared/model/tasks.ts';
-import type { Origin } from '../../shared/model/origin.ts';
+import { isPaused, type Task, type TaskFilter } from '../../shared/model/tasks.ts';
+import { toTask } from '../../shared/model/from-row.ts';
 import { readableTasksSql } from '../people/access.ts';
-import { isOlder, markOlder, olderPiece, questsRead } from '../bridge/quests-2011.ts';
 
 type Row = Record<string, unknown>;
 
-export function toTask(row: Row): Task {
-  const read = questsRead(row); // bridge 0.3.x: at ?? due_at, minutes ?? estimate_min
-  const task: Task = {
-    id: String(row.id),
-    kind: read.kind,
-    title: String(row.title),
-    notes: String(row.notes),
-    status: String(row.status) as Task['status'],
-    assigneeKind: String(row.assignee_kind) as Task['assigneeKind'],
-    createdBy: String(row.created_by),
-    priority: Number(row.priority) as Task['priority'],
-    ledger: json<TaskLedger>(row.ledger, {}),
-    sort: Number(row.sort),
-    rev: Number(row.rev),
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-  };
-  const set = <K extends keyof Task>(key: K, value: Task[K] | undefined) => { if (value !== undefined) task[key] = value; };
-  set('conversationId', opt<string>(row.conversation_id));
-  set('spaceId', opt<string>(row.space_id));
-  set('origin', originOf(row));
-  set('messageId', opt<string>(row.message_id));
-  set('parentId', opt<string>(row.parent_id));
-  set('assigneeId', opt<string>(row.assignee_id));
-  set('at', read.at);
-  set('minutes', read.minutes);
-  set('doneWhen', opt<string>(row.done_when));
-  set('widget', row.widget === null ? undefined : json<UiBlock | undefined>(row.widget, undefined));
-  set('waitingOn', row.waiting_on === null ? undefined : json<Task['waitingOn']>(row.waiting_on, undefined));
-  set('result', row.result === null ? undefined : json<TaskResult | undefined>(row.result, undefined));
-  set('completedAt', row.completed_at === null || row.completed_at === undefined ? undefined : Number(row.completed_at));
-  set('assignedBy', opt<string>(row.assigned_by));
-  if (Number(row.private) === 1) task.private = true; // 0 = absent (compact rows)
-  const after = json<string[]>(row.depends_on, []);
-  if (after.length) task.dependsOn = after; // [] = absent (compact rows)
-  const files = json<Attachment[]>(row.files, []);
-  if (Array.isArray(files) && files.length) task.files = files; // [] or no column = absent
-  return read.older ? markOlder(task) : task;
-}
+/** A row as its Task – the one reading every device uses (shared/model/from-row.ts). */
+export { toTask };
 
-/** The stored origin (source_label falls back to the source). */
-function originOf(row: Row): Origin | undefined {
-  const source = opt<string>(row.source);
-  return source === undefined ? undefined : { source: String(source), label: String(opt<string>(row.source_label) ?? source) };
-}
-
-/** The own-place columns (migration 082) at insert: space_id, source, source_label. The space is stored only without a chat. */
-const ownValues = (t: Task) => [t.conversationId ? null : nul(t.spaceId), nul(t.origin?.source), nul(t.origin?.source ? t.origin.label : undefined)];
+/** The own-place columns (migration 082) at insert: space_id, source, source_label. */
+const ownValues = (t: Task) => [nul(t.spaceId), nul(t.origin?.source), nul(t.origin?.source ? t.origin.label : undefined)];
 
 const STATUS_RANK = `CASE status WHEN 'open' THEN 0 WHEN 'waiting' THEN 1 WHEN 'done' THEN 2 ELSE 3 END`;
 /** When a finished task finished (rows without completed_at fall back like the UI's finishedAt). */
@@ -99,31 +53,30 @@ export class TaskRepo {
         nul(clientId), t.createdAt, t.updatedAt, nul(t.completedAt), nul(t.assignedBy), t.private ? 1 : 0,
         ...ownValues(t), toJson(t.dependsOn ?? []), toJson(t.files ?? [])],
     );
-    olderPiece(this.db, t); // bridge 0.3.x
     this.index(t);
   }
 
   /**
    * Writes all mutable fields with optimistic concurrency: only when `rev` still matches. The chat is not one of
-   * them (set at insert, detached only by chat deletion), so a stale copy never re-points a detached row; the space is
-   * kept only on a chat-free row, and an absent space or origin keeps the stored one.
+   * them (set at insert, detached only by chat deletion), so a stale copy never re-points a detached row; an absent space or
+   * origin keeps the stored one.
    */
   save(t: Task, expectedRev: number): boolean {
     const changes = this.db.run(
-      `UPDATE tasks SET message_id = ?, parent_id = ?, kind = COALESCE(?, kind), title = ?, notes = ?, status = ?, assignee_kind = ?, assignee_id = ?,
+      `UPDATE tasks SET message_id = ?, parent_id = ?, kind = ?, title = ?, notes = ?, status = ?, assignee_kind = ?, assignee_id = ?,
          priority = ?, "at" = ?, minutes = ?, done_when = ?, widget = ?, waiting_on = ?, result = ?, ledger = ?,
          sort = ?, rev = ?, updated_at = ?, completed_at = ?, assigned_by = ?, private = ?, depends_on = ?,
          files = COALESCE(?, files),
-         space_id = CASE WHEN conversation_id IS NULL THEN COALESCE(?, space_id) END,
+         space_id = COALESCE(?, space_id),
          source = COALESCE(?, source), source_label = CASE WHEN ? IS NULL THEN source_label ELSE ? END
        WHERE id = ? AND rev = ?`,
-      [nul(t.messageId), nul(t.parentId), isOlder(t) ? null : t.kind, t.title, t.notes, t.status, t.assigneeKind, nul(t.assigneeId),
+      [nul(t.messageId), nul(t.parentId), t.kind, t.title, t.notes, t.status, t.assigneeKind, nul(t.assigneeId),
         t.priority, nul(t.at), nul(t.minutes), nul(t.doneWhen), t.widget ? toJson(t.widget) : null,
         t.waitingOn ? toJson(t.waitingOn) : null, t.result ? toJson(t.result) : null, toJson(t.ledger), t.sort, t.rev,
         t.updatedAt, nul(t.completedAt), nul(t.assignedBy), t.private ? 1 : 0, toJson(t.dependsOn ?? []), t.files?.length ? toJson(t.files) : null, nul(t.spaceId),
         nul(t.origin?.source), nul(t.origin?.source), nul(t.origin?.source ? t.origin.label : undefined), t.id, expectedRev],
     ).changes;
-    if (changes) { olderPiece(this.db, t); this.index(t); }
+    if (changes) this.index(t);
     return changes > 0;
   }
 
@@ -162,8 +115,8 @@ export class TaskRepo {
       where.push(`t.${UNFINISHED_SQL} AND COALESCE(t.assigned_by, t.created_by) = ? AND COALESCE(t.assignee_id, 'human') <> ?`);
       params.push(filter.givenBy, filter.givenBy);
     }
-    // The chat's space, else the chat-free task's own (a chat-free task without a space is in none).
-    if (filter.spaceId) { where.push('COALESCE((SELECT c.space_id FROM conversations c WHERE c.id = t.conversation_id), t.space_id) = ?'); params.push(filter.spaceId); }
+    // Its own space, else (a block to-do without one) its message's chat's – tasks/space.ts.
+    if (filter.spaceId) { where.push('COALESCE(t.space_id, (SELECT c.space_id FROM conversations c WHERE c.id = t.conversation_id)) = ?'); params.push(filter.spaceId); }
     if (filter.readableByPerson) { const readable = readableTasksSql(filter.readableByPerson); where.push(readable.sql); params.push(...readable.params); } // a person's queries
     if (filter.search?.trim()) {
       const query = ftsQuery(filter.search);
@@ -206,10 +159,15 @@ export class TaskRepo {
     ).map(toTask);
   }
 
-  /** People's unfinished to-dos whose time falls in (from, to] – the rings the watcher sends. */
-  ringsBetween(from: number, to: number): Task[] {
+  /**
+   * People's unfinished to-dos whose time is reached and that may not have rung yet – their ring (a day-only one's lies up
+   * to a day after its `at`) can still lie after ledger.ringedAt; the watcher checks each exactly (tasks/watch.ts ring).
+   */
+  ringsDue(now: number): Task[] {
     return this.db.all<Row>(
-      `SELECT * FROM tasks WHERE assignee_kind = 'human' AND ${UNFINISHED_SQL} AND "at" > ? AND "at" <= ? ORDER BY "at" LIMIT 200`, [from, to],
+      `SELECT * FROM tasks WHERE assignee_kind = 'human' AND ${UNFINISHED_SQL} AND "at" <= ?
+         AND COALESCE(CASE WHEN json_valid(ledger) THEN json_extract(ledger, '$.ringedAt') END, 0) < "at" + ? ORDER BY "at" LIMIT 200`,
+      [now, 2 * 86_400_000],
     ).map(toTask);
   }
 
@@ -257,12 +215,14 @@ export class TaskRepo {
 
   /**
    * An open human to-do anchored to a block id in a chat (block "id" replaces earlier ones) – only one the same author
-   * created: another agent's block with that id never replaces it.
+   * created: another agent's block with that id never replaces it. Rebuild tasks P6: the chat is its message's own (a block
+   * to-do is found by its message, never by a chat it carries).
    */
   openByBlockId(conversationId: string, blockId: string, createdBy: string): Task | undefined {
     const row = this.db.get<Row>(
-      `SELECT * FROM tasks WHERE conversation_id = ? AND assignee_kind = 'human' AND ${UNFINISHED_SQL}
-       AND json_extract(widget, '$.id') = ? AND created_by = ? ORDER BY created_at DESC LIMIT 1`,
+      `SELECT t.* FROM tasks t JOIN messages m ON m.id = t.message_id
+       WHERE m.conversation_id = ? AND t.assignee_kind = 'human' AND t.${UNFINISHED_SQL}
+       AND json_extract(t.widget, '$.id') = ? AND t.created_by = ? ORDER BY t.created_at DESC LIMIT 1`,
       [conversationId, blockId, createdBy],
     );
     return row ? toTask(row) : undefined;

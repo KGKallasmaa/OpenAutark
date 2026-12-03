@@ -20,6 +20,9 @@ import { localSpeechModel } from '../../../src/shared/model/local-speech-models.
 import { encodeWav } from '../../../src/shared/voice/wav.ts';
 import { fakeAddon, installFake, quietLog, tempData, toneWav } from './local-fixture.ts';
 
+/** What an agent asks of hearFile: the plain text of a file. */
+const FILE = { purpose: 'file' as const };
+
 const CANARY = localSpeechModel('canary-180m-flash-int8', 'stt')!;
 const FILE_ID = 'e'.repeat(64);
 const MB = 1024 * 1024;
@@ -52,7 +55,7 @@ function setup(options: Options) {
   const cached: string[] = [];
   const decode = options.host;
   const host = decode ? { media: { audio: async (input: unknown) => { decoded.push(input); return { sampleRate: 16_000, pcm: encodeWav(decode.samples, 16_000).subarray(44), durationMs: decode.durationMs, startMs: 0, partial: decode.partial }; } } } : { media: {} };
-  const settings = { profile: { language: 'de-DE' }, voice: { vocabulary: [], ...(options.local ? { localStt: CANARY.id } : {}) }, routing: { functions: {} } };
+  const settings = { profile: { language: 'de-DE' }, voice: { vocabulary: [], ...(options.local ? { localStt: CANARY.id } : {}) }, routing: { functions: {}, allowPaidFallback: true /* fake paid transcription service */ } };
   const services = {
     paths: { data: data.dir, temp: data.dir },
     log: quietLog,
@@ -110,7 +113,7 @@ test('a format the endpoint does not take goes up decoded: WAV pieces cut at a q
 test('an agent transcript heard only in part starts with the one note; media.transcribe adds none of its own', async () => {
   const t = setup({ file: { mime: 'video/quicktime', name: 'call.mov', size: 3 * MB }, host: { samples: tone(1.5), durationMs: MINUTES_45, partial: true } });
   try {
-    const text = await t.transcriber.transcript(FILE_ID);
+    const text = (await t.transcriber.hearFile(FILE_ID, FILE)).text;
     assert.equal(text, '[Only the first minute of this 45-minute recording is transcribed.]\npiece 1');
     assert.equal(t.bodies[0].get('response_format'), 'json', 'agent hearing stays json');
     assert.deepEqual(t.cached, [text], 'cached with the note: attachments and later readers see it too');
@@ -155,7 +158,7 @@ test("this PC's model hears a WAV over 25 MB by span, never read whole; a decode
   try {
     const heard = await video.transcriber.transcribe({ fileId: FILE_ID });
     assert.deepEqual([heard.text, heard.partial], ['local 16000', { heardMs: 1_000, durationMs: MINUTES_45 }]);
-    assert.match(await video.transcriber.transcript(FILE_ID), /^\[Only the first minute of this 45-minute recording is transcribed\.\]\nlocal 16000$/);
+    assert.match((await video.transcriber.hearFile(FILE_ID, FILE)).text, /^\[Only the first minute of this 45-minute recording is transcribed\.\]\nlocal 16000$/);
   } finally { video.data.done(); }
 });
 

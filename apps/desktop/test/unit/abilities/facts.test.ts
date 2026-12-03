@@ -19,7 +19,7 @@ import { fitLocalSpeech, localSpeechModel } from '../../../src/shared/model/loca
 import type { Account, ModelInfo } from '../../../src/shared/model/providers.ts';
 import { modelDir, unpackDir } from '../../../src/runtime/voice/local/store.ts';
 
-const codex = { id: 'acc_codex', provider: 'codex', label: 'Codex', auth: 'cli', plan: 'plus', state: 'ok', priority: 0, enabled: true, detected: true, createdAt: 1 } as Account;
+const codex = { id: 'acc_codex', provider: 'codex', label: 'Codex', auth: 'cli', plan: 'plus', state: 'ok', priority: 0, enabled: true, detected: true, createdAt: 1, limits: { readAt: 1, windows: [{ name: '5h', windowMinutes: 300, usedPercent: 10 }] } } as Account;
 const sol = { id: 'codex:gpt-6.1-sol', provider: 'codex', model: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', engine: 'codex', efforts: [], caps: { vision: true }, tier: 'frontier', strengths: {}, available: true, accounts: [codex.id] } as unknown as ModelInfo;
 
 function services(input: { data: string; functions?: Record<string, string>; voice?: Record<string, unknown>; installed?: string[]; tools?: string[]; engine?: boolean }): { s: RuntimeServices; updates: unknown[] } {
@@ -100,14 +100,14 @@ test('voice.removeLocal: deletes the folder, unchooses the model, refuses while 
   await assert.rejects(removeLocalModel(s, 'ced-mini'), /Unknown local speech model/);
 });
 
-test('the handlers: abilities.status lists every ability, voice.removeLocal takes speech model ids only (tier settings)', async (t) => {
+test('the handlers: abilities.status lists every ability, voice.removeLocal takes speech model ids only (every phone)', async (t) => {
   const table = new HandlerTable();
   register(table);
   const { s } = services({ data: await dataDir(t) });
   const ctx = { services: s } as unknown as HandlerContext;
   const list = await table.get('abilities.status')!.handler(undefined as never, ctx) as unknown[];
   assert.equal(list.length, 11);
-  assert.deepEqual(table.get('voice.removeLocal')!.scope, { capability: 'settings' });
+  assert.deepEqual(table.get('voice.removeLocal')!.rule, {});
   assert.throws(() => table.get('voice.removeLocal')!.handler({ id: 'silero-vad' } as never, ctx), /local speech model id/);
   assert.throws(() => table.get('voice.removeLocal')!.handler({ id: 'x', extra: 1 } as never, ctx));
 });

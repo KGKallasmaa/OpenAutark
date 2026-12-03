@@ -16,6 +16,7 @@ import { endpointFor } from '../engines/http/common.ts';
 import { validateRouting } from '../routing/uses-settings.ts';
 import { validateLifecycle } from '../knowledge/lifecycle-settings.ts';
 import { clockMinutes } from '../../shared/model/day-settings.ts';
+import { PACE_MAX, PACE_MIN } from '../../shared/model/pointer-pace.ts';
 import { MAX_WORDS } from '../../shared/voice/vocabulary.ts';
 import { DECLINED_LOGINS_MAX, DECLINED_LOGIN_CHARS, NAV_ORDER_MAX, NOTES_MAX, PATTERNS, SECTIONS, optionsOf, rangeOf } from './schema.ts';
 
@@ -105,6 +106,7 @@ function validTimezone(zone: unknown): boolean {
 const HHMM = new RegExp(PATTERNS.clock);
 const LANGUAGE = new RegExp(PATTERNS.language);
 const GOOGLE_CLIENT_ID = new RegExp(PATTERNS.googleClientId);
+const MICROSOFT_CLIENT_ID = new RegExp(PATTERNS.microsoftClientId);
 const NAV_KEY = new RegExp(PATTERNS.navKey);
 
 /** Validates a complete Settings object (after merging). Throws WorkforceError('bad_request'). */
@@ -177,12 +179,18 @@ export function validateSettings(s: Settings): void {
   if (s.devices.wakeHelper !== undefined) boolean(s.devices.wakeHelper, 'devices.wakeHelper'); // 0.3.19 (absent = on)
   const stun = s.devices.stun;
   if (stun !== undefined && (!Array.isArray(stun) || stun.length > 4 || stun.some((url) => typeof url !== 'string' || !STUN_URL.test(url)))) bad('devices.stun', 'up to 4 "stun:host:port" addresses, or [] (none)');
+  if (s.pointer !== undefined) { // owner 21.11.2026: the pointer's speed factor (absent = each way's default)
+    if (!isPlain(s.pointer)) bad('pointer', 'an object');
+    const pace = s.pointer.pace;
+    if (pace !== undefined && (typeof pace !== 'number' || !Number.isFinite(pace) || pace < PACE_MIN || pace > PACE_MAX)) bad('pointer.pace', `a number ${PACE_MIN}..${PACE_MAX}`);
+  }
   if (s.lifecycle !== undefined) validateLifecycle(s.lifecycle); // LIFECYCLE: retention days
   if (s.day !== undefined) validateDay(s.day);
   if (s.calendar !== undefined) {
     if (!isPlain(s.calendar)) bad('calendar', 'an object');
     if (s.calendar.googleClientId !== undefined && (typeof s.calendar.googleClientId !== 'string' || !GOOGLE_CLIENT_ID.test(s.calendar.googleClientId))) bad('calendar.googleClientId', 'a Google OAuth client id');
     optStr(s.calendar.googleSecretId, 'calendar.googleSecretId', 80);
+    if (s.calendar.microsoftClientId !== undefined && (typeof s.calendar.microsoftClientId !== 'string' || !MICROSOFT_CLIENT_ID.test(s.calendar.microsoftClientId))) bad('calendar.microsoftClientId', 'a Microsoft app (client) id, a GUID');
   }
 }
 

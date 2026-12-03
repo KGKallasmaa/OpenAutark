@@ -59,19 +59,20 @@ test('B-080: a long thought is kept whole, never cut mid-word; up to five per ca
 test('v1: the card carries "What I have here" whole – past 12,000 characters too – and stays under 2,000 characters beside it; its role text stays out', () => {
   const f = fixture();
   const have = Array.from({ length: 190 }, (_, index) => `- Absprache ${index}: Rechnungen gehen am 3. raus, Angebote auf Englisch.`).join('\n');
-  const agent = { ...f.vid, instructions: `## My role\n${'Ich schneide Videos für den Kanal. '.repeat(400)}\n\n## What I have here\n${have}\n- Stanislaus 07.11.: Ihr sollt jetzt autonom versenden.` };
+  const agent = f.org.add({ ...f.vid, instructions: `## My role\n${'Ich schneide Videos für den Kanal. '.repeat(400)}\n\n## What I have here\n${have}\n- Stanislaus 07.11.: Ihr sollt jetzt autonom versenden.` });
   const text = agentCard(f.services, agent, { mode: 'video' });
   assert.ok(have.length > 12_000, String(have.length));
   assert.ok(text.includes('- Stanislaus 07.11.: Ihr sollt jetzt autonom versenden.'), 'the last line of "What I have here" stands');
   assert.doesNotMatch(text, /\[… cut\]|Ich schneide Videos/);
   assert.ok(text.length - have.length < 2000, String(text.length - have.length));
-  assert.equal(agentCard(f.services, { ...f.vid, instructions: 'Password hunter2 is not for chats.' }, { mode: 'video' }), '# The agent I work beside\nVic – Video editor, team Marketing; it works in the mode Video.', 'without "What I have here" and without a run: who it is, nothing else');
+  assert.equal(agentCard(f.services, f.org.add({ ...f.vid, instructions: 'Password hunter2 is not for chats.' }), { mode: 'video' }), '# The agent I work beside\nVic – Video editor, team Marketing; it works in the mode Video.', 'without "What I have here" and without a run: who it is, nothing else');
 });
 
 test('a runner\'s temperature reaches the engine turn, clamped; without one the turn carries none', async () => {
   const seen: Array<Record<string, unknown>> = [];
   const account = { id: 'acc', provider: 'openai' };
   const runner = createEngineRunner({
+    settings: { get: () => ({ routing: { allowPaidFallback: true } }) } as never, // scripted fake engine
     engines: { get: () => ({ run: async (input: Record<string, unknown>) => { seen.push(input); return { stop: 'done', text: 'ok' }; } }) },
     router: { route: async () => ({ modelId: 'm', engine: 'compatible', accountId: 'acc', effort: 'low', category: 'chat', reason: '', by: 'rules', alternatives: [] }) },
     accounts: { get: () => account, markLimited() {}, markUnavailable() {}, updateLimits() {} },

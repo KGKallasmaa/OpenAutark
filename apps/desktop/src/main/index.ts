@@ -9,27 +9,35 @@
 // over to desktop.ts; a restart after an unexpected close shows one quiet notice. The start after an update install of
 // the company that pressed Update (F25: any company) wakes the other companies the install ended (companies.ts wakeCompanies).
 // 16.11.2026: a company taken off this PC never starts again, and with the first one gone a plain start opens the next.
-// Owns: process-level lifecycle hooks. Never: business logic or long synchronous work.
+// 02.12.2026 (task_gvdwtm49): a launcher start while an update installs (the install lock) quits at once.
+// 01.12.2026: the elevated start for the desktop broker (broker-elevated.ts) is no app start: it runs that one job
+// before anything else and ends – no window, no lock, no company, no run state.
+// Owns: process-level lifecycle hooks. Never: business logic or long synchronous work (that elevated job aside).
 
 import os from 'node:os';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { Menu, Notification, app, dialog, protocol } from 'electron';
 import { launchFlags } from './app-paths.ts';
+import { elevatedBrokerRequest, runElevatedBrokerSetup } from './broker-elevated.ts';
 import { companiesDir, companyArgs, companyDir, companyFlag, spawnApp, startingCompany, wakeCompanies } from './companies.ts';
 import type { Desktop } from './desktop.ts';
 import { applyKeyringName } from './keyring-name.ts';
-import { BACKGROUND_FLAG, NOTICES, RESTARTED_FLAG, beginLaunch, launchSource, readRunState, type LaunchNotice } from './launcher.ts';
+import { BACKGROUND_FLAG, NOTICES, RESTARTED_FLAG, beginLaunch, installHoldOff, installLockTime, launchSource, readRunState, type LaunchNotice } from './launcher.ts';
 import { LAUNCHER_PEER_FLAG, launchWindowsCompanies } from './launcher-companies.ts';
 import { PRIVILEGED_SCHEMES } from './protocols/handlers.ts';
 import { WAKE_FILE, sleeperAtLaunch, sleeperScript, startSleeper, wakeHelperExe } from './sleeper.ts';
+
+const brokerRun = elevatedBrokerRequest(process.argv);
+if (brokerRun) app.exit(runElevatedBrokerSetup(brokerRun, { platform: process.platform, packaged: app.isPackaged, root: app.getAppPath(), exe: process.execPath, env: process.env }));
 
 const testData = process.env.WORKFORCE_TEST_DATA ? path.resolve(process.env.WORKFORCE_TEST_DATA) : null;
 if (testData) app.setPath('userData', testData); // isolated profile; also disables the network updater
 const firstData = app.getPath('userData');
 // B-072: another company's folder, before the keyring name and the lock. 16.11.2026: a removed first company hands a plain
 // start to the next company; undefined – a removed company's own start (its sign-in task, say) – ends at once below.
-const picked = testData ? null : startingCompany(companyFlag(process.argv), { first: firstData, dir: companiesDir(firstData) });
+// The broker's elevated start picks no company either: it takes no lock and ends (above).
+const picked = brokerRun ? undefined : testData ? null : startingCompany(companyFlag(process.argv), { first: firstData, dir: companiesDir(firstData) });
 const company = picked ?? null;
 if (company) app.setPath('userData', companyDir(firstData, company));
 applyKeyringName(app); // before anything reads safeStorage
@@ -68,15 +76,18 @@ function handOff(kind: LaunchNotice | undefined): void {
 // always passes --updated; a later launcher handoff must not also wake companies that did not opt into login.
 const updated = companies !== null && (process.platform !== 'win32' || process.argv.includes('--updated')) &&
   readRunState(app.getPath('userData'))?.by === 'update';
-const allowLauncher = !flags.launcher || (windowsTask
+// 02.12.2026 (task_gvdwtm49): a launcher start while an update installs ends here, before it starts anything from the
+// install folder (launcher.ts installHoldOff).
+const holdOff = flags.launcher && installHoldOff(installLockTime(), now);
+const allowLauncher = !holdOff && (!flags.launcher || (windowsTask
   ? launchWindowsCompanies({ companies, current: picked, dataDir: app.getPath('userData'), bootAt, peer: process.argv.includes(LAUNCHER_PEER_FLAG) })
-  : !testData);
+  : !testData));
 const launch = allowLauncher && picked !== undefined && app.requestSingleInstanceLock()
   ? beginLaunch({ dataDir: app.getPath('userData'), source: launchSource(process.platform, flags.launcher), now, bootAt, pid: process.pid })
   : null;
 
 if (!launch) {
-  app.quit(); // the app is running: a second launch shows it (unless --background), see 'second-instance'
+  if (!brokerRun) app.quit(); // the app is running: a second launch shows it (unless --background), see 'second-instance'
 } else if (launch.handoff) {
   handOff(launch.notice);
 } else if (!launch.start) {

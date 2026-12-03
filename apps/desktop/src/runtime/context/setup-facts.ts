@@ -14,7 +14,8 @@
 // never writes anything.
 
 import type { RuntimeServices } from '../contracts.ts';
-import type { Agent, Space } from '../../shared/model/org.ts';
+import { isManager } from '../../shared/model/agent-kind.ts';
+import type { Space } from '../../shared/model/org.ts';
 import { DECISION_PROVIDER, type AccountState, type ModelInfo, type ProviderId } from '../../shared/model/providers.ts';
 import type { BridgeStatus } from '../../shared/model/bridges.ts';
 import { chosenFor, useValue, USE_AUTO, USE_LOCAL, USE_OFF } from '../../shared/model/models-uses.ts';
@@ -23,7 +24,7 @@ import { TokenService } from '../pwa/tokens.ts';
 import { BridgeRepo } from '../bridges/repo.ts';
 import { decisionConnection } from '../decision/systemone.ts';
 import { isDecisionModelName } from '../models/catalog-merge.ts';
-import { embeddingChoice } from '../models/embeddings.ts';
+import { embeddingChoice, embeddingLockNote } from '../models/embeddings.ts';
 import { helperModel } from '../routing/helper-default.ts';
 import { resolvePin } from '../routing/pins.ts';
 import { factsLine } from '../routing/model-facts.ts';
@@ -91,6 +92,7 @@ function searchWords(services: RuntimeServices): string {
   const choice = embeddingChoice(services, possible);
   if (choice?.kind === 'local') return `${LOCAL_EMBEDDING_NAME} on this PC`;
   if (choice) return onAccount(services, choice.model, choice.accountId, choice.provider);
+  if (quiet(() => embeddingLockNote(services, possible), undefined)) return `${stored} is not used while paid use is off`;
   return `${stored === USE_LOCAL ? LOCAL_EMBEDDING_NAME : stored} is not available now`;
 }
 
@@ -104,10 +106,6 @@ const usesText = (uses: UseWords) => `Decisions: ${uses.decision} · Search by m
 /** The live line of these two uses, by model name (the manager's turn, app.status, models.list). */
 export function usesLine(services: RuntimeServices): string {
   return usesText(useWords(services));
-}
-
-function isManager(agent: Agent, active: Agent[]): boolean {
-  return agent.mode === 'manager' || active.some((other) => other.managerId === agent.id);
 }
 
 function agentFacts(services: RuntimeServices): NonNullable<SetupFacts['agents']> {
@@ -140,10 +138,10 @@ export function modelsFactsLine(services: RuntimeServices): string {
 
 /** The linked PCs (not this one, not removed or half-paired) and whether each is online now; throws without devices. Also
  *  context/environment.ts and companies.list (B-075). */
-export function linkedPcs(services: RuntimeServices): Array<{ name: string; online: boolean }> {
+export function linkedPcs(services: RuntimeServices): Array<{ n?: number; name: string; online: boolean }> {
   return services.devices.list()
     .filter((device) => device.kind === 'pc' && !device.self && !device.revokedAt && device.status !== 'revoked' && device.status !== 'pairing')
-    .map((device) => ({ name: device.name, online: services.devices.online(device.id) }));
+    .map((device) => ({ ...(device.n !== undefined ? { n: device.n } : {}), name: device.name, online: services.devices.online(device.id) }));
 }
 
 /** Collects every fact; a source that throws (or is not wired) is skipped and logged. */
@@ -249,7 +247,7 @@ function lines(facts: SetupFacts): string[] {
       : `Strong model: none usable${other.length ? ` (usable: ${other.join(', ')})` : ' (no model usable)'}`);
   }
   if (facts.uses) add(300, usesText(facts.uses));
-  if (facts.routing) add(70, `Routing: cost mode ${facts.routing.costMode} · paid API fallback ${facts.routing.paidFallback ? 'on' : 'off'}`);
+  if (facts.routing) add(70, `Routing: cost mode ${facts.routing.costMode} · paid use ${facts.routing.paidFallback ? 'on' : 'off'}`);
   if (facts.linkedPcs) out.push(listLine('- Linked PCs: ', facts.linkedPcs.map((pc) => `${name(pc.name)} (${pc.online ? 'online' : 'offline'})`), 130));
   if (facts.phones) {
     const phones = facts.phones;

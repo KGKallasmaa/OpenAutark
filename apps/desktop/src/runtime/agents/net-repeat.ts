@@ -1,6 +1,6 @@
 // Doppelnachrichten (BEFUND-RUNTIME-JAN §2, 17.11.2026): the safety net (turn-finish.ts) posts an unaddressed final text
 // into the chat of the person who woke the turn. It did so also when the same run had already answered there – by
-// `wf send` (messages.send with the run's id, rpc/handlers/chats.ts) or a tool – so the person read the answer twice
+// `wf send` (messages.send with the run's id, rpc/handlers/messages.ts) or a tool – so the person read the answer twice
 // (35 times between 13. and 17.11.; the owner, 17.11.: „Dieselbe Nachricht schicke ich nie zweimal“).
 // The rule, per chat (an answer only into another chat leaves the person's chat without one, so the net still answers):
 // the final text stays in the run log when this run already posted a text message into that chat and either the final
@@ -29,6 +29,14 @@ export function wordOverlap(a: string, b: string): number {
   let shared = 0;
   for (const word of left) if (right.has(word)) shared++;
   return shared / Math.max(1, left.size + right.size - shared);
+}
+
+/** 30.11.2026: the repair note of a turn that wrote nothing while a person's line in `chatId` awaited it. */
+export const silentNote = (chatId: string): string => `My last turn ended without any text while a line in chat ${chatId} awaited an answer: nothing went there. If it still waits, I answer with a <chat to="${chatId}"> block.`;
+
+/** Whether this run posted a text of its own into `chatId` (a block, `wf send` or a tool). */
+export function saidThisRun(services: Pick<RuntimeServices, 'db'>, input: { runId: string; agentId: string; chatId: string }): boolean {
+  return services.db.get(`SELECT 1 AS n FROM messages WHERE run_id = ? AND author_id = ? AND conversation_id = ? AND kind = 'text'`, [input.runId, input.agentId, input.chatId]) !== undefined;
 }
 
 /** Whether `body`, the run's final text, would repeat what this run already told `chatId` (see the header). */

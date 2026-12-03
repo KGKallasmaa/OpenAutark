@@ -26,7 +26,7 @@ import { DEFAULT_MOTION, MOTION_STYLES, type MotionStyle } from '../../shared/mo
 import { BATCH_MAX, type BatchOutcome, type BatchStep, type BrowserService } from './service.ts';
 import { describeTarget, type BrowserAction, type BrowserTarget } from './page.ts';
 import { WorkforceError } from '../../shared/errors.ts';
-import type { SideActStep } from '../../shared/model/side-browser.ts';
+import { SIDE_ACT_BUDGET_MS, type SideActStep } from '../../shared/model/side-browser.ts';
 import type { ComputerService } from '../computer/service.ts';
 import { callerOf } from '../computer/lease.ts';
 import { POINTER_ACTIONS } from './motion.ts';
@@ -40,7 +40,7 @@ import { otherPcTabs } from './other-pc-tabs.ts';
 import { GLOBAL_SPACE } from '../../shared/api/workspace-browser.ts';
 
 const ACTIONS: BrowserAction[] = [
-  'click', 'double_click', 'right_click', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'hover', 'scroll_into_view', 'upload', 'scroll', 'back', 'forward', 'reload',
+  'click', 'double_click', 'right_click', 'fill', 'type', 'press', 'select', 'check', 'uncheck', 'hover', 'scroll_into_view', 'upload', 'scroll', 'back', 'forward', 'reload', 'drag',
 ];
 
 const STEP_PROPS = {
@@ -62,10 +62,13 @@ const STEP_PROPS = {
   // fb_1m7mtty0aszywt5y0 (17.11.2026): a point inside an element – an image CAPTCHA's tile in its iframe, a canvas, a map
   x: { type: 'number', minimum: 0, maximum: 20_000, description: 'With y: click or hover at this point, CSS px from the top-left of the element (an image tile, a canvas); without an element, in the visible page (the person’s browser).' },
   y: { type: 'number', minimum: 0, maximum: 20_000 },
+  toRef: { type: 'string', maxLength: 24, description: "For drag (the person's browser): the ref of the element where the mouse lets go; the start is ref, or x and y." },
+  toX: { type: 'number', minimum: 0, maximum: 20_000, description: 'For drag: with toY, the point in the visible page where the mouse lets go.' },
+  toY: { type: 'number', minimum: 0, maximum: 20_000 },
   submit: { type: 'boolean', description: 'true when it sends, posts, pays, books or signs in; journaled as an outside effect.' },
 };
 
-const MOTION_PROP = { type: 'string', enum: [...MOTION_STYLES], description: 'human (default, a hand-like move), glide (at most 300 ms) or instant.' };
+const MOTION_PROP = { type: 'string', enum: [...MOTION_STYLES], description: 'human (default: a hand-like curve in the style of the person recorded, its speed set by pointer.pace), glide (short and straight-ish) or instant.' };
 const FULL_PROP = { type: 'boolean', description: 'true: the whole snapshot instead of what changed.' };
 
 type ActArgs = StepArgs & BrowserTarget & { action: BrowserAction; submit?: boolean };
@@ -88,11 +91,16 @@ function ownStep(args: ActArgs): BatchStep {
   return { action: args.action, target: targetOf(args), ...(secretId ? { secretId } : { value: args.value }), values: args.values, key: args.key, files: args.files, amount: args.amount, ...offset };
 }
 
+/** The person's `pointer.pace` setting (undefined: each way's default). */
+const pointerPace = (ctx: ToolContext): number | undefined => { try { return ctx.services.settings.get().pointer?.pace; } catch { return undefined; } };
+
 /** Runs steps in either browser and answers like one call (browser.act is one step). */
 async function runSteps(browser: BrowserService, places: Places, ctx: ToolContext, args: On & { steps: ActArgs[]; motion?: MotionStyle; full?: boolean }, motion: MotionStyle): Promise<ToolOutput> {
   const place = places.use(ctx, args);
   const summaries = args.steps.map(stepSummary);
   const outside = args.steps.some((step) => step.submit === true);
+  /** Whether a sending step is among the first `done` (it ran, so a stop after it leaves the effect open, not failed). */
+  const sent = (done: number) => args.steps.slice(0, done).some((step) => step.submit === true);
   const one = args.steps.length === 1;
   ctx.status(one ? summaries[0]! : `${args.steps.length} browser steps`);
   const why = (failure: string) => failure.replace(/\.$/, '');
@@ -103,17 +111,22 @@ async function runSteps(browser: BrowserService, places: Places, ctx: ToolContex
     const on = sideOn(ctx, place, args);
     const steps: SideActStep[] = [];
     for (const step of args.steps) steps.push(await sideStep(ctx, on, step)); // a step named by its words: one find there
-    const result = await sideCall(ctx, { action: 'act', steps, motion: args.motion ?? motion, ...on }, true);
+    const result = await sideCall(ctx, { action: 'act', steps, motion: args.motion ?? motion, pace: pointerPace(ctx), ...on }, true);
     const done = result.done ?? (result.ok ? steps.length : 0);
     const page = sidePage(result);
+    // 01.12.2026 (B1): the person's browser stopped this batch itself before its time ran out – the rest never started
+    const range = (from: number, to: number) => (from === to ? `step ${from}` : `steps ${from}–${to}`);
+    const head = result.timeUp && done > 0 && done < steps.length
+      ? `Batch: ${done} of ${steps.length} steps done – stopped before step ${done + 1} (${summaries[done]}) because one call's time was up: ${range(done + 1, steps.length)} did not run. ${done === 1 ? 'Step 1' : `Steps 1–${done}`} ran and must not be sent again; send only ${range(done + 1, steps.length)} as a new batch.`
+      : headOf(done, result.ok ? undefined : result.error ?? 'unknown');
     return {
-      ...text(pageText(ctx, place, page, result.changes ?? result.text ?? '', headOf(done, result.ok ? undefined : result.error ?? 'unknown'))),
+      ...text(pageText(ctx, place, page, result.changes ?? result.text ?? '', head)),
       ...(done === 0 && !result.ok ? { isError: true } : {}),
-      effect: outside ? { status: done === steps.length ? 'unknown' : 'failed' } : undefined, structured: { url: page.url, tab: page.tab, done },
+      effect: outside ? { status: done === steps.length || sent(done) ? 'unknown' : 'failed' } : undefined, structured: { url: page.url, tab: page.tab, done, total: steps.length, ...(result.timeUp ? { timeUp: true } : {}) },
     };
   }
   const outcome: BatchOutcome = await browser.batch(ctx.agent.id, {
-    tab: args.tab, steps: args.steps.map(ownStep), motion: args.motion ?? motion, full: args.full, use: useOf(ctx),
+    tab: args.tab, steps: args.steps.map(ownStep), motion: args.motion ?? motion, pace: pointerPace(ctx), full: args.full, use: useOf(ctx),
     secret: (id, host) => ctx.services.secrets.use(id, ctx.agent.id, host),
   });
   const pointed = args.steps.slice(0, outcome.done).filter((step) => POINTER_ACTIONS.has(step.action) && hasTarget(step));
@@ -131,7 +144,7 @@ async function runSteps(browser: BrowserService, places: Places, ctx: ToolContex
   return {
     ...text(pageText(ctx, place, outcome, outcome.changes.text, headOf(outcome.done, outcome.failure, ` · page ${outcome.changed ? 'changed' : 'did not change'}${moved}`))),
     ...(outcome.done === 0 && outcome.failure ? { isError: true } : {}),
-    effect: outside ? { status: !all ? 'failed' : outcome.changed ? 'confirmed' : 'unknown' } : undefined,
+    effect: outside ? { status: !all ? (sent(outcome.done) ? 'unknown' : 'failed') : outcome.changed ? 'confirmed' : 'unknown' } : undefined,
     structured: { done: outcome.done, total: outcome.total, changed: outcome.changed, url: outcome.url, tab: outcome.tab, full: outcome.changes.full },
   };
 }
@@ -179,6 +192,7 @@ export function browserTools(browser: BrowserService, computer?: ComputerService
       required: ['url'], additionalProperties: false,
     },
     category: 'read', ...device,
+    needs: { gate: 'web', web: 'open' },
     describe: (args) => ({ summary: `Open ${args.url}${args.where === 'chrome' ? " in the person's own Chrome" : ''}`, resource: hostOf(args.url), reversible: true, external: false }),
     async run(args, ctx) {
       const { text: url, mask } = await typedText(ctx, args.url); // a stored link opens with its value; the handle stays in the output
@@ -205,6 +219,7 @@ export function browserTools(browser: BrowserService, computer?: ComputerService
     description: "Returns a tab's accessibility snapshot with element refs. Its refs are what browser.act works on; browser.find returns only matching lines.",
     inputSchema: { type: 'object', properties: { tab: TAB_PROP, where: WHERE_PROP }, additionalProperties: false },
     category: 'read', ...device,
+    needs: { gate: 'web', web: 'tab' },
     describe: () => ({ summary: 'Read the browser page', reversible: true, external: false }),
     async run(args, ctx) {
       const place = places.use(ctx, args);
@@ -223,13 +238,14 @@ export function browserTools(browser: BrowserService, computer?: ComputerService
     description: 'Does one action on the page, such as click, fill or select, and returns what changed. type presses real keys for autocomplete; many steps at once go in browser.batch.',
     inputSchema: { type: 'object', properties: { ...STEP_PROPS, tab: TAB_PROP, where: WHERE_PROP, motion: MOTION_PROP, full: FULL_PROP }, required: ['action'], additionalProperties: false },
     category: 'device', ...device,
+    needs: { gate: 'web', web: 'tab', files: ['files'] },
     describe: (args) => ({ summary: stepSummary(args), reversible: args.submit !== true, external: args.submit === true }),
     run: (args, ctx) => runSteps(browser, places, ctx, { tab: args.tab, where: args.where, full: args.full, motion: args.motion, steps: [args] }, DEFAULT_MOTION),
   });
 
   const batch = defineTool<On & { steps: ActArgs[]; motion?: MotionStyle; full?: boolean }>({
     name: 'browser.batch',
-    description: `Runs up to ${BATCH_MAX} browser.act steps on one tab in one call, stopping at the first that fails. I get how many ran and one change list.`,
+    description: `Runs up to ${BATCH_MAX} browser.act steps on one tab in one call, stopping at the first that fails. I get how many ran and one change list; in the person's browser a batch also stops after about ${Math.round(SIDE_ACT_BUDGET_MS / 1000)} s and names the steps still to send.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -239,6 +255,7 @@ export function browserTools(browser: BrowserService, computer?: ComputerService
       required: ['steps'], additionalProperties: false,
     },
     category: 'device', ...device,
+    needs: { gate: 'web', web: 'tab' },
     describe: (args) => {
       const outside = args.steps.some((step) => step.submit === true);
       return { summary: `Batch of ${args.steps.length}: ${args.steps.map(stepSummary).join('; ')}`.slice(0, 900), reversible: !outside, external: outside };
@@ -251,6 +268,7 @@ export function browserTools(browser: BrowserService, computer?: ComputerService
     description: 'Takes a screenshot of a tab. It is for visual checks; elements to act on come from browser.snapshot.',
     inputSchema: { type: 'object', properties: { tab: TAB_PROP, fullPage: { type: 'boolean', description: 'The whole page (my own browser).' }, where: WHERE_PROP }, additionalProperties: false },
     category: 'read', ...device,
+    needs: { gate: 'web', web: 'tab' },
     describe: () => ({ summary: 'Screenshot of the browser page', reversible: true, external: false }),
     async run(args, ctx) {
       const place = places.use(ctx, args);
@@ -270,6 +288,7 @@ export function browserTools(browser: BrowserService, computer?: ComputerService
     description: 'Returns the visible text of a page, or of a CSS selector in my own browser.',
     inputSchema: { type: 'object', properties: { tab: TAB_PROP, css: { type: 'string', maxLength: 500 }, maxChars: { type: 'integer', minimum: 500, maximum: 100_000 }, where: WHERE_PROP }, additionalProperties: false },
     category: 'read', ...device,
+    needs: { gate: 'web', web: 'tab' },
     describe: () => ({ summary: 'Read text from the browser page', reversible: true, external: false }),
     async run(args, ctx) {
       let result: { text: string; truncated: boolean; tab: string; url: string; title: string };
@@ -291,6 +310,7 @@ export function browserTools(browser: BrowserService, computer?: ComputerService
     description: "Lists the open tabs and recent downloads, closes one or switches to one of mine. In chat and global I also see that space's tabs on the person's other PCs – what the people there have open.",
     inputSchema: { type: 'object', properties: { close: TAB_ID, activate: TAB_ID, where: WHERE_PROP }, additionalProperties: false },
     category: 'read', ...device,
+    needs: { gate: 'web', web: 'tab' },
     describe: (args) => ({ summary: args.close ? `Close tab ${args.close}` : 'List browser tabs', reversible: true, external: false }),
     async run(args, ctx) {
       const place = places.use(ctx, { where: args.where, tab: args.close ?? args.activate });

@@ -1,12 +1,16 @@
 // Owns: the companies this phone is paired with (B-084) – one record per company {id, name, avatar, port, relay, seed,
-// deviceId, token, pcs} in the prefs 'companies' plus the current one; the one-time move of 0.3.x's single 'pairing'
-// record into c1 on port 47920 (its origin and web storage stay); one fixed local port per company (47920, 47921, …,
-// never reused) so each company has its own origin; a new pairing that shares a PC fingerprint replaces that company's
-// record; the list the page shows ({id, name, avatar?, current, pc?} – never a key or token).
+// companyKey?, deviceId, pcs, company?} in the prefs 'companies' plus the current one; identity-sync P5: `company`
+// is what the grant or a re-enrolment gave (relay/Membership: certificate, row, company key's public half, name, Company
+// ID) and `companyKey` the company's private key, kept next to the device seed and exactly like it (app-private prefs,
+// backups off); the one-time move of 0.3.x's single 'pairing' record into c1 on port 47920 (its origin and web storage
+// stay); one fixed local port per company (47920, 47921, …, never reused) so each company has its own origin; a new
+// pairing of the same company (same company key, or a shared PC fingerprint) replaces that company's record; the list the
+// page shows ({id, name, avatar?, current, pc?} – the company's own name when the page gave none; never a key).
 // Never: depends on Android (the activity hands it two string stores), connects, or deletes web storage.
 package com.teydralab.autark.android;
 
 import com.teydralab.autark.android.relay.Json;
+import com.teydralab.autark.android.relay.Membership;
 import com.teydralab.autark.android.relay.PhoneConnection;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -18,6 +22,12 @@ final class Companies {
     interface Store {
         String get(String key);
         void put(String key, String value);
+        /** Writes all of `values` in one step and at once (SharedPreferences.commit); true once they are on the disk.
+         *  A map in host tests writes at once. */
+        default boolean putNow(Map<String, String> values) {
+            for (Map.Entry<String, String> entry : values.entrySet()) put(entry.getKey(), entry.getValue());
+            return true;
+        }
     }
 
     static final int FIRST_PORT = 47920;
@@ -48,7 +58,7 @@ final class Companies {
             if (!pcs.isEmpty()) {
                 next = 2;
                 list.add(record("c1", FIRST_PORT, new PhoneConnection.Paired(or(pairing.get("relay"), ConnectionAddress.DEFAULT_RELAY), seed,
-                        or(pairing.get("deviceId"), ""), or(pairing.get("token"), ""), pcs)));
+                        or(pairing.get("deviceId"), ""), pcs)));
                 current = "c1";
             }
         }
@@ -64,13 +74,27 @@ final class Companies {
     /** The current company's local port (its own origin). */
     int port() { Map<String, Object> row = byId(current); return row == null ? FIRST_PORT : (int) num(row.get("port"), FIRST_PORT); }
 
+    /** One company's local port (its own origin), or -1 when the phone is not paired with it. */
+    int portOf(String id) { Map<String, Object> row = byId(id); return row == null ? -1 : (int) num(row.get("port"), FIRST_PORT); }
+
+    /** The local ports of every company still paired (task_7h78g0xj: their origins' storage is never wiped). */
+    List<Integer> ports() {
+        List<Integer> out = new ArrayList<>();
+        for (Map<String, Object> row : list) out.add((int) num(row.get("port"), FIRST_PORT));
+        return out;
+    }
+
     int size() { return list.size(); }
 
-    /** A finished pairing: the company that shares a PC fingerprint gets the new keys (same id, port, card), else a new one. Becomes current; returns its id. */
+    /** A finished pairing: the same company (its key, or a shared PC fingerprint) gets the new keys (same id, port, card), else a new one. Becomes current; returns its id. */
     String add(PhoneConnection.Paired paired) {
         Map<String, Object> same = null;
         for (Map<String, Object> row : list) for (PhoneConnection.Pc pc : pcs(row)) for (PhoneConnection.Pc fresh : paired.pcs)
             if (pc.fingerprint.equals(fresh.fingerprint)) same = row;
+        if (same == null && paired.company != null) for (Map<String, Object> row : list) {
+            PhoneConnection.Paired kept = paired(row);
+            if (kept != null && kept.company != null && kept.company.companyPub.equals(paired.company.companyPub)) same = row;
+        }
         if (same != null) {
             Map<String, Object> updated = record((String) same.get("id"), (int) num(same.get("port"), FIRST_PORT), paired);
             updated.put("name", same.get("name"));
@@ -102,6 +126,15 @@ final class Companies {
         save();
     }
 
+    /** A re-enrolment gave the company `id` its certificate, row and company, and its PCs as pins (relay/Enrol). */
+    void setCompany(String id, PhoneConnection.Paired paired) {
+        Map<String, Object> row = byId(id);
+        if (row == null || paired.company == null || !paired.seed.equals(row.get("seed"))) return;
+        put(row, paired);
+        if (!paired.pcs.isEmpty()) row.put("pcs", parse(paired.pcsJson()));
+        save();
+    }
+
     /** The current company's card from its page: name (≤ 80 chars) and a small data:image picture (≤ 16 KB, else none). */
     void setCard(String name, String avatar) {
         Map<String, Object> row = byId(current);
@@ -121,6 +154,15 @@ final class Companies {
         return current;
     }
 
+    /** "Forget this phone": removes one company like remove(), and the list is on the disk before this returns – true once
+     *  it is; false leaves the removal in memory only, and the Forget's journal open for the next start (B2). */
+    boolean removeNow(String id) {
+        Map<String, Object> row = byId(id);
+        if (row != null) list.remove(row);
+        if (id != null && id.equals(current)) current = list.isEmpty() ? null : (String) list.get(0).get("id");
+        return store.putNow(saved());
+    }
+
     /** What the page shows: [{id, name, avatar?, current, pc?}] – pc (the PC tunnelled to) only on the current one. */
     String listJson(String pcName) {
         List<Object> out = new ArrayList<>();
@@ -128,7 +170,10 @@ final class Companies {
             String id = (String) row.get("id");
             String name = (String) row.get("name");
             List<PhoneConnection.Pc> pcs = pcs(row);
-            Map<String, Object> item = Json.map("id", id, "name", name == null || name.isEmpty() ? (pcs.isEmpty() ? "Company" : pcs.get(0).name) : name);
+            Object company = row.get("company");
+            String own = company instanceof Map ? Json.str(cast(company), "name") : null;
+            if (name == null || name.isEmpty()) name = own != null && !own.isEmpty() ? own : pcs.isEmpty() ? "Company" : pcs.get(0).name;
+            Map<String, Object> item = Json.map("id", id, "name", name);
             if (row.get("avatar") instanceof String) item.put("avatar", row.get("avatar"));
             item.put("current", id.equals(current));
             if (id.equals(current) && pcName != null && !pcName.isEmpty()) item.put("pc", pcName);
@@ -138,8 +183,17 @@ final class Companies {
     }
 
     private Map<String, Object> record(String id, int port, PhoneConnection.Paired paired) {
-        return Json.map("id", id, "name", "", "avatar", null, "port", port, "relay", paired.relay, "seed", paired.seed,
-                "deviceId", paired.deviceId, "token", paired.token, "pcs", parse(paired.pcsJson()));
+        Map<String, Object> row = Json.map("id", id, "name", "", "avatar", null, "port", port, "relay", paired.relay, "seed", paired.seed,
+                "deviceId", paired.deviceId, "pcs", parse(paired.pcsJson()));
+        put(row, paired);
+        return row;
+    }
+
+    /** P5: what the phone keeps of its company – the private key next to the seed, the rest (no key) under "company". */
+    private static void put(Map<String, Object> row, PhoneConnection.Paired paired) {
+        if (paired.company == null) return;
+        row.put("company", parse(Json.write(paired.company.json())));
+        row.put("companyKey", paired.company.privateKey);
     }
 
     private static PhoneConnection.Paired paired(Map<String, Object> row) {
@@ -147,7 +201,8 @@ final class Companies {
         List<PhoneConnection.Pc> pcs = pcs(row);
         String seed = Json.str(row, "seed");
         if (seed == null || seed.isEmpty() || pcs.isEmpty()) return null;
-        return new PhoneConnection.Paired(or(Json.str(row, "relay"), ConnectionAddress.DEFAULT_RELAY), seed, or(Json.str(row, "deviceId"), ""), or(Json.str(row, "token"), ""), pcs);
+        return new PhoneConnection.Paired(or(Json.str(row, "relay"), ConnectionAddress.DEFAULT_RELAY), seed, or(Json.str(row, "deviceId"), ""), pcs,
+                Membership.read(row.get("company"), Json.str(row, "companyKey")));
     }
 
     private static List<PhoneConnection.Pc> pcs(Map<String, Object> row) {
@@ -171,13 +226,26 @@ final class Companies {
     }
 
     private void save() {
-        store.put("list", Json.write(list));
-        store.put("current", current);
-        store.put("next", String.valueOf(next));
+        for (Map.Entry<String, String> entry : saved().entrySet()) store.put(entry.getKey(), entry.getValue());
+    }
+
+    private Map<String, String> saved() {
+        Map<String, String> out = new LinkedHashMap<>();
+        out.put("list", Json.write(list));
+        out.put("current", current);
+        out.put("next", String.valueOf(next));
+        return out;
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> row(Object value) { return new LinkedHashMap<>((Map<String, Object>) value); }
+    private static Map<String, Object> row(Object value) {
+        Map<String, Object> row = new LinkedHashMap<>((Map<String, Object>) value);
+        row.remove("token"); // identity-sync P8: a phone has no token – the link names it; an old record's goes at the next save
+        return row;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> cast(Object value) { return (Map<String, Object>) value; }
 
     private static Object parse(String text) {
         if (text == null) return null;

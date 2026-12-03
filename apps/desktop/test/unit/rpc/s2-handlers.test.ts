@@ -18,10 +18,10 @@ import path from 'node:path';
 import { tempDir } from '../store/helpers.ts';
 
 const OWNER: ClientScope = { kind: 'owner', person: true }; // FX1: the person
-const PHONE: ClientScope = { kind: 'device', deviceId: 'dev_phone0000001', capabilities: ['todo'] };
-const BROWSER: ClientScope = { kind: 'device', deviceId: 'dev_browser00001', capabilities: ['chat'] };
+const PHONE: ClientScope = { kind: 'device', deviceId: 'dev_phone0000001' };
+const BROWSER: ClientScope = { kind: 'device', deviceId: 'dev_browser00001' };
 /** DEV2 tiers: a full-access phone with the opt-in 'permissions' capability, on a secure transport or plain LAN http. */
-const FULL_SECURE: ClientScope = { kind: 'device', deviceId: 'dev_full00000001', capabilities: ['todo', 'chat', 'tasks', 'settings', 'manage', 'permissions'], secure: true };
+const FULL_SECURE: ClientScope = { kind: 'device', deviceId: 'dev_full00000001', secure: true };
 const FULL_LAN: ClientScope = { ...FULL_SECURE, secure: false };
 
 type Calls = Array<[string, ...unknown[]]>;
@@ -55,7 +55,6 @@ function setup() {
     catalog: {
       list: record('catalog.list', [{ id: 'codex:gpt-6.1-sol' }]),
       get: (id: string) => (id === 'claude:claude-opus-5-5' ? { id, efforts: ['low', 'high', 'max'] } : undefined),
-      recent: record('catalog.recent', ['codex:gpt-6.1-sol']),
     },
     org: { get: (id: string) => (id === agent.id ? agent : undefined) },
     modes: { get: (key: string) => ({ key }) },
@@ -74,21 +73,18 @@ function setup() {
   } as unknown as RuntimeServices;
   const extras = {
     catalogRefresh: recordAsync('extras.catalogRefresh', { models: 42, fetchedAt: 5 }),
-    catalogStatus: record('extras.catalogStatus', { models: 42, available: 40, refreshedAt: 5 }),
-    policies: { get: record('policies.get', null), set: record('policies.set') },
+    policies: { set: record('policies.set') },
     mesh: { rename: record('mesh.rename', { id: 'dev_laptop000001' }), revoke: record('mesh.revoke') },
     pwa: {
       state: recordAsync('pwa.state', { enabled: true }),
       enable: recordAsync('pwa.enable', { enabled: true }),
-      link: recordAsync('pwa.link', { url: 'u' }),
-      exchange: record('pwa.exchange', { token: 't', deviceId: 'dev_new' }),
       revoke: recordAsync('pwa.revoke'),
       pushSubscribe: record('pwa.pushSubscribe'),
       pushConfig: recordAsync('pwa.pushConfig', { pushReady: true, vapidPublicKey: 'BKey', subscribed: false }),
       pushUnsubscribe: record('pwa.pushUnsubscribe', 1),
     },
     computer: { preview: recordAsync('computer.preview', { dataUrl: 'data:', width: 1, height: 1, at: 0 }) },
-    feedback: { create: record('feedback.create', { id: 'fb_1' }), list: record('feedback.list', []), send: recordAsync('feedback.send', { id: 'fb_1' }), dismiss: record('feedback.dismiss', { id: 'fb_1', status: 'dismissed' }) },
+    feedback: { status: () => ({ sending: true, receiving: false }) },
     onboarding: { reset: record('onboarding.reset'), start: record('onboarding.start', { conversationId: 'cv_1' }) },
     voice: { transcribe: recordAsync('voice.transcribe', { text: 'hallo' }) },
   } as unknown as RpcExtras;
@@ -103,7 +99,7 @@ function setup() {
   async function call(method: string, params?: unknown, scope: ClientScope = OWNER): Promise<any> {
     const entry = table.get(method);
     if (!entry) throw new WorkforceError('not_found', `Unknown method ${method}`);
-    if (!allowedScope(entry.scope, scope)) throw new WorkforceError('forbidden', 'Not allowed');
+    if (!allowedScope(entry.rule, scope)) throw new WorkforceError('forbidden', 'Not allowed');
     const ctx: HandlerContext = { scope, services, extras, topics: new Set(), signal: new AbortController().signal, secure: secureScope(scope) };
     return entry.handler(params as never, ctx);
   }
@@ -122,8 +118,7 @@ test('all S2 methods are registered once with the specified scopes', () => {
     'accounts.loginCode', // B-091: the Claude page's code from the phone (handler: rpc/phone-access.test.ts)
     'accounts.setupCredits', // 23.11.2026: "Let the AI set it up" for a plan's API credits (accounts/api-credits.test.ts)
     'accounts.useFound', 'accounts.declineFound', // 17.11.2026: the person's "Use" / "Not here" for a found plan login (accounts/consent.test.ts)
-    'usage.list', 'models.list', 'models.recent', 'models.getPolicy', 'models.setPolicy', 'routing.preview', 'catalog.refresh', 'efforts.forModel',
-    'catalog.status',
+    'usage.list', 'models.list', 'models.setPolicy', 'routing.preview',
     'accounts.useReset', 'accounts.test', // B-044 (owner)
     'accounts.try', // B-051 (owner): one tiny real turn on one account (handler: accounts/try-rpc.test.ts)
     'models.uses', 'models.setUse', // what each use resolves to now (models/uses.test.ts) – the owner and the secure phone, like accounts.*
@@ -131,53 +126,35 @@ test('all S2 methods are registered once with the specified scopes', () => {
     'secrets.list', 'secrets.save', 'secrets.delete', 'secrets.capture',
     'secrets.fromMessage', // 16.11.2026: a key or a marked piece of a message into the catalog (secrets/text-capture.test.ts)
     'secrets.groups', 'secrets.saveGroup', 'secrets.deleteGroup', // X05
-    'secrets.folder', 'secrets.openFolder', // B-044 (SECRETS): the metadata files' state; open <data>/secrets (owner)
+    'secrets.folder', // B-044 (SECRETS): the metadata files' state
     'secrets.import', // 29.10.2026: a password export into the catalog
     'secrets.export', // B-075 (owner 04.11.2026): the chosen entries into one CSV file
     'secrets.fillChoices', 'secrets.fillLogin', // B-078 (D20): Fill login in this PC's own browser (owner)
-    'devices.list', 'devices.rename', 'devices.revoke', 'devices.bye', 'devices.wake', // 19.11.2026: the goodbye (main) and Wake
-    'pwa.state', 'pwa.enable', 'pwa.link', 'pwa.revoke', 'pwa.pushSubscribe', 'pwa.pushConfig', 'pwa.pushUnsubscribe', 'pwa.exchange', 'computer.preview',
+    'devices.list', 'devices.rename', 'devices.revoke', 'devices.commOnly', 'devices.bye', 'devices.wake', // P5: communication only; 19.11.2026: the goodbye (main) and Wake
+    'pwa.state', 'pwa.enable', 'pwa.pushSubscribe', 'pwa.pushConfig', 'pwa.pushUnsubscribe', 'computer.preview',
     'computer.activity', 'computer.stop', 'computer.resume',
-    'feedback.create', 'feedback.list', 'feedback.send', 'feedback.dismiss', 'feedback.status', 'feedback.context',
+    'feedback.status', 'feedback.context',
     'theme.get', 'voice.transcribe', 'voice.retranscribe', // B-082: Transcribe again on a sent recording
     'onboarding.reset', 'onboarding.start', // B-044 first run
     'voice.localModels', 'voice.pullLocal', 'voice.speak', // B-047 D14 local speech
   ];
   assert.deepEqual(table.methods(), [...expected].sort());
-  const CHAT = { capability: 'chat' };
-  const MANAGE = { capability: 'manage' };
-  const PERMISSIONS = { capability: 'permissions', secure: true };
-  const ACCOUNTS = { capability: 'settings', secure: true }; // B-078: plans and keys from the owner's phone app
-  const special: Record<string, unknown> = {
-    ...Object.fromEntries(['accounts.list', 'accounts.detect', 'accounts.add', 'accounts.update', 'accounts.login', 'accounts.loginCode', 'accounts.logout', 'accounts.remove',
-      'accounts.install', 'accounts.useReset', 'accounts.test', 'accounts.try', 'accounts.useFound', 'accounts.declineFound', 'accounts.setupCredits', 'models.uses', 'models.setUse'].map((method) => [method, ACCOUNTS])), // B-084: models.uses for the phone's Settings › Models
-    'secrets.capture': { capability: 'chat', secure: true },
-    'secrets.fromMessage': { capability: 'chat', secure: true },
-    'pwa.pushSubscribe': 'any', 'pwa.pushConfig': 'any', 'pwa.pushUnsubscribe': 'any', 'pwa.exchange': 'any',
-    'theme.get': { person: true, base: 'any' }, // also an employee's device
-    // DEV2 tiers
-    'usage.list': CHAT, 'models.list': CHAT, 'models.recent': CHAT, 'models.getPolicy': CHAT, 'efforts.forModel': CHAT,
-    'models.setPolicy': MANAGE, 'routing.preview': MANAGE,
-    'catalog.status': CHAT,
-    'spend.list': PERMISSIONS, 'secrets.list': PERMISSIONS, 'secrets.save': PERMISSIONS, 'secrets.folder': PERMISSIONS,
-    'secrets.groups': PERMISSIONS, 'secrets.saveGroup': PERMISSIONS, 'secrets.delete': PERMISSIONS, 'secrets.deleteGroup': PERMISSIONS,
-    'secrets.import': PERMISSIONS, // 29.10.2026: creates only, like a phone's saveGroup
-    'secrets.export': PERMISSIONS, // 16.11.2026: from the owner's phone too (the file stays on the PC)
-    'computer.activity': { capability: 'todo' }, 'computer.stop': { capability: 'todo' }, 'computer.resume': { capability: 'todo' },
-    'feedback.create': CHAT, 'feedback.list': CHAT, 'feedback.send': CHAT, 'feedback.dismiss': CHAT, 'feedback.status': CHAT, 'feedback.context': CHAT,
-    'voice.transcribe': CHAT, 'voice.retranscribe': CHAT,
-    'voice.localModels': CHAT, 'voice.speak': CHAT, // B-047 D14
-    // B-084 (D6): Settings › Devices and the voice download from the owner's phone app (secure transport, 'settings')
-    'devices.list': ACCOUNTS, 'devices.rename': ACCOUNTS, 'devices.revoke': ACCOUNTS, 'devices.wake': ACCOUNTS, 'voice.pullLocal': ACCOUNTS,
-  };
-  for (const method of expected) assert.deepEqual(table.get(method)!.scope, special[method] ?? 'owner', method);
+  // Einfach-Runde 2 (one statement per method): every paired phone calls all of these; the rest is `secure` – plans, keys
+  // and sign-ins, secrets and spend, devices, the voice download, and what was the owner's alone (B-078, B-084).
+  const PLAIN = new Set(['pwa.pushSubscribe', 'pwa.pushConfig', 'pwa.pushUnsubscribe', 'usage.list', 'models.list', 'models.setPolicy',
+    'routing.preview', 'computer.activity', 'computer.stop', 'computer.resume', 'feedback.status', 'feedback.context', 'voice.transcribe',
+    'voice.retranscribe', 'voice.localModels', 'voice.speak']);
+  for (const method of expected) {
+    const want = method === 'theme.get' ? { person: 'member' } : PLAIN.has(method) ? {} : { secure: true }; // theme.get: also an employee's device
+    assert.deepEqual(table.get(method)!.rule, want, method);
+  }
 });
 
-test('devices may only reach their methods; owner-only methods are forbidden for phones', async () => {
+test('a phone on plain LAN http reaches the plain methods; secrets and accounts need a secure transport', async () => {
   const { call, data } = setup();
   await rejectsCode(call('secrets.list', undefined, PHONE), 'forbidden');
   await rejectsCode(call('accounts.list', undefined, PHONE), 'forbidden');
-  await rejectsCode(call('feedback.list', undefined, PHONE), 'forbidden'); // needs 'chat'
+  assert.ok(await call('feedback.status', undefined, PHONE));
   assert.deepEqual(await call('theme.get', undefined, BROWSER), { css: '' }, 'no theme.css yet');
   writeFileSync(path.join(data, 'theme.css'), ':root { --accent: teal; }');
   assert.deepEqual(await call('theme.get', undefined, PHONE), { css: ':root { --accent: teal; }' }, 'every device reads the look');
@@ -257,20 +234,15 @@ test('B-044 accounts.useReset and accounts.test: the owner and the secure phone 
   await rejectsCode(call('accounts.test', { provider: 'openai' }, FULL_LAN), 'forbidden');
 });
 
-test('models, policies, routing preview and efforts', async () => {
+test('models, policies and routing preview', async () => {
   const { call, named, calls } = setup();
   await call('models.list', { refresh: true });
   assert.deepEqual(calls.slice(-2).map((entry) => entry[0]), ['extras.catalogRefresh', 'catalog.list']);
-  assert.deepEqual(await call('catalog.refresh'), { ok: true, models: 42, fetchedAt: 5, refreshedAt: 5 });
-  assert.deepEqual(await call('catalog.status', undefined, BROWSER), { models: 42, available: 40, refreshedAt: 5 });
-  assert.deepEqual(await call('efforts.forModel', { modelId: 'claude:claude-opus-5-5' }), ['low', 'high', 'max']);
-  assert.deepEqual(await call('efforts.forModel', { modelId: 'openrouter:anthropic/unknown' }), []);
 
   await call('models.setPolicy', { agentId: 'ag_01jab3k9z7mx2c4q', policy: { pin: 'claude:claude-opus-5-5', effort: 'high', avoid: ['codex:gpt-6.1-sol'] } });
   assert.deepEqual(named('policies.set')[0], ['policies.set', { agentId: 'ag_01jab3k9z7mx2c4q' }, { pin: 'claude:claude-opus-5-5', effort: 'high', avoid: ['codex:gpt-6.1-sol'], pinBy: { name: 'Stanislaus', at: 1_000 } }]);
   await rejectsCode(call('models.setPolicy', { policy: { floorTier: 'frontier', ceilingTier: 'small' } }), 'bad_request');
   await rejectsCode(call('models.setPolicy', { policy: { effort: 'turbo' } }), 'bad_request');
-  assert.equal(await call('models.getPolicy'), null);
 
   await call('routing.preview', { agentId: 'ag_01jab3k9z7mx2c4q', text: 'cut the intro video' });
   const first = named('router.route')[0][1] as { mode: { key: string }; text: string };
@@ -291,13 +263,8 @@ test('devices: revoke routes phones to PWA revocation, PCs to the mesh; rename g
   assert.deepEqual(named('mesh.rename')[0], ['mesh.rename', 'dev_laptop000001', 'Studio']);
 });
 
-test('pwa: exchange infers the client kind, pushSubscribe binds the caller scope, enable validates', async () => {
+test('pwa: pushSubscribe binds the caller scope, enable validates', async () => {
   const { call, named } = setup();
-  assert.deepEqual(await call('pwa.exchange', { secret: 'one-time-secret', name: 'iPhone · Safari' }, PHONE), { token: 't', deviceId: 'dev_new' });
-  await call('pwa.exchange', { secret: 'one-time-secret', name: 'Windows · Edge' }, PHONE);
-  assert.deepEqual(named('pwa.exchange').map((entry) => entry[2]), [{ name: 'iPhone · Safari', kind: 'phone' }, { name: 'Windows · Edge', kind: 'browser' }]);
-  await rejectsCode(call('pwa.exchange', { name: 'x' }, PHONE), 'bad_request');
-
   const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } };
   assert.deepEqual(await call('pwa.pushSubscribe', { subscription }, PHONE), { ok: true });
   assert.deepEqual(named('pwa.pushSubscribe')[0], ['pwa.pushSubscribe', subscription, PHONE]);
@@ -314,18 +281,14 @@ test('pwa: exchange infers the client kind, pushSubscribe binds the caller scope
   assert.deepEqual(named('pwa.enable')[0][1], { enabled: true, bind: 'lan' });
   await rejectsCode(call('pwa.enable', { enabled: true, bind: 'internet' }), 'bad_request');
   await rejectsCode(call('pwa.enable', { bind: 'lan' }), 'bad_request');
-  await rejectsCode(call('pwa.link', {}, PHONE), 'forbidden');
+  await rejectsCode(call('pwa.link', {}, PHONE), 'not_found'); // gone: a phone comes in through the one pairing flow
   await call('computer.preview', { display: 1 });
   assert.deepEqual(named('computer.preview')[0][1], { deviceId: undefined, display: 1 });
 });
 
-test('app: feedback authored by the human, onboarding, import, voice', async () => {
+test('app: no feedback report relay, onboarding, import, voice', async () => {
   const { call, named } = setup();
-  await call('feedback.create', { kind: 'idea', text: 'Dark mode for charts', view: 'chat', conversationId: 'ch_01jab3k9z7mx2c4q' });
-  assert.deepEqual(named('feedback.create')[0][1], { kind: 'idea', text: 'Dark mode for charts', view: 'chat', conversationId: 'ch_01jab3k9z7mx2c4q', author: 'human' });
-  await rejectsCode(call('feedback.create', { kind: 'rant', text: 'x' }), 'bad_request');
-  await rejectsCode(call('feedback.create', { kind: 'bug', text: 'x', author: 'ag_evil' }), 'bad_request');
-  await rejectsCode(call('feedback.create', { kind: 'bug', text: 'x', imageFileIds: ['../etc'] }), 'bad_request');
+  await rejectsCode(call('feedback.create' as never, { text: 'x' }), 'not_found'); // gone (Einfach-Runde 29.11.2026): each device writes its own row
 
   assert.deepEqual(await call('onboarding.reset'), { ok: true });
   assert.deepEqual(await call('onboarding.start'), { conversationId: 'cv_1' }); // B-044: the app's start text in the Manager's chat
@@ -382,7 +345,7 @@ test('B-083 models.setPolicy: an agent\'s start model names who set it; an uncha
   assert.deepEqual(stored()?.[1], { pin: 'codex:gpt-6.1-sol', pinBy: { name: 'Stanislaus', at: 1_000 } }, 'a sent pinBy is ignored: the runtime writes its own');
   agent.modelPolicy = { pin: 'codex:gpt-6.1-sol', pinBy: { name: 'Manager', at: 5, self: true } };
   await call('models.setPolicy', { agentId: AGENT, policy: { ...agent.modelPolicy, effort: 'low' } });
-  assert.deepEqual(stored()?.[1], { pin: 'codex:gpt-6.1-sol', effort: 'low', pinBy: { name: 'Manager', at: 5, self: true } }, 'getPolicy → one field edited → setPolicy keeps the stored origin');
+  assert.deepEqual(stored()?.[1], { pin: 'codex:gpt-6.1-sol', effort: 'low', pinBy: { name: 'Manager', at: 5, self: true } }, 'the stored policy with one field edited keeps its origin');
   await call('models.setPolicy', { agentId: AGENT, policy: { pin: 'auto' } });
   assert.deepEqual(stored()?.[1], { pin: 'auto' }, "'auto' is no start model: no origin");
   // 26.11.2026, the agent page's "Now": the same start model, also run by the next turn at once – only for an agent's start model
@@ -394,48 +357,23 @@ test('B-083 models.setPolicy: an agent\'s start model names who set it; an uncha
   await rejectsCode(call('models.setPolicy', { agentId: AGENT, conversationId: 'cv_01jab3k9z7mx2c4q', policy: { pin: 'codex:gpt-6.1-sol' }, now: true }), 'bad_request');
 });
 
-test('DEV2: chat devices read usage and models without refreshing; manage refreshes and sets policies', async () => {
+test('every phone reads usage and models with a refresh and sets an agent\'s policy; phone access over a secure transport', async () => {
   const { call, named } = setup();
   await call('usage.list', { refresh: true }, BROWSER);
-  await call('models.list', { refresh: true }, BROWSER);
-  assert.deepEqual(named('accounts.usage')[0], ['accounts.usage', false]);
-  assert.equal(named('extras.catalogRefresh').length, 0);
-  assert.deepEqual(await call('models.recent', undefined, BROWSER), ['codex:gpt-6.1-sol']);
-  assert.equal(await call('models.getPolicy', { agentId: 'ag_01jab3k9z7mx2c4q' }, BROWSER), null);
-  assert.deepEqual(await call('efforts.forModel', { modelId: 'claude:claude-opus-5-5' }, BROWSER), ['low', 'high', 'max']);
-  await rejectsCode(call('models.setPolicy', { policy: { effort: 'high' } }, BROWSER), 'forbidden');
-  await rejectsCode(call('routing.preview', { agentId: 'ag_01jab3k9z7mx2c4q' }, BROWSER), 'forbidden');
-  await call('usage.list', { refresh: true }, FULL_LAN);
-  assert.deepEqual(named('accounts.usage')[1], ['accounts.usage', true]);
+  assert.deepEqual(named('accounts.usage')[0], ['accounts.usage', true]);
   await call('models.setPolicy', { agentId: 'ag_01jab3k9z7mx2c4q', policy: { effort: 'high' } }, FULL_LAN);
   assert.equal(named('policies.set').length, 1);
-  for (const method of ['catalog.refresh', 'pwa.state']) await rejectsCode(call(method, undefined, FULL_SECURE), 'forbidden');
+  await rejectsCode(call('pwa.state', undefined, FULL_LAN), 'forbidden');
   await rejectsCode(call('devices.list', undefined, FULL_LAN), 'forbidden'); // B-084: secure phone yes, plain LAN no
   for (const method of ['accounts.list', 'accounts.install']) await rejectsCode(call(method, method === 'accounts.install' ? { provider: 'codex' } : undefined, FULL_LAN), 'forbidden');
 });
 
-test('pwa.link: a name and an app route to open after pairing (owner only, validated)', async () => {
+test('feedback and dictation from every device; the voice download and onboarding over a secure transport', async () => {
   const { call, named } = setup();
-  await call('pwa.link', { name: 'Phone' });
-  await call('pwa.link', { route: '#/home' });
-  assert.deepEqual(named('pwa.link').map((entry) => entry[1]), [{ name: 'Phone' }, { name: undefined, route: '#/home' }]);
-  await rejectsCode(call('pwa.link', { route: 'javascript:alert(1)' }), 'bad_request');
-  await rejectsCode(call('pwa.link', { access: 'todo' }), 'bad_request');
-  await rejectsCode(call('pwa.link', { name: 'x' }, FULL_SECURE), 'forbidden');
-});
-
-test('DEV2: feedback and dictation from a chat device; onboarding and the import stay on the PC', async () => {
-  const { call, named } = setup();
-  await call('feedback.create', { kind: 'bug', text: 'Menu cut off' }, BROWSER);
-  assert.equal((named('feedback.create')[0][1] as { author: string }).author, 'human');
-  assert.deepEqual(await call('feedback.list', undefined, BROWSER), []);
-  // A device gets the issue URL back; nothing opens or is revealed on the PC (SM5).
-  await call('feedback.send', { id: 'fb_1' }, FULL_SECURE);
-  assert.deepEqual(named('feedback.send')[0].slice(1), ['fb_1', { reveal: false, visibility: 'public' }]);
+  assert.deepEqual(await call('feedback.status', undefined, BROWSER), { sending: true, receiving: false });
   assert.deepEqual(await call('voice.transcribe', { fileId: 'c'.repeat(64) }, BROWSER), { text: 'hallo' });
-  await rejectsCode(call('voice.transcribe', { fileId: 'c'.repeat(64) }, PHONE), 'forbidden'); // todo only
   await rejectsCode(call('voice.pullLocal', { id: 'kokoro' }, FULL_LAN), 'forbidden'); // B-084: the secure phone may download, plain LAN not
   for (const method of ['onboarding.reset', 'onboarding.start']) {
-    await rejectsCode(call(method, undefined, FULL_SECURE), 'forbidden');
+    await rejectsCode(call(method, undefined, FULL_LAN), 'forbidden');
   }
 });

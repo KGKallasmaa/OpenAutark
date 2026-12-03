@@ -1,4 +1,6 @@
-// What an employee's PC and the CEO's PC say to each other beyond the person's scope (tables.ts `employee`).
+// What an employee's PC and the CEO's PC say to each other beyond the person's scope (tables.ts `employee`) – the member
+// rules the version-vector sync's access.ts calls (identity-sync P6: what goes back is `goesBack`, what is taken
+// `takenFrom` / `heldStatus` / `theirMaker`, the perspective `asPerson`; the cursor-era "every agent once" went with the cursors).
 // Ids: the CEO's PC speaks to that PC in the person's terms, like the person's phone (people/perspective.ts):
 // there 'human' is the person and the CEO is 'owner'; a task of the person has no assignee id there (it is
 // "mine"). What comes back is mapped to this PC's ids before anything is checked. A message's secret handles
@@ -30,7 +32,7 @@ import { KvRepo } from '../../store/kv.ts';
 import { DevicesRepo } from '../repo.ts';
 import type { Wire } from './tables.ts';
 
-/** A row as it travels (rows.ts Item). */
+/** A row as it travels (a unit of kinds/rows.ts). */
 interface Unit { t: string; id: string; row?: Wire; gone?: true }
 
 const ORIGIN = 'sync.origin';
@@ -47,8 +49,10 @@ const IDS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * 21.11.2026: what an agent runs with – it stays on the company's PCs; the person's PC only names the agent. Konrad
- * 26.11.2026 (company move, point 2): an agent the company moved to that very PC (its row names it) takes it along.
+ * 21.11.2026: what an agent runs with – it stays on the company's PCs; the person's PC only names the agent (its SYSTEM.md is
+ * a file, and none goes there; `instructions`: the copy a PC of mine on an older release still puts in the row, which this
+ * PC passes on – apply.ts). Konrad 26.11.2026 (company move, point 2): an agent the company moved to that very PC
+ * (its row names it) takes it along.
  */
 const SETUP = ['instructions', 'model_policy', 'permissions', 'budget'];
 
@@ -63,7 +67,7 @@ function mapJson(value: unknown, change: (parsed: unknown) => unknown): unknown 
 }
 
 /** The unit in the person's terms (`toPerson`, on the way to their PC `peer`) or back in this PC's terms. */
-export function asPerson<T extends Unit>(item: T, personId: string, toPerson: boolean, peer?: string): T {
+export function asPerson<T extends Unit>(item: T, personId: string, toPerson: boolean, peer?: string, systemMd?: (agentId: string) => string): T {
   if (!item.row) return item;
   const map = (id: unknown) => (typeof id !== 'string' ? id : toPerson ? viewId(personId, id) : realId(personId, id));
   const row: Wire = { ...item.row };
@@ -76,7 +80,11 @@ export function asPerson<T extends Unit>(item: T, personId: string, toPerson: bo
       return Array.isArray(pair) ? { ...(settings as object), directPair: pair.map(map) } : settings;
     });
   }
-  if (item.t === 'agents' && toPerson && !(peer && row.device_id === peer)) for (const column of SETUP) delete row[column];
+  if (item.t === 'agents' && toPerson) {
+    if (!(peer && row.device_id === peer)) for (const column of SETUP) delete row[column];
+    // Schlank: SYSTEM.md is a file that goes to no employee's PC – for the agent moved to that PC it rides in its row (apply.ts takeSetup writes it there).
+    else if (systemMd) row.instructions = systemMd(item.id);
+  }
   if (item.t === 'messages') {
     row.mentions = mapJson(row.mentions, (list) => (Array.isArray(list) ? list.map(map) : list));
     row.meta = mapJson(row.meta, (meta) => {
@@ -116,10 +124,14 @@ export function planFrom(db: Db, accountId: string): string | undefined {
   try { return cameFrom(db, `accounts/${accountId}`); } catch { return undefined; }
 }
 
-/** A plan row on its way to my own PCs with the company it came from (as when it goes on live), so they share it the same way (plan-peers.ts). */
-export function withPlanOrigin<T extends Unit>(db: Db, item: T): T {
-  const company = item.t === 'accounts' && item.row ? planFrom(db, item.id) : undefined;
-  return company ? { ...item, origin: company } : item;
+/**
+ * Konrad 26.11.2026 (company move) on the employee's PC: the agent the company moved here (its row names this PC) brings its
+ * SYSTEM.md in its row (asPerson) – it becomes the file here, so the agent runs with its own instructions. No other row does.
+ */
+export function takeSetup(s: Pick<RuntimeServices, 'agentCore'>, item: Unit, self: string): void {
+  const setup = item.t === 'agents' && item.row?.device_id === self ? item.row.instructions : undefined;
+  if (typeof setup !== 'string' || !setup.trim()) return;
+  try { s.agentCore?.write(item.id, setup); } catch { /* the agent core logged it and shows its notice; the row still counts */ }
 }
 
 /**
@@ -148,12 +160,6 @@ export function seatAt(db: Db, peer: string, now = Date.now()): boolean {
   const seat = older === undefined;
   kv.set(SEAT, peer, seat, now);
   return seat;
-}
-
-/** On an employee's seat PC: the person's own open to-dos (assigned to them, "Only me" ones too), for the first link-up. */
-export function ownTodos(db: Db, peer: string): string[] {
-  if (!seatAt(db, peer)) return [];
-  return db.all<{ id: string }>("SELECT id FROM tasks WHERE assignee_kind = 'human' AND assignee_id IS NULL AND status NOT IN ('done', 'dropped', 'cancelled')").map((row) => String(row.id));
 }
 
 /**
@@ -205,20 +211,6 @@ function startedWith(row: Wire, person: string, isAgent: (id: string) => boolean
   const members = Array.isArray(row.members) ? (row.members as Wire[]) : [];
   if (row.created_by !== person || row.archived_at || !members.some((member) => member.kind === 'agent')) return false;
   return members.every((member) => member.left_at == null && (member.kind === 'agent' ? isAgent(String(member.member_id)) : member.member_id === person));
-}
-
-/** On the CEO's PC: tables an employee's PC gets whole once, though its link has a cursor (21.11.2026: agents went to none before). */
-const ONCE = 'sync.once';
-const WHOLE_ONCE: ReadonlySet<string> = new Set(['agents', 'accounts']); // 22.11.2026: plans went to none before (plan-peers.ts)
-
-/** Whether `peer` (an employee's PC) still is owed every row of `table` once. */
-export function owedOnce(db: Db, peer: string, table: string): boolean {
-  return WHOLE_ONCE.has(table) && new KvRepo(db).get<boolean>(ONCE, `${peer}/${table}`) === undefined;
-}
-
-/** Every row of `table` reached `peer`. */
-export function paidOnce(db: Db, peer: string, table: string, now: number): void {
-  new KvRepo(db).set(ONCE, `${peer}/${table}`, true, now);
 }
 
 /** A person's task status that changed on their PC: written through the task service here (moveStatus), not as a row. */

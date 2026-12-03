@@ -66,6 +66,12 @@ final class UpdateCheck {
         if (!fetching && UpdateRelease.due(preferences.getLong("checkedAt", 0), System.currentTimeMillis())) look(activity, installed, lite);
     }
 
+    /** Floor hint 0.3.29: a PC said this app is too old for it – the feed is read now, not after its minute (start's rules otherwise). */
+    static void now(Activity activity, UpdateBar bar) {
+        preferences(activity).edit().remove("checkedAt").apply();
+        start(activity, bar);
+    }
+
     /** "Try again" after a failed update: the release may have moved on, so the feed is read anew, and a release found
      * downloads at once on the screen shown then. */
     static void again() {
@@ -125,7 +131,7 @@ final class UpdateCheck {
             return;
         }
         preferences.edit().putLong("autoCode", Json.num(release, "versionCode", -1)).putLong("autoAt", now).apply();
-        SelfUpdate.start(activity, release, bar::step, UpdateCheck::again);
+        SelfUpdate.startAutomatically(activity, release, bar::step, UpdateCheck::again);
     }
 
     /** True when Android already lets Autark install packages ("Install unknown apps" for Autark, allowed once). */

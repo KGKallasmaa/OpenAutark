@@ -1,6 +1,6 @@
 // Owns: the phone's links to all PCs of its company on a host JVM (B-084 M1) with fake channels – every online PC gets
 // one (at most PcLinks.CAP), the page uses the first channel up and stays on it while it is open (owner 27.11.2026: no
-// PC picker, no PC outranks another), moves at once when its PC drops, a PC that refused the page's token is passed
+// PC picker, no PC outranks another), moves at once when its PC drops, a PC that refused the page is passed
 // over while another has not (each refuses once, the page never circles), a failed PC waits its backoff (short while
 // the app is in front), and the pin comparison behind updatePcs.
 // Never: a real tunnel or handshake (ReconnectTest and a phone do that).
@@ -29,6 +29,8 @@ public final class LinksTest {
         refusals();
         cap();
         retry();
+        flapping();
+        relinked();
         waits();
         pins();
         System.out.println(assertions + " multi-PC link assertions passed.");
@@ -94,7 +96,7 @@ public final class LinksTest {
         check(links.pick(Arrays.asList("server")) == null && links.usedPc() == null, "no channel left: no page PC");
     }
 
-    // 16.11.2026 (F15/F22): a PC that refuses the page's token (4401) gives the page to the next PC that has not refused.
+    // 16.11.2026 (F15/F22): a PC that refuses the page (4401) gives the page to the next PC that has not refused.
     private static void refusals() {
         PcLinks<Fake> links = links();
         List<String> order = Arrays.asList("notebook", "server", "office");
@@ -142,24 +144,123 @@ public final class LinksTest {
         check(links.nextRetry(10_000) == Long.MAX_VALUE, "a due PC that is offline never makes the loop spin");
         links.retryNow();
         for (int i = 0; i < 6; i++) links.failed("a", 0, true);
-        check(links.nextRetry(0) == PhoneConnection.FRONT_MS, "in front a failing PC with no channel up is tried every 2 s (" + links.nextRetry(0) + ")");
+        check(links.nextRetry(0) == com.teydralab.autark.android.phoneuse.Again.FRONT.max && links.nextRetry(0) == 2_000,
+                "in front a failing PC with no channel up is tried every 2 s (" + links.nextRetry(0) + ")");
         links.retryNow();
-        for (int i = 0; i < 6; i++) links.failed("a", 0, false);
-        check(links.nextRetry(0) == 10_000, "behind, a failing PC with no channel up keeps the 10 s step (" + links.nextRetry(0) + ")");
+        links.failed("a", 0, false);
+        check(links.nextRetry(0) == 1_000, "behind, the backoff starts at 1 s (the LINK pace)");
+        for (int i = 0; i < 5; i++) links.failed("a", 0, false);
+        check(links.nextRetry(0) == 30_000, "behind, a failing PC with no channel up keeps the 30 s step (" + links.nextRetry(0) + ")");
         links.put("b", new Fake("b"));
         links.failed("a", 0, true);
-        check(links.nextRetry(0) == PcLinks.SPARE_MS, "while the page has a PC, one that keeps failing waits a minute (" + links.nextRetry(0) + ")");
+        check(links.nextRetry(0) == 30_000, "while the page has a PC, one that keeps failing waits the LINK pace even in front (" + links.nextRetry(0) + ")");
         links.retryNow();
         links.failed("a", 0, true);
-        check(links.nextRetry(0) == 500, "after check() or a PC coming online the backoff starts over at 0.5 s");
+        check(links.nextRetry(0) == 1_000, "after check() or a PC coming online the backoff starts over (at 1 s: b serves the page)");
+        Fake gone = new Fake("b");
+        gone.closed = true; // b's channel ended
+        links.put("b", gone);
+        links.retryNow();
+        links.failed("a", 0, true);
+        check(links.nextRetry(0) == 500, "no channel serves the page: in front the backoff starts over at 0.5 s");
     }
 
-    /** F7: the page's socket waits for a channel less than the page itself waits (protocol.ts OPEN_LIMIT_MS 5 s); other requests longer. */
+    /**
+     * F25 p13 (29.11.2026, relay-only: peer off, rtc off): the PC's meeting-server path closed each tunnel A seconds after its
+     * handshake and the phone opened the next one at once – 22 tunnels in 60 s, each time the page asked for its state again
+     * (MBs through the relay, which counts them against its daily budget). A channel that ended within SHORT_LIVED_MS of
+     * opening counts as a failure: the next one waits the LINK pace – 1, 2, 4, 8, 16, then 30 s; a channel that held for 5 s starts over.
+     */
+    private static void flapping() {
+        PcLinks<Fake> links = links();
+        List<String> order = Arrays.asList("a");
+        long now = 0;
+        long[] pauses = { 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000 }; // the LINK pace of the one waiting rule (phoneuse/Again)
+        for (int i = 0; i < pauses.length; i++) {
+            check(links.toOpen(order, fp -> true, now).equals(order), "flap " + i + ": the PC is due when its pause is over");
+            Fake channel = new Fake("a" + i);
+            links.put("a", channel, now);
+            channel.closed = true;
+            now += 800; // the tunnel dies 0.8 s after it opened
+            links.ended("a", channel, now);
+            check(links.toOpen(order, fp -> true, now).isEmpty(), "flap " + i + ": no instant reopen after a channel that died within 5 s");
+            check(links.nextRetry(now) == pauses[i], "flap " + i + ": the pause is " + pauses[i] + " ms (" + links.nextRetry(now) + ")");
+            now += pauses[i];
+        }
+        Fake steady = new Fake("steady");
+        links.put("a", steady, now);
+        steady.closed = true;
+        now += PcLinks.SHORT_LIVED_MS;
+        links.ended("a", steady, now);
+        check(links.toOpen(order, fp -> true, now).equals(order), "a channel that held for 5 s ended normally: reopened at once");
+        Fake again = new Fake("again");
+        links.put("a", again, now);
+        again.closed = true;
+        links.ended("a", again, now + 100);
+        check(links.nextRetry(now + 100) == 1_000, "after a steady channel the pauses start over at 1 s");
+        links.retryNow();
+        check(links.toOpen(order, fp -> true, now + 100).equals(order), "check() (resume, network change) ends the pause");
+        Fake old = new Fake("old"), better = new Fake("better");
+        links.put("a", old, now);
+        links.put("a", better, now); // the direct channel took the tunnel's place
+        old.closed = true;
+        links.ended("a", old, now + 100);
+        check(links.toOpen(order, fp -> true, now + 100).isEmpty() && links.live("a"), "the end of a channel that was replaced costs nothing");
+        Fake lastGone = new Fake("last");
+        links.put("a", lastGone, now);
+        lastGone.closed = true;
+        links.prune(order); // the loop may prune before the listener's ended() runs
+        links.ended("a", lastGone, now + 200);
+        check(links.nextRetry(now + 200) == 1_000, "a channel pruned before its ended() still counts");
+    }
+
+    /**
+     * F25 p14 (1.12.2026, relay-only, S9 on 0.3.24 with the pauses above): still 39 tunnels in 116 s, each reopened 52–497 ms
+     * after the last one ended (the PC's runtime.log) – never the 1, 2, 5 s pause. Each time the phone's own meeting-server
+     * link registered again, its 'ready' listed the PC online anew and presence(true) cleared every pause. A PC coming online
+     * keeps a flap pause and its step; a failed open it still makes due at once, and check() still ends both.
+     */
+    private static void relinked() {
+        PcLinks<Fake> links = links();
+        List<String> order = Arrays.asList("a");
+        long now = 0;
+        long[] pauses = { 1_000, 2_000, 4_000 };
+        for (int i = 0; i < pauses.length; i++) {
+            Fake channel = new Fake("a" + i);
+            links.put("a", channel, now);
+            channel.closed = true; // the server link went down, and the tunnel with it
+            now += 1_800;
+            links.ended("a", channel, now);
+            links.cameOnline(); // the new server link registered: 'ready' names the PC online again
+            check(links.toOpen(order, fp -> true, now).isEmpty(), "relink " + i + ": the PC coming online again does not reopen a flapping channel at once");
+            check(links.nextRetry(now) == pauses[i], "relink " + i + ": the flap pause " + pauses[i] + " ms holds (" + links.nextRetry(now) + ")");
+            now += pauses[i];
+            check(links.toOpen(order, fp -> true, now).equals(order), "relink " + i + ": due when its pause is over");
+        }
+        links.retryNow();
+        Fake steady = new Fake("steady");
+        links.put("a", steady, now);
+        steady.closed = true;
+        links.ended("a", steady, now + 100);
+        check(links.nextRetry(now + 100) == 1_000, "after check() the flap steps start over at 1 s");
+        PcLinks<Fake> failing = links();
+        failing.failed("b", 0, true);
+        failing.cameOnline();
+        check(failing.toOpen(Arrays.asList("b"), fp -> true, 1).equals(Arrays.asList("b")), "a PC whose open failed is tried at once when it comes online");
+        Fake flapper = new Fake("c");
+        failing.put("c", flapper, 0);
+        flapper.closed = true;
+        failing.ended("c", flapper, 500);
+        failing.failed("b", 500, true);
+        failing.cameOnline();
+        check(failing.toOpen(Arrays.asList("b", "c"), fp -> true, 600).equals(Arrays.asList("b")), "only the flapping PC waits; the failed one is due");
+    }
+
+    /** identity-sync P8: no socket goes through the entrance any more; its upgrade test stays only so UiFiles never answers one. */
     private static void waits() {
-        check(StreamProxy.SOCKET_WAIT_MS <= 4_000 && StreamProxy.REQUEST_WAIT_MS > StreamProxy.SOCKET_WAIT_MS, "a socket waits well below the page's 5 s");
-        check(StreamProxy.upgrade("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"), "a WebSocket upgrade is the page's socket");
-        check(StreamProxy.upgrade("GET /ws HTTP/1.1\r\nupgrade:  WebSocket \r\n\r\n"), "header name and value in any case");
-        check(!StreamProxy.upgrade("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Upgrade: websocket\r\n\r\n") && !StreamProxy.upgrade("POST /rpc HTTP/1.1\r\n\r\n"), "a page load or an /rpc call is no socket");
+        check(Entrance.upgrade("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"), "a WebSocket upgrade is the page's socket");
+        check(Entrance.upgrade("GET /ws HTTP/1.1\r\nupgrade:  WebSocket \r\n\r\n"), "header name and value in any case");
+        check(!Entrance.upgrade("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Upgrade: websocket\r\n\r\n") && !Entrance.upgrade("POST /rpc HTTP/1.1\r\n\r\n"), "a page load or an /rpc call is no socket");
     }
 
     private static void pins() {

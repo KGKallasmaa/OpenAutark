@@ -2,9 +2,10 @@
 // the app's own origin it makes a WebMessageChannel, hands the page one end as 'autark-port' (posted to that origin
 // only, so opaque-origin agent frames never get it), keeps the other and drops the previous one. Messages are JSON
 // {t, …} both ways. Page → app: 'colors' (SystemBars), 'speak'/'stopSpeech' (PhoneSpeech), 'download' (PhoneDownloads),
-// 'haptic' and 'shot' (16.11.2026: a picture of the app's own window for a feedback report – PixelCopy, longest side
+// 'save' {url, name, mime} (1.12.2026: the app fetches that stored file of the PC into Downloads itself, going on after a
+// lost connection – PhoneDownloads; 'status' says save:true so the page asks), 'haptic' and 'shot' (16.11.2026: a picture of the app's own window for a feedback report – PixelCopy, longest side
 // SHOT_SIDE, JPEG 85, answered as 'shot' {data} or {error}) are handled here; 'card', 'switch', 'add', 'forget',
-// 'refused' (the PC refused the page's token) and 'wake' {id, key, name} (W 19.11.2026: wake a closed PC through the
+// 'refused' (the PC refused the page) and 'wake' {id, key, name} (W 19.11.2026: wake a closed PC through the
 // phone's own meeting-server link, answered 'woken' {id} or {id, error}; 'status' says wake:true so the page knows) go to
 // the activity (Listener). App → page: send(), with the latest
 // 'companies' and 'status' sent again to every new page, a crash report the person chose to send ('crash' {text},
@@ -13,14 +14,24 @@
 // 19.11.2026 (a call or recording goes on outside the app): the page's 'voice.live' {on, kind} – any voice capture of
 // the page started or ended, kind 'call' or 'dictation' – goes to the activity (Listener.voiceLive; KeepAlive), a page
 // that goes away ends it, and 'voice.stop' asks the page to end its voice (the voice notice's End). Owner 19.11.2026
-// (the way back to the to-do bubble): the page's 'bubble.pull' {x, y}, 'bubble.move' {x, y} and 'bubble.drop' {x, y}
+// (the way back to the to-do bubble): the page's 'bubble.pull' {x, y}, 'bubble.move' {x, y}, 'bubble.drop' {x, y} and 'bubble.park' {x, y} (dropped on the icon's own place: the bubble goes, as with the ✕)
 // (CSS px of the page; a pull without x is a press without a finger) go to phoneuse/BubblePull in screen px, and
 // 'bubble.state' {available, out} goes to every new page and on every change, so its header icon knows. STIMME 21.11.2026
 // (the phone hears dictation itself): the page's 'hear' {id, data (base64), mime, language} – a dictation piece – goes to
 // the person's ChatGPT plan from here (phoneuse/PlanHearing over the company's UseLink, on a thread of its own) and is
 // answered 'heard' {id, text} or {id, error} (the page then sends it to the PC as before); 'status' says hear:true so
 // the page knows. Owner 25.11.2026 (anonymous usage count): the page's 'usage' {on?} sets this phone's switch (usage/UsageCount) and every 
-// 'usage' {on, text} goes to the page – to each new one, and as the answer – so Settings › Security shows the phone's own switch. Never: addJavascriptInterface, a second port, a message from another origin, a picture of anything but
+// 'usage' {on, text} goes to the page – to each new one, and as the answer – so Settings › Security shows the phone's own switch.
+// 28.11.2026 (task_ce8270pp, "Include phone audio"): 'phoneAudio' {on?} sets the phone's switch (phoneuse/PhoneAudio) and
+// {t:'phoneAudio', on, available, title, text} goes to every new page and as the answer (Settings › General); the page's
+// dictation with the switch on sends 'mix.start' {id} – Android's question for the take (PhoneAudioAsk), then the
+// microphone with other apps' sound (MixedMic) as 16 kHz mono PCM16, base64 little-endian, in 'mix.pcm' {id, data}
+// blocks, after 'mix.started' {id, phone, problem?} ('mix.failed' {id, problem} when the microphone did not open: the
+// page records itself), 'mix.alone' {id, problem} when the phone's sound stops, 'mix.lost' {id} when the microphone does;
+// 'mix.stop' {id}, a newer 'mix.start' and a page that goes end it.
+// task_zz5dc291 01.12.2026: the page's 'clip' {id} (a tap on "Paste picture from clipboard") – ClipPicture reads the
+// clipboard's picture then and answers 'clip' {id, name, mime, data} or {id, problem}; 'status' says clip:true.
+// FCMWSZNH 24.11.2026: 'paste' {name, mime, data (base64)} – a picture from the keyboard's clipboard row (KeyboardContent) – goes to the page, which pastes it into its focused field. Never: addJavascriptInterface, a second port, a message from another origin, a picture of anything but
 // the app's window, or the plan login to the page.
 package com.teydralab.autark.android;
 
@@ -41,8 +52,15 @@ import android.webkit.WebView;
 import java.io.ByteArrayOutputStream;
 import java.util.function.Supplier;
 import com.teydralab.autark.android.phoneuse.BubblePull;
+import com.teydralab.autark.android.phoneuse.MixedMic;
+import com.teydralab.autark.android.phoneuse.PhoneAudio;
+import com.teydralab.autark.android.phoneuse.PhoneAudioAsk;
+import com.teydralab.autark.android.phoneuse.PhoneAudioText;
 import com.teydralab.autark.android.phoneuse.PlanHearing;
 import com.teydralab.autark.android.phoneuse.UseLink;
+import com.teydralab.autark.android.relay.Json;
+import com.teydralab.autark.android.relay.PageLink;
+import com.teydralab.autark.android.relay.PhoneConnection;
 import com.teydralab.autark.android.usage.UsageCount;
 import com.teydralab.autark.android.usage.UsageText;
 import org.json.JSONArray;
@@ -60,12 +78,13 @@ final class NativePort {
         void addCompany();
         /** Forget this phone (the current company): the same confirm as autark-app:forget. */
         void forget();
-        /** The PC refused the page's token (4401): the page goes to the next PC of the company that has not refused. */
+        /** The PC refused the page (4401): the page goes to the next PC of the company that has not refused. */
         void refused();
         /** W: wake the PC `id` whose wake helper key is `key`; the answer goes back with woken(). */
         void wake(String id, String key, String name);
         /** The page's voice capture went live (on) or ended; kind 'call', 'dictation' or null. */
         void voiceLive(boolean on, String kind);
+        void updateIdle(long request, boolean ready);
     }
 
     private static final String TAG = "AutarkPort";
@@ -77,7 +96,12 @@ final class NativePort {
     static final int HEAR_CHARS = 34 * 1024 * 1024;
     private final Activity activity;
     private final Supplier<String> origin;
+    /** P8: the current company's connection (its PageLink carries the page's frames), or null. */
+    private final Supplier<PhoneConnection> connection;
     private final Listener listener;
+    /** P8: the link the page's frames are attached to now, and the page's end of it. */
+    private PageLink attached;
+    private PageLink.Page sink;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final PhoneSpeech speech;
     private final PhoneDownloads downloads;
@@ -88,14 +112,19 @@ final class NativePort {
     private String crash;
     /** The page reported live voice (and has not ended it yet). */
     private boolean voice;
+    /** The page's dictation take with the phone's sound (main thread), and the latest 'mix.start' (an older answer is dropped). */
+    private MixedMic mix;
+    private int mixRound;
+    private String mixId;
     /** The bubble's state to the page ('bubble.state'). */
     private final BubblePull.State bubble = (available, out) -> {
         try { send(new JSONObject().put("t", "bubble.state").put("available", available).put("out", out)); } catch (JSONException ignored) { /* never for booleans */ }
     };
 
-    NativePort(Activity activity, Supplier<String> origin, Listener listener) {
+    NativePort(Activity activity, Supplier<String> origin, Supplier<PhoneConnection> connection, Listener listener) {
         this.activity = activity;
         this.origin = origin;
+        this.connection = connection;
         this.listener = listener;
         this.speech = new PhoneSpeech(activity, (id) -> send(message("speechDone", "id", id)));
         this.downloads = new PhoneDownloads(activity, (name) -> send(message("saved", "name", name)));
@@ -120,6 +149,8 @@ final class NativePort {
         if (companies != null) send(companies);
         if (status != null) send(status);
         sendUsage();
+        attachLink(mine);
+        sendPhoneAudio();
         BubblePull.listen(activity, bubble); // sends the current state to this page at once
         sendCrash();
     }
@@ -127,6 +158,61 @@ final class NativePort {
     /** Owner 25.11.2026: this phone's anonymous usage count – the switch and its words – to the page, which shows it in Settings › Security and answers a tap with {t:'usage', on}. */
     private void sendUsage() {
         try { send(new JSONObject().put("t", "usage").put("on", UsageCount.on(activity)).put("text", UsageText.SENTENCE)); } catch (JSONException ignored) { /* never for these values */ }
+    }
+
+    /** 28.11.2026: the phone's "Include phone audio" switch and its words to the page (Settings › General), in English like the page. */
+    private void sendPhoneAudio() {
+        try {
+            send(new JSONObject().put("t", "phoneAudio").put("on", PhoneAudio.on(activity)).put("available", PhoneAudio.available())
+                    .put("title", PhoneAudioText.title(false))
+                    .put("text", PhoneAudio.available() ? PhoneAudioText.sentence(false) : PhoneAudioText.unavailable(false)));
+        } catch (JSONException ignored) { /* never for these values */ }
+    }
+
+    /** The page's dictation take `id` starts with the switch on (main thread): Android's question, then the mixed blocks. */
+    private void mixStart(String id) {
+        if (id == null) return;
+        mixStop(null);
+        int round = mixRound;
+        mixId = id;
+        PhoneAudioAsk.Done answer = (projection, why) -> {
+            if (round != mixRound || port == null) { PhoneAudio.release(activity, projection); return; } // the take went meanwhile
+            MixedMic source = new MixedMic(activity, projection, (reason) -> main.post(() -> {
+                if (round == mixRound) send(message("mix.alone", "id", id, "problem", PhoneAudioText.line(reason, false)));
+            }));
+            boolean opened = source.start((block, count) -> sendPcm(id, block, count), () -> main.post(() -> {
+                if (round != mixRound) return;
+                mixStop(null);
+                send(message("mix.lost", "id", id));
+            }));
+            if (!opened) { source.stop(); mixId = null; send(message("mix.failed", "id", id, "problem", "The microphone did not open.")); return; }
+            mix = source;
+            try {
+                JSONObject started = new JSONObject().put("t", "mix.started").put("id", id).put("phone", source.phoneOn());
+                String line = PhoneAudioText.line(why, false);
+                if (line != null) started.put("problem", line);
+                send(started);
+            } catch (JSONException ignored) { /* never for these values */ }
+        };
+        if (PhoneAudio.on(activity)) PhoneAudioAsk.ask(activity, () -> {}, answer); // End: the page's voice.stop ends the take
+        else answer.got(null, null); // switched off meanwhile: the microphone alone, as asked
+    }
+
+    /** The page's take `id` ended (null: whichever runs – the page went, a new take): the recording and its projection end. */
+    private void mixStop(String id) {
+        if (id != null && !id.equals(mixId)) return; // an older take's late stop
+        mixRound++;
+        mixId = null;
+        MixedMic running = mix;
+        mix = null;
+        if (running != null) running.stop();
+    }
+
+    /** One mixed block to the page (the microphone's thread): PCM16 little-endian, base64. */
+    private void sendPcm(String id, short[] block, int count) {
+        byte[] bytes = new byte[count * 2];
+        for (int i = 0; i < count; i++) { bytes[2 * i] = (byte) block[i]; bytes[2 * i + 1] = (byte) (block[i] >> 8); }
+        try { send(new JSONObject().put("t", "mix.pcm").put("id", id).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))); } catch (JSONException ignored) { /* never for a string */ }
     }
 
     /** The last crash's report the person chose to send (main thread): it goes to the page once it has its port. */
@@ -139,6 +225,21 @@ final class NativePort {
         if (crash == null || !send(message("crash", "text", crash))) return;
         crash = null;
         CrashReport.clear(activity); // handed over: the page keeps it in its report (and its outbox while the PC is away)
+    }
+
+    /** Main thread. A stopped/crashed renderer that cannot answer is not idle. */
+    void askUpdateIdle(long id) {
+        if (port == null) return;
+        try { port.postMessage(new WebMessage(updateIdleMessage(id).toString())); }
+        catch (RuntimeException closed) { /* no valid reply, no silent commit */ }
+    }
+
+    /** update.idle {id} with id as a JSON number: the page answers only a safe positive integer (desktop.ts
+     *  `typeof id !== 'number'` → no reply, so a string id would never let a silent install pass). */
+    static JSONObject updateIdleMessage(long id) {
+        JSONObject out = message("update.idle");
+        try { out.put("id", id); } catch (JSONException ignored) { /* never for a long */ }
+        return out;
     }
 
     /** App → page; false while the page has no port. Any thread. */
@@ -159,12 +260,19 @@ final class NativePort {
     /**
      * The connection line: the PC tunnelled to (or null), whether the link is up and – 0.3.20, no PC outranks another – how many
      * of the company's PCs have a channel now (`online` of `total`, both 0 when unknown; the page words it) – kept and sent again to every new page.
+     * Konrad #1425: `limitUntil` (ms, 0: none) – while the meeting server's daily limit holds, when it ends at the latest;
+     * the page's away line names it (ui/shell/connection-line.ts).
+     * Floor hint 0.3.29: `floor` (or null) – why a PC gave this app no channel: floor 'app' (this app is older than floorPc,
+     * Autark floorApp) or 'pc' (floorPc is older than this app); the connection line says it at once.
      */
-    void status(String pc, boolean connected, int online, int total) {
+    void status(String pc, boolean connected, int online, int total, long limitUntil, com.teydralab.autark.android.relay.PhoneFloor floor) {
         try {
-            status = new JSONObject().put("t", "status").put("connected", connected).put("wake", true).put("hear", true);
+            status = new JSONObject().put("t", "status").put("connected", connected).put("wake", true).put("hear", true).put("clip", true);
             if (pc != null) status.put("pc", pc);
             if (total > 0) status.put("online", online).put("total", total);
+            if (limitUntil > 0) status.put("limit", limitUntil);
+            if (floor != null) status.put("floor", floor.appOld ? "app" : "pc").put("floorPc", floor.pc);
+            if (floor != null && floor.app != null) status.put("floorApp", floor.app);
         } catch (JSONException error) { return; }
         send(status);
     }
@@ -172,6 +280,21 @@ final class NativePort {
     /** Shared into Autark: the text (or null) and how many files wait for the page's next file chooser. */
     void share(String text, int files) {
         try { JSONObject out = new JSONObject().put("t", "share").put("files", files); if (text != null) out.put("text", text); send(out); } catch (JSONException ignored) { /* never for these values */ }
+    }
+
+    /** FCMWSZNH: a picture the keyboard handed over (KeyboardContent) – the page pastes it into its focused field. Any thread. */
+    void paste(String name, String mime, String base64) {
+        try { send(new JSONObject().put("t", "paste").put("name", name).put("mime", mime).put("data", base64)); } catch (JSONException ignored) { /* never for strings */ }
+    }
+
+    /** task_zz5dc291: the clipboard's picture for the page's 'clip' {id} (ClipPicture) – the picture or the problem. Any thread. */
+    private void clip(String id, String name, String mime, String base64, String problem) {
+        try {
+            JSONObject out = new JSONObject().put("t", "clip").put("id", id);
+            if (problem != null) out.put("problem", problem);
+            else out.put("name", name).put("mime", mime).put("data", base64);
+            send(out);
+        } catch (JSONException ignored) { /* never for strings */ }
     }
 
     /** W: how the wake of PC `id` went – null: woken, else the sentence why not. Any thread. */
@@ -201,7 +324,11 @@ final class NativePort {
 
     /** The page goes (a new document, the app page left, dispose): its port, voice, speech and half-received file end. */
     void close() {
+        if (attached != null && sink != null) attached.detach(sink); // P8: its topics go at the device too
+        attached = null;
+        sink = null;
         if (voice) voice(false, null);
+        mixStop(null);
         if (port != null) { try { port.close(); } catch (IllegalStateException ignored) { /* already closed */ } }
         port = null;
         view = null;
@@ -210,9 +337,12 @@ final class NativePort {
     }
 
     private void receive(String data) {
+        if (data != null && data.startsWith("{\"t\":\"link\"")) { linkFrame(data); return; } // P8: the page's frames, parsed once
         JSONObject in;
         try { in = new JSONObject(data == null ? "" : data); } catch (JSONException error) { Log.w(TAG, "not JSON"); return; }
         switch (in.optString("t")) {
+            case "link": linkFrame(data); break;
+            case "frame": frame(text(in, "key"), text(in, "html"), text(in, "policy")); break;
             case "colors": SystemBars.apply(text(in, "top"), text(in, "bottom")); break;
             case "speak": speech.speak(text(in, "id"), text(in, "text"), text(in, "lang")); break;
             case "stopSpeech": speech.stop(); break;
@@ -225,15 +355,58 @@ final class NativePort {
             case "refused": listener.refused(); break;
             case "wake": { String id = text(in, "id"); if (id != null) listener.wake(id, text(in, "key"), text(in, "name")); break; }
             case "shot": shot(); break;
+            case "clip": { String id = text(in, "id"); if (id != null) ClipPicture.read(activity, id, this::clip); break; }
             case "usage": if (in.has("on")) UsageCount.set(activity, in.optBoolean("on")); sendUsage(); break;
             case "hear": hear(text(in, "id"), text(in, "data"), text(in, "mime"), text(in, "language")); break;
             case "voice.live": voice(in.optBoolean("on"), text(in, "kind")); break;
+            case "update.idle": listener.updateIdle(in.optLong("id"), Boolean.TRUE.equals(in.opt("ready"))); break;
+            case "phoneAudio": if (in.has("on")) PhoneAudio.set(activity, in.optBoolean("on")); sendPhoneAudio(); break;
+            case "mix.start": mixStart(text(in, "id")); break;
+            case "mix.stop": mixStop(text(in, "id")); break;
             case "bubble.pull": { int[] at = onScreen(in); BubblePull.pull(activity, at == null ? -1 : at[0], at == null ? -1 : at[1]); break; }
+            case "bubble.park": BubblePull.park(); break;
+            case "bubble.home": { int[] at = onScreen(in); BubblePull.home(at == null ? -1 : at[0], at == null ? -1 : at[1]); break; }
             case "bubble.move": case "bubble.drop": { int[] at = onScreen(in); if (at != null) BubblePull.move(at[0], at[1], "bubble.drop".equals(in.optString("t"))); break; }
             default: Log.w(TAG, "unknown message " + in.optString("t"));
         }
     }
 
+    /** P8: the page's frames reach the company's device through the current connection's link (main thread: it only hands them over). */
+    private void attachLink(WebMessagePort mine) {
+        PhoneConnection current = connection.get();
+        if (current == null) return;
+        attached = current.pageLink();
+        sink = new PageLink.Page() {
+            @Override public void frame(java.util.Map<String, Object> frame) { sendText(mine, Json.write(Json.map("t", "link", "f", frame))); }
+            @Override public void state(boolean up, String pc) { sendText(mine, Json.write(pc == null ? Json.map("t", "link.state", "up", up) : Json.map("t", "link.state", "up", up, "pc", pc))); }
+        };
+        attached.attach(sink);
+    }
+
+    /** P8: one frame of the page ({t:'link', f}) to its link. */
+    private void linkFrame(String data) {
+        PageLink target = attached;
+        if (target == null) return;
+        java.util.Map<String, Object> message;
+        try { message = Json.object(data); } catch (IllegalArgumentException error) { return; }
+        Object frame = message.get("f");
+        if (frame instanceof java.util.Map) {
+            @SuppressWarnings("unchecked") java.util.Map<String, Object> map = (java.util.Map<String, Object>) frame;
+            target.fromPage(map);
+        }
+    }
+
+    /** P8: an ```app frame the page fetched over the link: the entrance keeps it; the page hears where. */
+    private void frame(String key, String html, String policy) {
+        PhoneConnection current = connection.get();
+        String path = current == null ? null : current.frame(key, html, policy);
+        try { send(new JSONObject().put("t", "frame").put("key", key == null ? "" : key).put("ok", path != null)); } catch (JSONException ignored) { /* never for these values */ }
+    }
+
+    /** App → this page's port as it was when the frame left (a newer page never gets an older one's frames). Any thread. */
+    private void sendText(WebMessagePort target, String text) {
+        main.post(() -> { if (port == target) target.postMessage(new WebMessage(text)); });
+    }
     private void voice(boolean on, String kind) {
         voice = on;
         listener.voiceLive(on, kind);

@@ -15,8 +15,14 @@ import { builtinTools } from '../../../src/runtime/tools/builtin/index.ts';
 import { mediaTools } from '../../../src/runtime/tools/builtin/media.ts';
 import { clock, EXCERPT_CHARS, TRANSCRIPT_WAIT_MS } from '../../../src/runtime/tools/builtin/media-look.ts';
 import type { ToolContext, ToolOutput } from '../../../src/runtime/tools/types.ts';
-import { png, wav, webmWithDuration } from './fixtures.ts';
+import { png, voicedWav, webmWithDuration } from './fixtures.ts';
 import { sttSetup, transcriptResponse } from './stt-fixture.ts';
+
+/** What an agent asks of hearFile: the plain text of a file. */
+const FILE = { purpose: 'file' as const };
+
+/** How long the slow-transcription test waits for the recognizer's first call before it fails. */
+const START_LIMIT_MS = 10_000;
 
 const tool = mediaTools.find((entry) => entry.name === 'media.look')!;
 type Setup = ReturnType<typeof sttSetup>;
@@ -49,7 +55,7 @@ const textOf = (out: ToolOutput) => (out.content[0] as { text: string }).text;
 async function library(t: Setup) {
   const clip = await t.put(webmWithDuration(64_000), 'launch-demo.webm', 'video/webm'); // Ada's chat
   const ops = await t.put(webmWithDuration(2_000), 'ops-screen.webm', 'video/webm'); // Bo's chat
-  const call = await t.put(wav(1000), 'call.wav', 'audio/wav');
+  const call = await t.put(voicedWav(1000), 'call.wav', 'audio/wav');
   const picture = await t.put(png(20, 10), 'logo.png');
   t.attach(t.chat.id, clip, call, picture);
   t.attach(t.other.id, ops);
@@ -132,7 +138,9 @@ test('media.look: a slow transcription gets 15 s after the frames, then keeps ru
     watchingHost(s);
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const running = tool.run({ fileId: clip.id }, ctxFor(s, 'ag_ada'));
-    for (let i = 0; i < 500 && s.calls.count === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+    // the start waits on a real file read: real time bounds it (performance.now is not mocked), not a number of event loop rounds
+    const asked = performance.now();
+    while (s.calls.count === 0 && performance.now() - asked < START_LIMIT_MS) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(s.calls.count, 1, 'the transcription started with the frames');
     t.mock.timers.tick(TRANSCRIPT_WAIT_MS);
     const summary = (await running).structured as Summary;
@@ -140,7 +148,7 @@ test('media.look: a slow transcription gets 15 s after the frames, then keeps ru
     assert.equal(summary.transcript, undefined);
     assert.match(summary.transcriptNote!, /still being made; media\.transcribe returns it/);
     release();
-    assert.equal(await s.stt.transcript(clip.id), 'Late but complete.');
+    assert.equal((await s.stt.hearFile(clip.id, FILE)).text, 'Late but complete.');
     assert.equal(new FileRepo(s.h.db).cachedText(clip.id), 'Late but complete.');
     assert.equal(s.calls.count, 1, 'one transcription');
   } finally {

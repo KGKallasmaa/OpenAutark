@@ -30,7 +30,7 @@ test('frozen: the new shot replaces the old one and its marks and is shown; the 
   const photos = [{ id: 'p1', src: 'data:photo', marks: [box] }];
   const draft = { ...EMPTY_DRAFT, text: 'The list jumps', shot: 'data:old', marks: [box], withShot: false, photos, onStage: 'p1', where: { view: 'chat' } };
   assert.deepEqual(frozen(draft, 'data:new'), { ...draft, shot: 'data:new', marks: [], withShot: true, onStage: null });
-  assert.deepEqual(frozen(draft, null, { view: 'home' }).where, { view: 'home' });
+  assert.deepEqual(frozen(draft, null, { view: 'tasks' }).where, { view: 'tasks' });
   assert.equal(frozen(draft, null).shot, null);
 });
 
@@ -39,13 +39,13 @@ test('a press with the overlay closed freezes the live window: shot replaced, ma
   overlayShown.value = false;
   updateDraft({ text: 'The list jumps', shot: 'data:old', marks: [box], withShot: false });
   const fake = pendingCapture();
-  const done = snapshot({ view: 'home' }, fake.capture, true);
+  const done = snapshot({ view: 'tasks' }, fake.capture, true);
   assert.equal(shotTaking.value, true, 'closed: the overlay waits for it (it is not shown yet)');
   fake.answer('data:new');
   await done;
   const draft = feedbackDraft.value;
   assert.deepEqual({ shot: draft.shot, marks: draft.marks, withShot: draft.withShot, text: draft.text, where: draft.where },
-    { shot: 'data:new', marks: [], withShot: true, text: 'The list jumps', where: { view: 'home' } });
+    { shot: 'data:new', marks: [], withShot: true, text: 'The list jumps', where: { view: 'tasks' } });
   assert.equal(shotTaking.value, false);
   // a failed capture with the overlay closed leaves no shot: never an older screen
   const failed = snapshot({ view: 'tasks' }, async () => null, true);
@@ -83,8 +83,8 @@ test('a press while the overlay is open snapshots the overlay itself: nothing ch
 test('one capture at a time; a host without capture takes none; the overlay waits a bounded time', async () => {
   clearDraft();
   const fake = pendingCapture();
-  const first = snapshot({ view: 'home' }, fake.capture, true);
-  const second = snapshot({ view: 'home' }, fake.capture, true);
+  const first = snapshot({ view: 'tasks' }, fake.capture, true);
+  const second = snapshot({ view: 'tasks' }, fake.capture, true);
   assert.equal(fake.calls(), 1, 'a second press meanwhile shares the capture on its way');
   const started = Date.now();
   await snapshotSettled(30);
@@ -93,7 +93,7 @@ test('one capture at a time; a host without capture takes none; the overlay wait
   await Promise.all([first, second]);
   updateDraft({ text: 'kept' });
   let called = false;
-  await snapshot({ view: 'home' }, async () => { called = true; return 'data:y'; }, false);
+  await snapshot({ view: 'tasks' }, async () => { called = true; return 'data:y'; }, false);
   assert.equal(called, false, 'the iPhone web app and a browser: "Add photo" instead');
   assert.equal(feedbackDraft.value.shot, 'data:x');
   await snapshotSettled(); // nothing pending: at once
@@ -152,10 +152,10 @@ test('wiring: the overlay is a modal over any dialog, Escape keeps the draft, ev
   assert.match(overlay, /onClick=\{\(\) => removePhoto\(photo\.id\)\}/, 'its × removes it');
   assert.match(overlay, /disabled=\{draft\.shot === null \|\| going \|\| full\}/, 'a shot past the image cap cannot be ticked (its title says why)');
   const panel = source('ui/feedback/FeedbackPanel.tsx');
-  assert.match(panel, /accept="image\/\*" multiple/, 'several photos at once');
+  assert.match(panel, /pickFiles\(\{ accept: 'image\/\*', multiple: true \}\)/, 'several photos at once (lib/field/pick-files.ts)');
   assert.match(panel, /addPhotos\(/, 'the + adds photos');
   assert.doesNotMatch(panel, /frozen\(/, 'a photo never replaces the window shot');
-  assert.match(panel, /flatten\(image\.src, image\.marks, budget\)/, 'each image flattened with its marks within its share');
+  assert.match(source('ui/feedback/report.ts'), /flat\(image\.src, image\.marks, budget\)/, 'each image flattened with its marks within its share (report.ts, the one draft → entry step)');
   const dialog = source('ui/lib/dialog.tsx');
   assert.match(dialog, /\{props\.open && modal && <DialogSlot \/>\}/);
   assert.match(dialog, /useLayoutEffect\(watchBackdropDim, \[\]\)/);

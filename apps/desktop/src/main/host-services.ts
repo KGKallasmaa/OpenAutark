@@ -12,7 +12,9 @@
 import type { NavigateRequest } from '../shared/api/desktop.ts';
 import type { HostOp, HostOps, HostRequest, Keyframes } from '../shared/api/host-bridge.ts';
 import { WorkforceError } from '../shared/errors.ts';
+import { timersOf, type TimerHooks } from './timers.ts';
 import { isId } from '../shared/ids.ts';
+import { isStamp } from '../shared/stamp.ts';
 import { ownBytes, type DisplayInfo, type Shot } from './capture.ts';
 import { keyframeRequest, type KeyframeRequest } from './media-keyframes.ts';
 import { audioRequest, type AudioRequest } from './media-audio.ts'; // B-058 T2
@@ -25,6 +27,11 @@ import type { SideBrowserCall, SideBrowserResult } from '../shared/model/side-br
 export interface SafeStorageLike {
   isAsyncEncryptionAvailable(): Promise<boolean>;
   getSelectedStorageBackend?(): string;
+  /**
+   * Linux only (task_e0x770nd, 29.11.2026): whether the OS keyring gave a key. Without a Secret Service the async encryptor still
+   * answers true and encrypts with Chromium's fixed key ('v10', measured with Electron 45.4.1), so this is the keyring check there.
+   */
+  isEncryptionAvailable?(): boolean;
   encryptStringAsync(plain: string): Promise<Uint8Array>;
   decryptStringAsync(cipher: Buffer): Promise<{ result: string }>;
 }
@@ -35,7 +42,7 @@ export interface NotificationLike {
   close(): void;
 }
 
-export interface HostServicesDeps {
+export interface HostServicesDeps extends TimerHooks {
   safeStorage: SafeStorageLike;
   shell: { openExternal(url: string): Promise<void>; openPath(path: string): Promise<string>; showItemInFolder(path: string): void; beep(): void };
   idleSeconds(): number; // powerMonitor.getSystemIdleTime
@@ -74,8 +81,8 @@ export interface HostServicesDeps {
   install?(installer: string): Promise<void>;
   /** 19.11.2026: this PC's Update button pressed from another of the owner's PCs (updates-wiring.ts updateNow): its updater's verdict (E4). */
   update?(): Promise<HostOps['app.update']['result']>;
-  setTimer?(fn: () => void, ms: number): unknown;
-  clearTimer?(handle: unknown): void;
+  /** Default process.platform (tests set it). */
+  platform?: NodeJS.Platform;
 }
 
 /** The runtime waits up to 10 min for `notify`; answer "not clicked" before that. */
@@ -100,11 +107,11 @@ function text(value: unknown, name: string, max: number): string {
 /** Where a notification click leads: explicit ids, else the tag (task id or chat id). */
 export function navigateTarget(args: { conversationId?: unknown; taskId?: unknown; tag?: unknown }): NavigateRequest | null {
   const request: NavigateRequest = {};
-  if (isId(args.conversationId, 'ch')) request.conversationId = args.conversationId;
+  if (isId(args.conversationId, 'ch') || isStamp(args.conversationId)) request.conversationId = args.conversationId; // identity-sync P4: a new chat's id is a stamp
   if (isId(args.taskId, 'task')) request.taskId = args.taskId;
   if (!request.conversationId && !request.taskId) {
     if (isId(args.tag, 'task')) request.taskId = args.tag;
-    else if (isId(args.tag, 'ch')) request.conversationId = args.tag;
+    else if (isId(args.tag, 'ch') || isStamp(args.tag)) request.conversationId = args.tag; // tasks keep task_ ids until the tasks lane
   }
   return request.conversationId || request.taskId ? request : null;
 }
@@ -179,9 +186,16 @@ export class HostServices {
     } catch { return 'Secure storage is not available on this system.'; }
     let backend: string | undefined;
     try { backend = this.deps.safeStorage.getSelectedStorageBackend?.(); } catch { backend = undefined; }
+    const linux = (this.deps.platform ?? process.platform) === 'linux';
+    const noKeyring = 'No system keyring is available, so secrets cannot be stored safely.';
     // Linux without a verifiable keyring: never accept Chromium's fixed-key fallback.
-    if (backend === 'basic_text' || (process.platform === 'linux' && (!backend || backend === 'unknown'))) {
-      return 'No system keyring is available, so secrets cannot be stored safely.';
+    if (backend === 'basic_text' || (linux && (!backend || backend === 'unknown'))) return noKeyring;
+    // task_e0x770nd: without D-Bus the backend still names gnome_libsecret and the async encryptor falls back to the fixed key;
+    // only the synchronous check sees the missing keyring. Linux only – on macOS it would read the Keychain a second time.
+    if (linux) {
+      let keyring = false;
+      try { keyring = this.deps.safeStorage.isEncryptionAvailable?.() === true; } catch { keyring = false; }
+      if (!keyring) return noKeyring;
     }
     return undefined;
   }
@@ -350,17 +364,9 @@ export class HostServices {
     return { ok: true };
   }
 
-  private setTimer(fn: () => void, ms: number): unknown {
-    if (this.deps.setTimer) return this.deps.setTimer(fn, ms);
-    const handle = setTimeout(fn, ms);
-    handle.unref?.();
-    return handle;
-  }
+  private setTimer(fn: () => void, ms: number): unknown { return timersOf(this.deps).set(fn, ms); }
 
-  private clearTimer(handle: unknown): void {
-    if (this.deps.clearTimer) this.deps.clearTimer(handle);
-    else clearTimeout(handle as ReturnType<typeof setTimeout>);
-  }
+  private clearTimer(handle: unknown): void { timersOf(this.deps).clear(handle); }
 }
 
 /** Absolute on this OS or the other one (the runtime may pass either style on Windows). */

@@ -53,7 +53,7 @@ function setup() {
   } as unknown as Engine;
   const models = new Map<string, ModelInfo>([['codex:sol', model('codex:sol', 'frontier', 'GPT Sol')]]);
   const route: RouteDecision = { modelId: 'codex:sol', engine: 'codex', accountId: 'acc_codex', effort: 'medium', category: 'chat', reason: 'test', by: 'rules', alternatives: [] };
-  const acc = account('acc_codex', 'codex');
+  const acc = account('acc_codex', 'codex', { limits: { windows: [{ name: 'weekly', windowMinutes: 10080, usedPercent: 10 }], readAt: 0 } });
   Object.assign(s, {
     modes: { get: (key: string) => { const mode = MODES.get(key); if (!mode) throw new Error(`unknown mode ${key}`); return mode; }, list: () => [...MODES.values()] },
     router: { route: async () => route },
@@ -191,7 +191,7 @@ test('B-089: a catalog relist, a new price and an account that cools keep the st
   const extra = Array.from({ length: 12 }, (_, index) => ({ ...model(`codex:m${index}`, 'small', `Mini ${index}`), accounts: ['acc_codex'], smarts: 40 + index }));
   let catalog = [sol, ...extra];
   let state: 'ok' | 'cooling' = 'ok';
-  const accounts = () => [account('acc_codex', 'codex', { state }), account('acc_key', 'openai')];
+  const accounts = () => [account('acc_codex', 'codex', { state, limits: { windows: [{ name: 'weekly', windowMinutes: 10080, usedPercent: 10 }], readAt: 0 } }), account('acc_key', 'openai')];
   Object.assign(s.catalog, { list: () => catalog, get: (id: string) => catalog.find((entry) => entry.id === id) });
   Object.assign(s.accounts, { list: accounts, get: (id: string) => accounts().find((entry) => entry.id === id) });
   h.send('Hello');
@@ -275,10 +275,10 @@ test('S2 fix: a turn that ends without a session leaves the start record of the 
   // A turn on another account cannot resume this session (one account home per session), so it starts a fresh one – and ends
   // without one (a sign-in error before the thread opens). The bound session and its start stay as they were.
   h.db.run('UPDATE engine_sessions SET account_id = ? WHERE agent_id = ?', ['acc_other', h.vic.id]);
-  h.setInstructions('# How I work\nI write tight.\n\n## My role\nDesk work.');
+  h.setInstructions('## My role\nDesk work.\nI write tight.'); // no own How I work: the standard's stays above, only my own lines change
   h.state.reply = () => ({ text: '', stop: 'error', error: { code: 'unavailable', message: 'This account is not signed in.' }, session: undefined });
   h.send('Next');
-  assert.equal((await h.turn()).status, 'failed');
+  assert.equal((await h.turn()).status, 'interrupted', 'an account outage is no failure (Einfach-Runde 2 point 3)');
   assert.equal(h.calls[1].session, undefined, 'a fresh session was tried');
 
   h.state.reply = undefined;

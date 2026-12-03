@@ -7,7 +7,7 @@
 // peer sockets it accepted. B-080: a peer socket the keepalive cuts after a minute without any frame is logged
 // ('peer socket silent') and marked, so the mesh's 'peer link closed' line says code 4008 (devices/channel.ts).
 // F29 stage 1 (16.11.2026): only on the peer listener, `GET /peer/phone` – the Android app's own socket (the pinned
-// handshake, then its streams; devices/rendezvous/phone.ts acceptDirect trusts only accepted phones' keys). It is pinged
+// handshake, then the one frame set – identity-sync P8; devices/rendezvous/phone.ts acceptDirect trusts only accepted phones' keys). It is pinged
 // every 30 s like the meeting server pings the phone, so the direct socket wakes the phone no more often than the server.
 // Sockets before their handshake (both paths): at most MAX_HANDSHAKES_PER_ADDRESS per address, and a closed socket whose
 // other side never answers the close frame is cut after PEER_CLOSE_WAIT_MS – one client cannot fill the MAX_PEERS slots.
@@ -41,6 +41,23 @@ export const PEER_PATHS: ReadonlySet<string> = new Set(['/peer', '/peer/pair', '
 export const PHONE_PEER_PATH = '/peer/phone';
 /** The meeting server pings a phone every 30 s; its direct socket gets the same pace. */
 export const PHONE_KEEPALIVE_MS = 30_000;
+
+/**
+ * 29.11.2026: a dial names the PC it means (`?to=<fingerprint>`, compose/peer-dial.ts, the Android app's DirectPipe). Several
+ * companies on one PC each have a peer listener; an address that leads to another company's is refused before the
+ * upgrade with 421 Misdirected Request – the socket never opens, so the dial's race (devices/reach.ts firstOpen, the
+ * phone's Route.first) takes the next address instead of a handshake the wrong company refuses with 4003 ("unlinked").
+ */
+export const MISDIRECTED_STATUS = 421;
+
+/** True when the upgrade names another PC than this one (no `to`, or this PC's own fingerprint unknown: not misdirected). */
+export function misdirected(url: URL, pairing: PairingHttp): boolean {
+  const to = url.searchParams.get('to');
+  if (!to) return false;
+  let own: unknown;
+  try { own = (pairing.wellKnown() as { fingerprint?: unknown } | null)?.fingerprint; } catch { return false; }
+  return typeof own === 'string' && own !== '' && to.toLowerCase() !== own.toLowerCase();
+}
 
 /** The phone bridge's side of /peer/phone (devices/rendezvous/phone.ts): the device id of an accepted phone, else it throws. */
 export interface PhoneAccept {
@@ -82,10 +99,22 @@ export async function servePair(req: IncomingMessage, res: ServerResponse, info:
   }
 }
 
+/**
+ * Einfach-Runde 2, point 6: a socket that closed before its first frame lost a race – the other side opened more than one
+ * of this PC's addresses and kept another – which is a debug line, not a failed handshake (live: 1,062 of 1,181
+ * "phone handshake failed" lines). A timeout or a bad hello still logs as a failure.
+ */
+function lostRace(ws: WebSocket): () => boolean {
+  let heard = false;
+  ws.once('message', () => { heard = true; });
+  return () => !heard && ws.readyState !== ws.OPEN && ws.readyState !== ws.CONNECTING;
+}
+
 /** Hands an upgraded `/peer` socket to the mesh; a failed handshake closes it. 'peer connected' only for a link that stays. True once the handshake succeeded. */
 export function acceptPeer(ws: WebSocket, deps: { mesh: MeshAccept; log: () => Logger }, remote: string): Promise<boolean> {
   // `ws` emits 'error' for protocol violations (oversized frame …); without a listener it throws.
   ws.on('error', (error) => deps.log().debug('peer socket error', { remote, error: error.message }));
+  const lost = lostRace(ws);
   return deps.mesh.accept(wrapWs(ws)).then(
     // B-087: a link the mesh closed at once (the other link of a race stays) is no reconnect – agents watch these lines
     (deviceId) => {
@@ -93,7 +122,8 @@ export function acceptPeer(ws: WebSocket, deps: { mesh: MeshAccept; log: () => L
       return true;
     },
     (error: unknown) => {
-      deps.log().warn('peer handshake failed', { remote, error: error instanceof Error ? error.message : String(error) });
+      if (lost()) deps.log().debug('peer socket closed before its handshake (another way won)', { remote });
+      else deps.log().warn('peer handshake failed', { remote, error: error instanceof Error ? error.message : String(error) });
       // B-077: 4000, not the refusal 4003 – a refusal (unknown device, bad key) already closed with 4003 in devices/channel.ts;
       // anything else (a slow handshake) must not stop the other PC from trying again.
       if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(4000, 'handshake failed');
@@ -105,10 +135,12 @@ export function acceptPeer(ws: WebSocket, deps: { mesh: MeshAccept; log: () => L
 /** F29: hands an upgraded `/peer/phone` socket to the phone bridge; a refused key was closed with 4003 in the handshake already. True once the handshake succeeded. */
 export function acceptPhone(ws: WebSocket, deps: { phones: PhoneAccept; log: () => Logger }, remote: string): Promise<boolean> {
   ws.on('error', (error) => deps.log().debug('phone socket error', { remote, error: error.message }));
+  const lost = lostRace(ws);
   return deps.phones.acceptDirect(wrapWs(ws)).then(
     (deviceId) => { deps.log().info('phone connected directly', { deviceId, remote }); return true; },
     (error: unknown) => {
-      deps.log().info('phone handshake failed', { remote, error: error instanceof Error ? error.message : String(error) });
+      if (lost()) deps.log().debug('phone socket closed before its handshake (another way won)', { remote });
+      else deps.log().info('phone handshake failed', { remote, error: error instanceof Error ? error.message : String(error) });
       if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(4000, 'handshake failed');
       return false;
     },
@@ -203,6 +235,10 @@ export class PeerRoutes {
     const phones = info.url.pathname === PHONE_PEER_PATH ? this.deps.phones : undefined;
     if (info.url.pathname !== '/peer' && !phones) return rejectUpgrade(socket, 404);
     if (this.refuse(req, info, mode, true)) return rejectUpgrade(socket, 403);
+    if (misdirected(info.url, this.deps.pairing)) {
+      this.deps.log().debug('peer dial for another PC refused (another company on this PC?)', { remote: info.remote, path: info.url.pathname });
+      return rejectUpgrade(socket, MISDIRECTED_STATUS);
+    }
     if (this.peers.size >= MAX_PEERS || (this.handshakes.get(info.remote) ?? 0) >= MAX_HANDSHAKES_PER_ADDRESS) return rejectUpgrade(socket, 503);
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       this.peers.add(ws);

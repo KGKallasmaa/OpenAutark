@@ -19,12 +19,13 @@ import { HUMAN_ID } from '../../../src/shared/ids.ts';
 import type { RuntimeServices } from '../../../src/runtime/contracts.ts';
 import { callRecord } from '../../../src/shared/model/call.ts';
 import { CallLog } from '../../../src/runtime/calls/call-log.ts';
-import { RealtimeCalls, type CallTimers } from '../../../src/runtime/calls/realtime/session.ts';
+import { RealtimeCalls } from '../../../src/runtime/calls/realtime/session.ts';
+import type { Timers } from '../../../src/shared/flow/timers.ts';
 import { NO_REALTIME_ACCOUNT, realtimeChoice, realtimeHistory, realtimeInstructions, realtimeVoice, voiceAgent } from '../../../src/runtime/calls/realtime/setup.ts';
 import { wsConnect } from '../../../src/runtime/calls/wiring.ts';
 import { agent, harness } from '../chat/harness.ts';
 
-class ManualTimers implements CallTimers {
+class ManualTimers implements Timers {
   pending: Array<{ id: number; fn: () => void; ms: number }> = [];
   private seq = 0;
   set(fn: () => void, ms: number) { const id = ++this.seq; this.pending.push({ id, fn, ms }); return id; }
@@ -71,9 +72,9 @@ async function fakeRealtime() {
 function withAccount(services: RuntimeServices, baseUrl: string, keyed = true, apiKey: () => Promise<string> = async () => 'sk-test-key') {
   const account = { id: 'acc_oai', provider: 'openai', label: 'OpenAI', auth: 'api_key', baseUrl, state: 'ok', priority: 1, enabled: true, detected: false, createdAt: 0 };
   Object.assign(services, {
-    accounts: { list: () => (keyed ? [account] : []), apiKey },
+    accounts: { list: () => (keyed ? [account] : []), get: (id: string) => keyed && id === account.id ? account : undefined, apiKey },
     catalog: { list: () => [{ provider: 'openai', model: 'gpt-4o-realtime-preview', accounts: [] }, { provider: 'openai', model: 'gpt-realtime-mini', accounts: ['acc_oai'] }, { provider: 'openai', model: 'gpt-5', accounts: [] }] },
-    settings: { get: () => ({ profile: { name: 'Gerd', language: 'de' }, voice: { vocabulary: [{ term: 'Teydra' }, 'Kling'] } }) },
+    settings: { get: () => ({ profile: { name: 'Gerd', language: 'de' }, voice: { vocabulary: [{ term: 'Teydra' }, 'Kling'] }, routing: { allowPaidFallback: true } }) },
   });
 }
 

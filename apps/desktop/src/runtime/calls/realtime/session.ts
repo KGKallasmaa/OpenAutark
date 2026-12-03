@@ -10,6 +10,8 @@
 // (setup.ts realtimeHistory: the colleagues' earlier lines too, by name). One session per chat; it ends
 // with close(), the device's connection closing (also while the provider still connects), a provider failure, no device
 // pulling for a minute (idle) or the maximum length.
+// 30.11.2026 (feedback 3EF84743): the cost lock (accounts/paid-lock.ts) holds right before the connect, and switching paid
+// use off ends a session that costs.
 // B-081: open with a callId takes that call (call-log.ts take) once the provider is open (a failed start leaves the ring
 // ringing for the voice conversation): it answers an agent's ring – the voice speaks as the caller and opens with its
 // line – or takes the call over (this chat's session of it on another device here then ends; a session whose call row
@@ -19,6 +21,7 @@
 
 import { HUMAN_ID, newId } from '../../../shared/ids.ts';
 import { WorkforceError } from '../../../shared/errors.ts';
+import type { Timers } from '../../../shared/flow/timers.ts';
 import { REALTIME_MAX_CHUNK, TAKEN_OVER, callHolder, callRecord } from '../../../shared/model/call.ts';
 import type { CallDevice, RealtimeOut, RealtimePull } from '../../../shared/model/call.ts';
 import type { Message } from '../../../shared/model/chat.ts';
@@ -28,7 +31,8 @@ import { chatWakeKey } from '../../chat/delivery.ts';
 import type { CallLog, Taken } from '../call-log.ts';
 import { adapterFor } from './adapters.ts';
 import type { SocketFactory, VoiceEngine, VoiceEngineSession } from './engine.ts';
-import { NO_REALTIME_ACCOUNT, agentNote, colleagueName, realtimeAgent, realtimeChoice, realtimeHistory, realtimeInstructions, realtimeVocabulary, realtimeVoice } from './setup.ts';
+import { agentNote, colleagueName, realtimeAgent, realtimeChoice, realtimeHistory, realtimeInstructions, realtimeRefusal, realtimeVocabulary, realtimeVoice } from './setup.ts';
+import { assertChargeAllowed } from '../../accounts/paid-lock.ts';
 
 export { agentNote } from './setup.ts';
 
@@ -39,14 +43,12 @@ const PULL_MS = 25_000;
 const IDLE_MS = 60_000; // no device pull waiting for this long: the device is gone
 const MAX_MS = 60 * 60_000;
 
-export interface CallTimers { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void }
-
 export interface RealtimeDeps {
   services: () => RuntimeServices;
   /** The call rows: a session is part of its device's call. */
   log: CallLog;
   connect: SocketFactory;
-  timers: CallTimers;
+  timers: Timers;
   /** Tests: another engine than the account's adapter. */
   engine?(key: string, baseUrl: string | undefined): VoiceEngine;
   /** A session nobody pulls from ends after this (default 60 s). */
@@ -92,7 +94,7 @@ export class RealtimeCalls {
     if (!this.s.chats.get(conversationId)) throw new WorkforceError('not_found', 'Chat not found.', { details: { conversationId } });
     const agentId = realtimeAgent(this.s, conversationId, take ? this.deps.log.record(conversationId, take)?.ring?.by : undefined);
     const choice = realtimeChoice(this.s);
-    if (!choice) throw new WorkforceError('unavailable', NO_REALTIME_ACCOUNT);
+    if (!choice) throw realtimeRefusal(this.s);
     const running = [...this.sessions.values()].find((session) => session.conversationId === conversationId);
     if (running && !(take && running.callId === take)) throw new WorkforceError('conflict', 'Realtime voice already runs in this chat.');
     if (signal?.aborted) throw new WorkforceError('unavailable', 'The device left.');
@@ -112,6 +114,10 @@ export class RealtimeCalls {
       if (!key) throw new WorkforceError('unavailable', `Realtime voice needs the API key of ${choice.account.label}.`);
       if (session.closed) throw new WorkforceError('unavailable', session.closed);
       const engine = this.deps.engine?.(key, choice.account.baseUrl) ?? adapterFor(choice.account)!.create({ key, baseUrl: choice.account.baseUrl, connect: this.deps.connect });
+      // 30.11.2026 (feedback 3EF84743): the cost lock right before the provider is connected, and for as long as it talks.
+      const mayCost = () => assertChargeAllowed(this.s.settings, this.s.accounts.get(choice.account.id) ?? choice.account, 'realtime voice session', { now: this.s.clock.now(), model: choice.model });
+      mayCost();
+      session.off.push(this.s.bus.on('settings.updated', () => { try { mayCost(); } catch (error) { this.end(session, (error as Error).message); } }));
       session.engine = await engine.open({
         model: choice.model,
         instructions: realtimeInstructions(this.s, agentId, conversationId),

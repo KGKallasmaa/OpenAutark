@@ -15,7 +15,7 @@ import { draftOf, editorPatch } from '../../../src/ui/team/editor-model.ts';
 import { WorkforceError } from '../../../src/shared/errors.ts';
 import type { Agent } from '../../../src/shared/model/org.ts';
 import type { Device } from '../../../src/shared/model/devices.ts';
-import type { ClientScope, DeviceCapability } from '../../../src/shared/api/protocol.ts';
+import type { ClientScope } from '../../../src/shared/api/protocol.ts';
 import { clock, memoryDb, recordingBus, RESOURCES } from '../store/helpers.ts';
 import { OWNER, TestClient, rpcFixture } from '../rpc/s1-helpers.ts';
 
@@ -38,7 +38,7 @@ test('restore: back under the old manager while active; former reports stay wher
   const manager = org.ensureSeed()!;
   const lead = org.create({ name: 'Lena Lead', managerId: manager.id, createdBy: 'human' });
   const report = org.create({ name: 'Ravi', managerId: lead.id, createdBy: 'human' });
-  org.setStatus(lead.id, 'working', 'drafting');
+  org.update(lead.id, { status: 'paused' });
   org.archive(lead.id);
   assert.equal(org.get(report.id)?.managerId, manager.id, 'archive moved the report up');
   time.advance(5_000);
@@ -47,8 +47,7 @@ test('restore: back under the old manager while active; former reports stay wher
   const back = org.restore(lead.id);
   assert.equal(back.archivedAt, undefined);
   assert.equal(back.managerId, manager.id);
-  assert.equal(back.status, 'idle');
-  assert.equal(back.statusNote, undefined);
+  assert.equal(back.status, 'idle', 'a restored agent is not paused');
   assert.equal(back.updatedAt, time.now());
   assert.ok(org.list().some((agent) => agent.id === lead.id), 'active again');
   assert.equal(org.get(report.id)?.managerId, manager.id, 'former reports are not moved back');
@@ -99,9 +98,10 @@ test('a rename from the editor keeps the picked initials color; the letters foll
   org.ensureSeed();
   const ada = org.create({ name: 'Ada', createdBy: 'human' });
   const picked = ((ada.avatar.color ?? 0) + 2) % PALETTE_SIZE;
-  const colored = org.update(ada.id, editorPatch(ada, { ...draftOf(ada), avatar: { ...ada.avatar, color: picked } }) as Partial<Agent>);
+  const text = org.instructions(ada.id);
+  const colored = org.update(ada.id, editorPatch(ada, text, { ...draftOf(ada, text), avatar: { ...ada.avatar, color: picked } }) as Partial<Agent>);
   assert.deepEqual(colored.avatar, { kind: 'initials', value: 'A', color: picked });
-  const patch = editorPatch(colored, { ...draftOf(colored), name: 'Grace' });
+  const patch = editorPatch(colored, text, { ...draftOf(colored, text), name: 'Grace' });
   assert.deepEqual(patch, { name: 'Grace' }, 'the editor leaves the generated avatar out of a rename');
   assert.deepEqual(org.update(ada.id, patch).avatar, { kind: 'initials', value: 'G', color: picked }, 'the runtime keeps the color');
   const legacy = org.create({ name: 'Lin', createdBy: 'human' });
@@ -111,7 +111,7 @@ test('a rename from the editor keeps the picked initials color; the letters foll
 });
 
 test('restoredAgent is pure and never keeps itself as its manager', () => {
-  const agent = { id: 'ag_1', name: 'A', role: '', avatar: { kind: 'initials', value: 'A' }, instructions: '', mode: 'general', skills: [], modelPolicy: {}, status: 'paused', statusNote: 'x', managerId: 'ag_1', createdBy: 'human', createdAt: 1, updatedAt: 1, archivedAt: 2 } as Agent;
+  const agent = { id: 'ag_1', name: 'A', role: '', avatar: { kind: 'initials', value: 'A' }, mode: 'general', skills: [], modelPolicy: {}, status: 'paused', managerId: 'ag_1', createdBy: 'human', createdAt: 1, updatedAt: 1, archivedAt: 2 } as Agent;
   const next = restoredAgent(agent, { manager: agent, name: 'A', now: 9 });
   assert.equal(next.managerId, undefined);
   assert.equal(next.status, 'idle');
@@ -142,16 +142,16 @@ function rpcSetup(devices: Device[] = []) {
   return { ...f, org, manager };
 }
 
-const deviceScope = (capabilities: DeviceCapability[]): ClientScope => ({ kind: 'device', deviceId: 'dev_phone', capabilities, secure: true });
+const deviceScope = (secure = true): ClientScope => ({ kind: 'device', deviceId: 'dev_phone', secure });
 
-test('RPC agents.restore: manage tier, returns the active agent', async (t) => {
+test('RPC agents.restore: every phone of the owner, returns the active agent', async (t) => {
   const f = rpcSetup();
   t.after(f.cleanup);
   const lead = f.org.create({ name: 'Lead', managerId: f.manager.id, createdBy: 'human' });
   f.org.archive(lead.id);
-  const chatOnly = new TestClient(f.server, deviceScope(['todo', 'chat']));
-  assert.equal((await chatOnly.request('agents.restore', { id: lead.id })).error?.code, 'forbidden');
-  const phone = new TestClient(f.server, deviceScope(['todo', 'chat', 'tasks', 'settings', 'manage']));
+  const person = new TestClient(f.server, { kind: 'person', personId: 'per_x', deviceId: 'd', tokenId: 't' });
+  assert.equal((await person.request('agents.restore', { id: lead.id })).error?.code, 'forbidden');
+  const phone = new TestClient(f.server, deviceScope(false));
   const back = await phone.call<Agent>('agents.restore', { id: lead.id });
   assert.equal(back.archivedAt, undefined);
   assert.equal(back.managerId, f.manager.id);

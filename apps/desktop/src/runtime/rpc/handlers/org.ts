@@ -4,17 +4,17 @@
 // not one of my PCs that cannot be reached now (the agent's record could not go; agents/move.ts moveRefused, as the tool).
 // Owns: param checks and scope rules for these methods. Never: business logic – it delegates
 // to the org service, the dispatcher and the run journal. Agents hired here are createdBy 'human'.
-// Tiers: reads with 'chat'; hiring, editing, archiving, spaces and run insight with 'manage'. runs.items is a
-// 'chat' method for the runs of chats the device can open (the "Worked … · N steps" line under an
-// answer, C5) and, B-054 P10, for chat-free runs whose task (if any) still exists; every other run's
-// items need 'manage' (checkRunAccess).
+// Every method here is the owner's phones' too (`who` 'device'), runs.items included (the "Worked … · N steps" line under
+// an answer, C5). Point 22 (one handler per method, rpc/actor.ts): spaces.list, agents.list and agents.activity answer a
+// person of the organisation what they see; F13 a CEO calls agents.templates / instructions / create / update / archive /
+// restore too – acting as herself, ids in her view, never the setup, place or SYSTEM.md of the owner's own agents.
 // agents.archive takes an optional successorId (org/service.ts: the successor takes over role, place, reports, tasks).
-// B-057: agents.runs lists the agent's own turns only (its splits' runs are under their groups, splits.list); runs.items
-// judges a split's run as its group's parent run – the rule of splits.list/get (people/events.ts splitPlace).
+// B-057: agents.runs lists the agent's own turns only (its splits' runs are under their groups, splits.list).
 // agents.log (shared/api/methods-log.ts): the agent's activity log – its turns, oldest first, with every journaled item
 // (runs/log.ts); 'manage' like agents.runs, since it shows every run of the agent, whichever chat or task it worked for.
 // Wave 3: agents.update `base.instructions` = the text an editor started from; instructions changed meanwhile
-// (SYSTEM.md taken over, another edit) refuse the edit as a conflict (root/text-doc.ts staleBase).
+// (SYSTEM.md edited on disk, another edit) refuse the edit as a conflict (root/text-doc.ts staleBase). agents.instructions
+// reads them (SYSTEM.md; no agent list or event carries them).
 // Feedback F10/F21 (16.11.2026): agents.activity lists the runs of the person's other PCs too (deviceId set), and
 // runs.cancel of a run this PC does not have goes to the PC that runs it (devices/sync/live.ts cancelOn).
 // Feedback 20.11.2026 (2F66178A, "Could not stop Martin · Run not found." while the bar showed him working): a turn is
@@ -23,18 +23,14 @@
 // the dispatcher first; and the bar's Stop names the agent and the chat (agentId, chatId), so a bar a moment behind (that
 // run over, the same agent's next one running, here or on another PC) stops what that chat's bar shows now – nothing
 // of it running any more tells the bar again (stopShown).
-// F13: hireInput, updateAgent and archiveAgent take who acts – the owner here, a CEO person in people/rpc-ceo.ts.
+// F13: hireInput, updateAgent and archiveAgent take who acts – the owner or a CEO person.
 
 import { HUMAN_ID } from '../../../shared/ids.ts';
 import { MAX_SYSTEM_MD } from '../../../shared/model/agent-core.ts';
-import type { Agent, Space } from '../../../shared/model/org.ts';
-import type { Run } from '../../../shared/model/runs.ts';
+import type { Agent, AgentPatch, Space } from '../../../shared/model/org.ts';
 import { WorkforceError } from '../../../shared/errors.ts';
-import { id, input, notFound, num, onlyKeys, optBool, optId, optNum, optOneOf, optText, text } from '../params.ts';
-import { scopeHas } from '../table.ts';
-import { splitPlace } from '../../people/events.ts';
+import { id, input, notFound, num, onlyKeys, optBool, optId, optNum, optOneOf, optText, text, type Obj } from '../params.ts';
 import { staleBase } from '../../root/text-doc.ts';
-import { clearChatRetry } from '../../agents/redelivery.ts';
 import { homeOnOwnPcs } from '../../agents/own-homes.ts';
 import { readAgentLog } from '../../runs/log.ts';
 import { allActivity, chatLiveOf } from '../../chat/live.ts';
@@ -42,22 +38,38 @@ import { liveSyncOf } from '../../devices/sync/live.ts';
 import { moveRefused } from '../../agents/move.ts'; // Umzug 21.11.2026
 import '../../../shared/api/methods-log.ts'; // agents.log (module augmentation)
 import type { HandlerContext, HandlerTable } from '../table.ts';
+import { ownAgent } from '../../security/rpc-needs.ts';
+import { actorOf, personOf, stillHere, type Actor } from '../actor.ts';
+import { isHumanActor, isPersonId } from '../../../shared/model/people.ts';
+import { maySeeSpace, ownersOwnAgent, visibleAgents } from '../../people/access.ts';
+import { personActivity } from '../../people/events.ts';
+import { viewAgent } from '../../people/perspective.ts';
 
-const TODO = { capability: 'todo' } as const;
-const CHAT = { capability: 'chat' } as const;
-const MANAGE = { capability: 'manage' } as const;
-/** Who changes an agent through these methods – the person. */
-const PERSON = { by: HUMAN_ID } as const;
 const SPACE_KINDS = ['company', 'brand', 'private', 'custom'] as const;
-/** Fields the human may change through agents.update (identity, org place, model policy). */
-const AGENT_PATCH = ['name', 'role', 'avatar', 'instructions', 'mode', 'skills', 'modelPolicy', 'managerId', 'spaceId', 'team', 'deviceId', 'voice'] as const;
+/** Fields the human may change through agents.update (identity, org place, model policy, the pause switch). */
+const AGENT_PATCH = ['name', 'role', 'avatar', 'instructions', 'mode', 'skills', 'modelPolicy', 'managerId', 'spaceId', 'team', 'deviceId', 'voice', 'status'] as const;
+/** The only statuses from outside: Pause and Resume. 'working', 'waiting' and 'error' are the runtime's own. */
+const STATUS_FROM_OUTSIDE = ['paused', 'idle'] as const;
 
 export function register(table: HandlerTable): void {
   // ---------------------------------------------------------------- spaces
-  table.add('spaces.list', (_params, ctx) => ctx.services.org.spaces(), CHAT);
-  table.add('spaces.save', (params, ctx) => {
+  table.add('spaces.list', { agent: 'open', person: 'member', params: { type: 'object', properties: {} } }, (_params, ctx) => {
+    const person = personOf(ctx);
+    const spaces = ctx.services.org.spaces();
+    return person ? spaces.filter((space) => maySeeSpace(person, space.id)) : spaces;
+  });
+  table.add('spaces.save', { agent: 'team', params: {
+    type: 'object',
+    properties: {
+      id: { type: ['string', 'null'], maxLength: 128 },
+      name: { type: ['string', 'null'], maxLength: 80 },
+      kind: { type: 'string', enum: ['company', 'brand', 'private', 'custom', null] },
+      color: { type: ['string', 'null'], maxLength: 40 },
+      sort: { type: ['integer', 'null'], minimum: -1000000, maximum: 1000000 },
+    },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['id', 'name', 'kind', 'color', 'sort']);
     const space: Partial<Space> & { name: string } = { name: text(o, 'name', { max: 80 }) };
     const spaceId = optId(o, 'id');
     if (spaceId) space.id = spaceId;
@@ -68,26 +80,75 @@ export function register(table: HandlerTable): void {
     const sort = optNum(o, 'sort', { min: -1_000_000, max: 1_000_000 });
     if (sort !== undefined) space.sort = sort;
     return ctx.services.org.saveSpace(space);
-  }, MANAGE);
-  table.add('spaces.archive', (params, ctx) => {
+  });
+  table.add('spaces.archive', { agent: 'open', params: { type: 'object', properties: { id: { type: ['string', 'null'], maxLength: 128 } } } }, (params, ctx) => {
     ctx.services.org.archiveSpace(id(input(params)));
     return { ok: true };
-  }, MANAGE);
+  });
 
   // ---------------------------------------------------------------- agents
-  table.add('agents.list', (params, ctx) => ctx.services.org.list({ includeArchived: optBool(input(params), 'includeArchived') ?? false }), TODO);
-  table.add('agents.get', (params, ctx) => ctx.services.org.require(id(input(params))), CHAT);
-  table.add('agents.org', (_params, ctx) => ctx.services.org.tree(), CHAT);
-  table.add('agents.templates', (_params, ctx) => ctx.services.org.templates(), CHAT);
-  // 0.3.20 (Konrad #830): the person's new agent is at home on all of their own PCs (agents/own-homes.ts); existing ones stay as they are
-  table.add('agents.create', (params, ctx) => homeOnOwnPcs(ctx.services, ctx.services.org.create(hireInput(params, HUMAN_ID)), { by: HUMAN_ID, hire: true, reason: 'at home on the person\'s own PCs' }), MANAGE);
-  table.add('agents.update', (params, ctx) => updateAgent(params, ctx, HUMAN_ID), MANAGE);
-  table.add('agents.archive', (params, ctx) => archiveAgent(params, ctx, HUMAN_ID), MANAGE);
-  table.add('agents.restore', (params, ctx) => ctx.services.org.restore(id(input(params)), PERSON), MANAGE);
-  table.add('agents.activity', (_params, ctx) => allActivity(ctx.services.bus, ctx.services.dispatcher.activity()), CHAT); // F10: with the runs of the person's other PCs
+  table.add('agents.list', { agent: 'open', person: 'member', params: { type: 'object', properties: { includeArchived: { type: ['boolean', 'null'] } } } }, (params, ctx) => {
+    const person = personOf(ctx);
+    const agents = ctx.services.org.list({ includeArchived: optBool(input(params), 'includeArchived') ?? false });
+    if (!person) return agents;
+    const sees = visibleAgents(ctx.services.db, person); // their spaces' agents, those of their chats, their manager and reports
+    return agents.filter((agent) => sees({ ...agent, archivedAt: undefined })).map((agent) => viewAgent(person.id, agent, person.role === 'ceo'));
+  });
+  table.add('agents.get', { agent: 'open', params: { type: 'object', properties: { id: { type: ['string', 'null'], maxLength: 128 } } } }, (params, ctx) => ctx.services.org.require(id(input(params))));
+  table.add('agents.instructions', { agent: 'setup', person: 'ceo', params: {
+    type: 'object',
+    description: 'The agent\'s instructions: its SYSTEM.md as it is now (\'\' without one) – the agent page reads them here, no list carries them.',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 } },
+  } }, (params, ctx) => {
+    const person = personOf(ctx);
+    const agent = ctx.services.org.require(id(input(params)));
+    return { text: person && ownersOwnAgent(ctx.services.org, person.id, agent) ? '' : ctx.services.org.instructions(agent.id) }; // F13: never the owner's own agents' SYSTEM.md
+  });
+  table.add('agents.org', { agent: 'open', params: { type: 'object', properties: {} } }, (_params, ctx) => ctx.services.org.tree());
+  table.add('agents.templates', { agent: 'open', person: 'ceo', params: { type: 'object', properties: {} } }, (_params, ctx) => { stillHere(ctx); return ctx.services.org.templates(); });
+  // 0.3.20 (Konrad #830): the person's new agent is at home on all of their own PCs (agents/own-homes.ts); existing ones stay as they are.
+  // F13: a CEO's hire names an agent as manager (org/hire.ts); a person manager (in her view) is set right after it, the owner is the top.
+  table.add('agents.create', { agent: 'team', person: 'ceo', params: {
+    type: 'object',
+    properties: {
+      name: { type: ['string', 'null'] },
+      template: { type: ['string', 'null'] },
+      role: { type: ['string', 'null'] },
+      managerId: { type: ['string', 'null'] },
+      spaceId: { type: ['string', 'null'] },
+      instructions: { type: ['string', 'null'] },
+      mode: { type: ['string', 'null'] },
+    },
+  } }, (params, ctx) => {
+    const who = actorOf(ctx);
+    const hire = hireInput(params, who.id);
+    if (!who.person) return homeOnOwnPcs(ctx.services, ctx.services.org.create(hire), { by: HUMAN_ID, hire: true, reason: 'at home on the person\'s own PCs' });
+    const managerId = hire.managerId === undefined ? undefined : who.real(hire.managerId);
+    const agent = ctx.services.org.create({ ...hire, managerId: managerId && !isHumanActor(managerId) ? managerId : undefined });
+    return seenBy(who, managerId && isPersonId(managerId) ? ctx.services.org.update(agent.id, { managerId }, { by: who.id }) : agent);
+  });
+  table.add('agents.update', { agent: ownAgent('setup'), person: 'ceo', params: { type: 'object', properties: { id: { type: ['string', 'null'] }, patch: {}, base: { type: ['object', 'null'] } } } }, (params, ctx) => {
+    const who = actorOf(ctx);
+    const o = input(params);
+    return seenBy(who, updateAgent(who.person ? ceoPatch(ctx, who, o) : o, ctx, who.id));
+  });
+  table.add('agents.archive', { agent: 'team', person: 'ceo', params: { type: 'object', properties: { id: { type: ['string', 'null'] } } } }, (params, ctx) => archiveAgent(params, ctx, actorOf(ctx).id));
+  table.add('agents.restore', { agent: 'team', person: 'ceo', params: {
+    type: 'object',
+    description: 'brings an archived agent back (under its old manager while active, else the person).',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 } },
+  } }, (params, ctx) => { const who = actorOf(ctx); return seenBy(who, ctx.services.org.restore(id(input(params)), { by: who.id })); });
+  table.add('agents.activity', { agent: 'open', person: 'member', params: { type: 'object', properties: {} } }, (_params, ctx) => {
+    const person = personOf(ctx);
+    const all = allActivity(ctx.services.bus, ctx.services.dispatcher.activity()); // F10: with the runs of the person's other PCs
+    return person ? personActivity(ctx.services, person.id, all) : all; // a person: status lines only in their chats (as the event)
+  });
 
   // ---------------------------------------------------------------- runs
-  table.add('agents.runs', (params, ctx) => {
+  table.add('agents.runs', { agent: 'open', params: {
+    type: 'object',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 }, limit: { type: ['integer', 'null'], minimum: 1, maximum: 200 } },
+  } }, (params, ctx) => {
     const o = input(params);
     const agentId = id(o);
     ctx.services.org.require(agentId);
@@ -95,29 +156,40 @@ export function register(table: HandlerTable): void {
     // B-057: the agent's own turns – its splits' runs are listed under their groups (splits.list).
     const runs = ctx.services.runs.listTopLevel?.(agentId, limit) ?? ctx.services.runs.list(agentId, limit);
     return runs.filter((run) => !run.splitId); // a journal without listTopLevel
-  }, MANAGE);
-  table.add('agents.log', (params, ctx) => {
+  });
+  table.add('agents.log', { agent: 'open', params: {
+    type: 'object',
+    description: 'An agent\'s activity log: the latest turns (`before`: those that started earlier), oldest first, with their items.',
+    properties: { id: { type: ['string', 'null'], maxLength: 128 }, before: { type: ['integer', 'null'], minimum: 0 } },
+    additionalProperties: false,
+  } }, (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['id', 'before']);
     const agentId = id(o);
     ctx.services.org.require(agentId);
     const before = optNum(o, 'before', { min: 0 });
     return readAgentLog(ctx.services.db, agentId, before === undefined ? {} : { before });
-  }, MANAGE);
-  table.add('runs.items', (params, ctx) => {
+  });
+  table.add('runs.items', { agent: 'open', params: { type: 'object', properties: { runId: { type: ['string', 'null'], maxLength: 128 } } } }, (params, ctx) => {
     const runId = id(input(params), 'runId');
-    checkRunAccess(ctx, ctx.services.runs.get(runId) ?? notFound('Run', { runId }));
+    if (!ctx.services.runs.get(runId)) notFound('Run', { runId });
     return ctx.services.runs.items(runId);
-  }, CHAT);
-  table.add('runs.cancel', async (params, ctx) => {
+  });
+  table.add('runs.cancel', { agent: 'open', params: {
+    type: 'object',
+    properties: {
+      runId: { type: ['string', 'null'], maxLength: 128 },
+      agentId: { type: ['string', 'null'], maxLength: 128 },
+      chatId: { type: ['string', 'null'], maxLength: 128 },
+    },
+    additionalProperties: false,
+  } }, async (params, ctx) => {
     const o = input(params);
-    onlyKeys(o, ['runId', 'agentId', 'chatId']);
     const runId = id(o, 'runId');
     const agentId = optId(o, 'agentId');
     const chatId = optId(o, 'chatId');
     if (await stopShown(ctx.services, runId, agentId && chatId ? { agentId, chatId } : undefined)) return { ok: true };
     return notFound('Run', { runId });
-  }, MANAGE);
+  });
 }
 
 type StopServices = Pick<HandlerContext['services'], 'runs' | 'dispatcher' | 'db' | 'bus'>;
@@ -153,8 +225,7 @@ export async function stopShown(services: StopServices, runId: string, shown?: {
   }
   if (refused) throw new WorkforceError('unavailable', 'The PC that runs it did not stop it. Stop again in a moment.');
   if (!shown && here !== 'ended') return false;
-  live?.drop(runId); // nothing of it runs any more: an entry still held for it goes, and the bar a moment behind hears so
-  if (shown) live?.refresh(shown.chatId);
+  live?.drop(runId); // nothing of it runs any more: an entry still held for it goes, and a bar a moment behind hears so
   return true;
 }
 
@@ -184,12 +255,43 @@ export function updateAgent(params: unknown, ctx: HandlerContext, by: string): A
   const base = o.base === undefined ? undefined : input(o.base);
   if (base) onlyKeys(base, ['instructions'], 'base');
   const baseText = base ? optText(base, 'instructions', { max: MAX_SYSTEM_MD, allowEmpty: true, multiline: true }) : undefined;
-  if (baseText !== undefined && typeof patch.instructions === 'string' && staleBase(ctx.services.org.require(agentId).instructions, baseText, patch.instructions)) {
+  if (baseText !== undefined && typeof patch.instructions === 'string' && staleBase(ctx.services.org.instructions(ctx.services.org.require(agentId).id), baseText, patch.instructions)) {
     throw new WorkforceError('conflict', 'The instructions changed while you were editing (in SYSTEM.md or another edit). Load the new text and save again.');
   }
   checkPlacement(ctx, patch, agentId);
+  checkPause(ctx, patch, agentId);
   // Values are validated by the org service (names, avatars, policies, cycles).
-  return ctx.services.org.update(agentId, patch as Partial<Agent>, { by });
+  return ctx.services.org.update(agentId, patch as AgentPatch, { by });
+}
+
+/** An agent's setup and place: the owner's own agents keep them as he set them (people/access.ts ownersOwnAgent). */
+const OWNERS_SETUP = ['instructions', 'mode', 'skills', 'managerId', 'spaceId', 'deviceId'];
+
+/** F13: an agent as the CEO who edits it sees it – whole, ids in her view; the owner's as stored. */
+const seenBy = (who: Actor, agent: Agent): Agent => (who.person ? viewAgent(who.id, agent, true) : agent);
+
+/** F13: a CEO's agents.update params – never the setup or place of the owner's own agents; a manager named in her view. */
+function ceoPatch(ctx: HandlerContext, who: Actor, o: Obj): Obj {
+  const patch = o.patch && typeof o.patch === 'object' && !Array.isArray(o.patch) ? { ...(o.patch as Obj) } : o.patch;
+  if (patch && typeof patch === 'object' && OWNERS_SETUP.some((key) => key in (patch as Obj)) && ownersOwnAgent(ctx.services.org, who.id, ctx.services.org.require(id(o)))) {
+    throw new WorkforceError('forbidden', 'This agent works for the owner personally – its instructions, mode, skills and place stay as he set them.', { details: { agentId: o.id } });
+  }
+  if (patch && typeof patch === 'object' && typeof (patch as Obj).managerId === 'string') (patch as Obj).managerId = who.real((patch as Obj).managerId as string);
+  return { ...o, patch };
+}
+
+/**
+ * Pause / Resume (0.3.24): patch.status may only be 'paused' or 'idle'. The dispatcher already holds a paused agent's wakes and
+ * picks them up on the agent.upserted of the Resume (dispatcher.onAgentChanged), and redelivery schedules its retries again.
+ * A Resume while a turn of the agent still runs keeps it 'working' – 'idle' would show a busy agent as free until its next step.
+ */
+function checkPause(ctx: HandlerContext, patch: Record<string, unknown>, agentId: string): void {
+  if (!Object.hasOwn(patch, 'status')) return;
+  const status = patch.status;
+  if (!STATUS_FROM_OUTSIDE.some((allowed) => allowed === status)) {
+    throw new WorkforceError('bad_request', "Only 'paused' (Pause) or 'idle' (Resume) can be set here.", { details: { param: 'patch.status' } });
+  }
+  if (status === 'idle' && ctx.services.dispatcher?.activity().some((turn) => turn.agentId === agentId && !turn.deviceId)) patch.status = 'working';
 }
 
 /** agents.archive by `by`, with an optional successor. */
@@ -218,8 +320,6 @@ export async function cancelRunHere(services: Pick<HandlerContext['services'], '
   if (!turn && !open) return run ? 'ended' : undefined;
   const agentId = turn?.agentId ?? run!.agentId;
   const conversationId = turn ? turn.conversationId : run!.conversationId;
-  const chatOnly = turn ? !turn.taskId && !turn.split : !run!.taskId && !run!.splitId;
-  if (conversationId && chatOnly) clearChatRetry(services, agentId, conversationId);
   if (dispatcher.cancelRun) return await dispatcher.cancelRun(runId) ? 'stopped' : 'ended';
   await dispatcher.interrupt(agentId, conversationId);
   return 'stopped';
@@ -251,28 +351,3 @@ function checkPlacement(ctx: HandlerContext, patch: Record<string, unknown>, age
   if (refused) throw new WorkforceError('unavailable', refused, { details: { param: 'patch.deviceId' } });
 }
 
-// ---------------------------------------------------------------- C5: run items in a chat
-
-/**
- * A device without 'manage' reads only the items of a run that worked in a chat it can open
- * (every chat a 'chat' device may list, hidden team rooms and archived chats included), or – B-054
- * P10 – of a run without a chat whose task, if it has one, still exists. Never a run whose chat is
- * gone. The owner and 'manage' devices read every run.
- */
-function checkRunAccess(ctx: HandlerContext, asked: Run): void {
-  if (scopeHas(ctx.scope, 'manage')) return;
-  const run = judgedRun(ctx, asked);
-  if (run.conversationId && ctx.services.chats.get(run.conversationId)) return;
-  if (!run.conversationId && (!run.taskId || ctx.services.tasks.get(run.taskId))) return;
-  throw new WorkforceError('forbidden', 'Open this on your PC, or allow this phone in Settings › Devices.', { details: { runId: asked.id } });
-}
-
-/**
- * B-057: a split's run has no chat or task of its own – it is judged as its group's parent run (that turn's chat or
- * task), the rule splits.list/get apply (handlers/splits.ts); a split that cannot be found is not found.
- */
-function judgedRun(ctx: HandlerContext, run: Run): Pick<Run, 'id' | 'conversationId' | 'taskId'> {
-  if (!run.splitId) return run;
-  const place = splitPlace(ctx.services, run.splitId) ?? notFound('Split', { id: run.splitId });
-  return ctx.services.runs.get(place.parentRunId) ?? { id: place.parentRunId, conversationId: place.conversationId, taskId: place.taskId };
-}

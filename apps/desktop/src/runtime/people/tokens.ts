@@ -1,19 +1,22 @@
-// Tokens of people (F-52) in the one token store (`tokens`): invite tickets (kind 'person-invite',
-// one open per person, 72 hours, one use – burned when a join request is made with it) and device
-// tokens (kind 'person', one per joined phone/browser). The scope column holds {personId}; only
-// the sha256 of a ticket or token is stored, the plain value is handed out once.
+// Tokens of people (F-52) in the one token store (`tokens`): device tokens (kind 'person') of a person's browser from before
+// P5 that still signs in to the PC's own address with one (no pairing issues one any more: a phone links by its key, P8).
+// The scope column holds {personId}; only the sha256 of a token is stored, the plain value is handed out once. Rows of the
+// old invite tickets (kind 'person-invite') are never made any more; revokeAll/removeAll still clear a person's leftover ones.
+// One company (02.12.2026): every such browser is a device of the company – a row of the devices list with its number, as
+// the person's (migration 127 gave one to each that lived in the tokens table only; `issue` makes it with the token), so a
+// person's devices are their device rows, one list.
 // F14: a person who never joined is removed with their rows (removeAll).
-// Owns: issuing, checking, listing, revoking and removing those rows. Never: logs or keeps plain tickets or
-// tokens, issues anything for the owner, or touches the device tokens of the owner's phones.
+// Owns: issuing, checking, listing, revoking and removing those rows. Never: logs or keeps plain tokens, issues anything for the owner, or touches the device tokens of the owner's phones.
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { newId } from '../../shared/ids.ts';
 import type { PersonDevice } from '../../shared/model/people.ts';
 import type { Clock } from '../contracts.ts';
 import { json, toJson, type Db } from '../db/database.ts';
+import { DevicesRepo } from '../devices/repo.ts';
 import { hashToken } from '../pwa/tokens.ts';
 
-export const INVITE_TTL_MS = 72 * 60 * 60_000;
+/** The kind of the old invite tickets (no longer issued): only cleared with a person's other tokens. */
 const INVITE = 'person-invite';
 const DEVICE = 'person';
 
@@ -25,6 +28,21 @@ interface Row {
 const personOf = (row: Row): string => String(json<{ personId?: unknown }>(row.scope, {}).personId ?? '');
 const plausible = (value: unknown): value is string => typeof value === 'string' && value.length >= 20 && value.length <= 200;
 
+/**
+ * The devices row of a browser that signs in with a token (`personId`: a person's; none: the owner's) – through the one
+ * door every device comes in by (devices/repo.ts upsert, which gives it its number as that person's device). A row that is
+ * there already is left as it is.
+ */
+export function browserRow(db: Db, browser: { deviceId: string; personId?: string; name: string; at: number; lastSeenAt?: number }): void {
+  const repo = new DevicesRepo(db);
+  if (repo.get(browser.deviceId)) return;
+  repo.upsert({
+    id: browser.deviceId, name: browser.name.slice(0, 60) || 'Browser', kind: 'browser', role: 'client',
+    fingerprint: createHash('sha256').update(browser.deviceId).digest('hex'), addresses: [], caps: {}, status: 'offline', self: false,
+    pairedAt: browser.at, ...(browser.lastSeenAt !== undefined ? { lastSeenAt: browser.lastSeenAt } : {}), ...(browser.personId ? { personId: browser.personId } : {}),
+  });
+}
+
 export class PersonTokens {
   private readonly db: Db;
   private readonly clock: Clock;
@@ -34,52 +52,17 @@ export class PersonTokens {
     this.clock = clock;
   }
 
-  /** A new invite ticket for `personId`; earlier open invites of that person end. */
-  createInvite(personId: string): { ticket: string; expiresAt: number } {
-    const now = this.clock.now();
-    const ticket = randomBytes(32).toString('base64url');
-    const expiresAt = now + INVITE_TTL_MS;
-    this.db.tx(() => {
-      this.closeInvites(personId);
-      this.db.run('INSERT INTO tokens (id, device_id, kind, hash, scope, name, created_at, expires_at) VALUES (?, NULL, ?, ?, ?, NULL, ?, ?)',
-        [newId('tok', now), INVITE, hashToken(ticket), toJson({ personId }), now, expiresAt]);
-    });
-    return { ticket, expiresAt };
-  }
-
-  /** Ends the open invites of a person; returns how many. */
-  closeInvites(personId: string): number {
-    return this.db.run(`UPDATE tokens SET revoked_at = ? WHERE kind = ? AND revoked_at IS NULL AND json_extract(scope, '$.personId') = ?`,
-      [this.clock.now(), INVITE, personId]).changes;
-  }
-
-  /** The open invite's expiry, if a person has one. */
-  openInvite(personId: string): number | undefined {
-    const row = this.db.get<Row>(`SELECT * FROM tokens WHERE kind = ? AND revoked_at IS NULL AND expires_at > ? AND json_extract(scope, '$.personId') = ? ORDER BY created_at DESC LIMIT 1`,
-      [INVITE, this.clock.now(), personId]);
-    return row?.expires_at === null || row?.expires_at === undefined ? undefined : Number(row.expires_at);
-  }
-
-  /** Burns a live invite ticket (one use); returns its person, or undefined when it is unknown, used or expired. */
-  redeemInvite(ticket: unknown): string | undefined {
-    if (!plausible(ticket)) return undefined;
-    const now = this.clock.now();
-    return this.db.tx(() => {
-      const row = this.db.get<Row>('SELECT * FROM tokens WHERE hash = ? AND kind = ?', [hashToken(ticket), INVITE]);
-      if (!row || row.revoked_at !== null || (row.expires_at !== null && Number(row.expires_at) <= now)) return undefined;
-      this.db.run('UPDATE tokens SET revoked_at = ?, last_used_at = ? WHERE id = ?', [now, now, row.id]);
-      return personOf(row) || undefined;
-    });
-  }
-
-  /** A device token for an accepted join (plain value once). */
+  /** A device token for a person's browser (plain value once), with its row in the devices list – the person's device, numbered. */
   issue(personId: string, name: string): { token: string; tokenId: string; deviceId: string } {
     const now = this.clock.now();
     const token = randomBytes(32).toString('base64url');
     const tokenId = newId('tok', now);
     const deviceId = newId('dev', now);
-    this.db.run('INSERT INTO tokens (id, device_id, kind, hash, scope, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [tokenId, deviceId, DEVICE, hashToken(token), toJson({ personId }), name.slice(0, 60), now]);
+    this.db.tx(() => {
+      this.db.run('INSERT INTO tokens (id, device_id, kind, hash, scope, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [tokenId, deviceId, DEVICE, hashToken(token), toJson({ personId }), name.slice(0, 60), now]);
+      browserRow(this.db, { deviceId, personId, name, at: now });
+    });
     return { token, tokenId, deviceId };
   }
 
@@ -106,27 +89,40 @@ export class PersonTokens {
     return Boolean(this.db.get(`SELECT 1 FROM tokens WHERE id = ? AND kind = ? AND revoked_at IS NULL`, [tokenId, DEVICE]));
   }
 
+  /** identity-sync P8: a person's phone on its link (no token): its device row is there and not removed. */
+  deviceLive(deviceId: string): boolean {
+    return Boolean(this.db.get(`SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL AND status != 'revoked'`, [deviceId]));
+  }
+
+  /**
+   * A person's phones and browsers: their device rows (identity-sync P8 – a phone accepted for the person holds no token,
+   * its row names the person; a browser that signs in with a person token has its row too, one company 02.12.2026).
+   */
   devices(personId: string): PersonDevice[] {
-    return this.db.all<Row>(`SELECT * FROM tokens WHERE kind = ? AND revoked_at IS NULL AND json_extract(scope, '$.personId') = ? ORDER BY created_at`, [DEVICE, personId])
-      .map((row) => ({
-        id: String(row.device_id), name: row.name ?? 'Browser', createdAt: Number(row.created_at),
-        ...(row.last_used_at !== null ? { lastSeenAt: Number(row.last_used_at) } : {}),
-      }));
+    const rows = this.db.all<{ id: string; name: string; paired_at: number | null; last_seen_at: number | null }>(
+      `SELECT id, name, paired_at, last_seen_at FROM devices WHERE kind IN ('phone', 'browser') AND revoked_at IS NULL AND status != 'revoked'
+         AND json_extract(allow, '$.personId') = ? ORDER BY paired_at`, [personId]);
+    return rows.map((row) => ({ id: row.id, name: row.name || 'Phone', createdAt: Number(row.paired_at ?? 0), ...(row.last_seen_at !== null ? { lastSeenAt: Number(row.last_seen_at) } : {}) }));
   }
 
-  /** Revokes one device of a person; returns how many tokens ended. */
+  /** Revokes one device of a person – its row and any token; returns how many ended. */
   revokeDevice(personId: string, deviceId: string): number {
-    return this.db.run(`UPDATE tokens SET revoked_at = ? WHERE kind = ? AND device_id = ? AND revoked_at IS NULL AND json_extract(scope, '$.personId') = ?`,
-      [this.clock.now(), DEVICE, deviceId, personId]).changes;
+    const now = this.clock.now();
+    const tokens = this.db.run(`UPDATE tokens SET revoked_at = ? WHERE kind = ? AND device_id = ? AND revoked_at IS NULL AND json_extract(scope, '$.personId') = ?`,
+      [now, DEVICE, deviceId, personId]).changes;
+    const rows = this.db.run(`UPDATE devices SET status = 'revoked', revoked_at = ? WHERE id = ? AND kind IN ('phone', 'browser') AND revoked_at IS NULL AND json_extract(allow, '$.personId') = ?`,
+      [now, deviceId, personId]).changes;
+    return tokens + rows;
   }
 
-  /** Every device token and invite of a person ends (revocation). */
+  /** Every device token of a person ends (revocation; a leftover invite with them). Their phones' links end by the person's
+   *  status – a revoked person's phone gets no scope (devices/phones/scope.ts). */
   revokeAll(personId: string): number {
     return this.db.run(`UPDATE tokens SET revoked_at = ? WHERE kind IN (?, ?) AND revoked_at IS NULL AND json_extract(scope, '$.personId') = ?`,
       [this.clock.now(), DEVICE, INVITE, personId]).changes;
   }
 
-  /** F14: every token and invite row of a person goes (a removed person); returns how many. */
+  /** F14: every token row of a person goes (a removed person); returns how many. */
   removeAll(personId: string): number {
     return this.db.run(`DELETE FROM tokens WHERE kind IN (?, ?) AND json_extract(scope, '$.personId') = ?`, [DEVICE, INVITE, personId]).changes;
   }
